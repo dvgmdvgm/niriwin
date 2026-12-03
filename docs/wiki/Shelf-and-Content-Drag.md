@@ -12,6 +12,8 @@ From the bar you can:
 Holding a dragged item over a window on the strip for 750 ms brings that window to the front, so you can drop into it.
 `Esc` cancels the drag in the source program.
 
+[![Dragging text onto the bar and out of the shelf](../media/13-shelf.gif)](../media/13-shelf.mp4)
+
 ## The shelf
 
 The shelf is a place to put things down and pick them up later. It is **off by default**: switch it on with

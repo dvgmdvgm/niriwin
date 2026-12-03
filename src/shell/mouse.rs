@@ -312,6 +312,7 @@ fn ours(input: PointerInput, pt: POINT) -> bool {
     // there because it is injected.
     if (v.swallow || v.caption_drag) && matches!(MOD_BIT.load(Ordering::Relaxed), WIN | ALT) {
         keyboard::mask();
+        keyboard::pointer_took();
     }
     // **The synthesized drag is armed at the press and fired on the first move after
     // it.** The move loop reads the button from the target thread's own state, and that

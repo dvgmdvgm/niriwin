@@ -47,7 +47,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYUP, WM_TIMER,
 };
 
-use crate::model::chord_sheet::is_win_or_alt;
 use crate::model::events::Chord;
 use crate::model::input::{self as vk, Bindings, Gate, ALT, CTRL, DEFAULT_MASK_VK, SHIFT, WIN};
 use crate::shell::{log, overlay};
@@ -461,9 +460,14 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             }
             if is_modifier(k.vkCode) && k.flags.0 & LLKHF_INJECTED.0 == 0 {
                 if !down {
-                    // Decided here, from the flag as it stands, never waiting for the pump:
-                    // the sheet's own release must not open Start or the menu bar.
-                    if SHEET_SHOWN.load(Ordering::Relaxed) && is_win_or_alt(k.vkCode) {
+                    // Decided here, from the flags as they stand, never waiting for the pump:
+                    // neither the sheet's release nor the one after a mouse gesture may open
+                    // Start or the menu bar.
+                    if vk::release_needs_mask(
+                        k.vkCode,
+                        SHEET_SHOWN.load(Ordering::Relaxed),
+                        POINTER_TOOK.load(Ordering::Relaxed),
+                    ) {
                         mask();
                     }
                 }
@@ -474,6 +478,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 if HELD.load(Ordering::Relaxed) == 0 {
                     // Full release: "shown since the last press" starts over.
                     SHEET_SHOWN.store(false, Ordering::Relaxed);
+                    POINTER_TOOK.store(false, Ordering::Relaxed);
                 }
             } else if down && k.flags.0 & LLKHF_INJECTED.0 == 0 {
                 // Any real key, bound or not, swallowed or not (Win+R): the chord sheet hides.
@@ -672,6 +677,15 @@ fn modifiers_now() -> u32 {
 
 fn down(vk: VIRTUAL_KEY) -> bool {
     (unsafe { GetKeyState(vk.0 as i32) } as u16) & 0x8000 != 0
+}
+
+/// A mouse gesture took the held `Mod` since it went down; cleared on full release.
+static POINTER_TOOK: AtomicBool = AtomicBool::new(false);
+
+/// The mouse hook's word that it swallowed a gesture under Win or Alt: that key's release
+/// is masked too ([`vk::release_needs_mask`]).
+pub fn pointer_took() {
+    POINTER_TOOK.store(true, Ordering::Relaxed);
 }
 
 /// The masking key on demand: the mouse hook's (a `Mod`+click or `Mod`+wheel swallows the

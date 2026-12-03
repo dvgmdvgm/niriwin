@@ -18,6 +18,8 @@ Window rules are saved to their own file, `data\rules.toml`.
 
 While the settings window is in front, NiriWin's own chords do nothing, so you can type in it.
 
+[![Changing settings with live preview](../media/14-settings.gif)](../media/14-settings.mp4)
+
 ## Tabs
 
 | Tab | What is on it |

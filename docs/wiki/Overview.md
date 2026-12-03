@@ -3,6 +3,8 @@
 The overview shows every workspace of every monitor at once, as miniatures on a zoomable canvas.
 Use it to find a window, or to rearrange windows and columns across workspaces and monitors by dragging.
 
+[![The overview](../media/07-overview.gif)](../media/07-overview.mp4)
+
 ## Opening
 
 - `Win+A` toggles the overview on every monitor at once.

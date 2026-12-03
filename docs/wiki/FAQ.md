@@ -51,6 +51,8 @@ No. NiriWin works on the virtual desktop it started on and sleeps on all the oth
 
 Yes. A fullscreen window is a column of the strip the size of its monitor, so the strip still scrolls from it to its neighbours and back. A program that goes fullscreen itself (F11, a player's button, a borderless game) becomes such a column, and returns to the width it had when it leaves fullscreen. `fullscreen-window` (`Ctrl+Win+F` by default) does the same for any window, and a second press restores it. A window you floated by hand, or one a `floating = true` rule keeps floating, stays floating. If a program fights its place three times in a row it floats, as anywhere else; a fullscreen program that merely snaps back over its monitor is sent back instead.
 
+[![A fullscreen column](../media/10-fullscreen.gif)](../media/10-fullscreen.mp4)
+
 ### I edited `niriwin.toml` and nothing changed
 
 The file is read once, at startup. Exit NiriWin and start it again, or make the change in the [settings window](./Settings-Window.md), which applies it live.

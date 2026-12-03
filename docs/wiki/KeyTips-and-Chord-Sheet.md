@@ -24,6 +24,8 @@ The letters come from `[keyboard] keytip-alphabet` (most comfortable first); see
 KeyTips use UI Automation, so they work as well as a program describes its controls to screen readers.
 They do not work on the taskbar and desktop, on NiriWin's own windows, or on elevated windows while NiriWin is not elevated.
 
+[![KeyTips on Calculator](../media/11-keytips.gif)](../media/11-keytips.mp4)
+
 ## The chord sheet
 
 Hold a modifier, or a set of them, for 400 ms without pressing a key, and a sheet lists every binding that starts with exactly that set: hold Win to see the `Win+…` chords, Win+Shift to see the `Win+Shift+…` ones.
@@ -34,3 +36,5 @@ Letting go of Win or Alt after the sheet has appeared does not open the Start me
 
 The sheet stays quiet in the overview, in KeyTip mode, over a window whose rule sets `inhibit-binds`, and over NiriWin's own windows.
 Turn it off with `[keyboard] chord-sheet = false`.
+
+[![The chord sheet while Win is held](../media/12-chord-sheet.gif)](../media/12-chord-sheet.mp4)

@@ -3,6 +3,8 @@
 Every monitor has a **floating layer** above its strip.
 Windows there keep their own position and size and do not scroll with the strip.
 
+[![Floating, moving, resizing and pinning a window](../media/08-floating.gif)](../media/08-floating.mp4)
+
 ## Which windows float
 
 NiriWin floats a window on its own when:

@@ -441,6 +441,15 @@ pub fn overview_takes(table: &Bindings, chord: Chord) -> bool {
         || (chord.vk != table.mask_vk && table.action(chord).is_some())
 }
 
+/// **Whether a modifier's release gets a masking key** of its own. Win or Alt only (their bare
+/// release opens Start or the menu bar), and only when the hand used the key since it went
+/// down: the chord sheet showed, or a mouse gesture took it. The mask sent at the gesture's
+/// press is not enough on its own: after a Win+drag through the system move loop the shell
+/// still opened Start on the release.
+pub fn release_needs_mask(vk: u32, sheet_shown: bool, pointer_took: bool) -> bool {
+    (sheet_shown || pointer_took) && crate::model::chord_sheet::is_win_or_alt(vk)
+}
+
 /// A chord, the short way.
 pub fn chord(modifiers: u32, vk: u32) -> Chord {
     Chord { vk, modifiers }

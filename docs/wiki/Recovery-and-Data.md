@@ -5,6 +5,8 @@
 When NiriWin starts it launches a second copy of itself, `niriwin.exe --watchdog`, that waits and uses no CPU.
 If NiriWin exits for any reason (a crash, being killed from Task Manager), the watchdog waits two seconds and then moves every window that was left off screen back onto its monitor.
 
+[![Killing NiriWin: windows come back, then the layout returns](../media/15-crash.gif)](../media/15-crash.mp4)
+
 ## Emergency exit
 
 `Ctrl+Alt+Shift+Esc` is registered by the watchdog, not by NiriWin, so it works even when NiriWin has stopped responding or its keyboard hook is gone.

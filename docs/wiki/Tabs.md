@@ -5,6 +5,8 @@ A column can be shown **tabbed**: one of its windows fills the column, and the o
 Press `Win+W` to toggle the focused column between normal and tabbed.
 The display mode changes only when you ask; NiriWin never switches it on its own.
 
+[![A tabbed column](../media/05-tabs.gif)](../media/05-tabs.mp4)
+
 ## The tab strip
 
 Above the focused tabbed column NiriWin draws a tab strip with one tab per window.

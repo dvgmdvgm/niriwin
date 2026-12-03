@@ -72,6 +72,14 @@ With the mouse, hold **Win** and:
 
 Push the pointer into the top-left corner of a screen to open the overview.
 
+[![Moving focus along the strip](../media/01-strip.gif)](../media/01-strip.mp4)
+
+[![Cycling column widths](../media/02-widths.gif)](../media/02-widths.mp4)
+
+[![Moving columns](../media/03-move-columns.gif)](../media/03-move-columns.mp4)
+
+[![Stacking windows in a column](../media/04-stacks.gif)](../media/04-stacks.mp4)
+
 ## The model in one paragraph
 
 Each workspace is a strip of **columns** that extends to the right without end. A lone window is a column of one; a column can hold several windows stacked vertically, sharing its width. The monitor shows a **viewport** onto the strip that scrolls to keep the focused column in view. Columns outside the viewport are parked just past the edge of the desktop: they are still real windows, still in the taskbar and Alt+Tab. Opening a window adds a column and never resizes the others.

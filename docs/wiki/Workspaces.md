@@ -6,6 +6,8 @@ Each workspace has its own strip of columns.
 
 This is the one place NiriWin departs from niri's model on purpose: niri keeps a dynamic list with one empty workspace at the bottom; NiriWin keeps ten fixed slots so that `Win+1` … `Win+0` always mean the same place.
 
+[![Switching workspaces and carrying a column](../media/06-workspaces.gif)](../media/06-workspaces.mp4)
+
 ## Switching
 
 | Keys | Action |

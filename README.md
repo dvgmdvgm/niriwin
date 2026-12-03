@@ -8,6 +8,8 @@
     <a href="docs/wiki/Getting-Started.md">Getting Started</a> | <a href="docs/wiki/Configuration-Introduction.md">Configuration</a> | <a href="docs/wiki/_Sidebar.md">Wiki</a> | <a href="#support">Support</a>
 </p>
 
+[![Moving focus along the strip](docs/media/01-strip.gif)](docs/media/01-strip.mp4)
+
 ## About
 
 Windows are arranged in columns on an infinite strip going to the right.
@@ -26,6 +28,17 @@ Columns scrolled out of view are parked past the edge of the desktop, so they st
 It is one statically linked `niriwin.exe`.
 Everything it keeps lives in a `data\` folder next to the exe; it writes nothing to the registry or to your user profile.
 Delete the folder and every trace is gone.
+
+## In action
+
+| | |
+|---|---|
+| [![The overview](docs/media/07-overview.gif)](docs/media/07-overview.mp4) | [![Floating, moving, resizing and pinning a window](docs/media/08-floating.gif)](docs/media/08-floating.mp4) |
+| **Overview**: every workspace on one zoomable canvas | **Floating layer**: Win+drag to move, Win+right-drag to resize |
+| [![Stacking windows in a column](docs/media/04-stacks.gif)](docs/media/04-stacks.mp4) | [![Killing NiriWin: windows come back, then the layout returns](docs/media/15-crash.gif)](docs/media/15-crash.mp4) |
+| **Stacks**: pull a window into a column and push it out | **Crash-proof**: kill it, every window comes back on screen |
+
+More clips on the wiki pages for each feature.
 
 ## Features
 
@@ -51,7 +64,7 @@ Delete the folder and every trace is gone.
 ## Status
 
 NiriWin is in active development and used daily on its author's machine.
-The version is 0.1.0. There is no installer: download the zip, unzip it, run `niriwin.exe`.
+The version is 0.1.1. There is no installer: download the zip, unzip it, run `niriwin.exe`.
 
 Windows 11 is the tested platform.
 Code paths for Windows 10 (version 2004 or later) exist but have not been tried on a real Windows 10 machine.

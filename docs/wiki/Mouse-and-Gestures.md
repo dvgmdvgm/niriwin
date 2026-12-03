@@ -1,5 +1,7 @@
 # Mouse and Gestures
 
+[![Win+wheel and dragging a window by its title bar](../media/09-mouse.gif)](../media/09-mouse.mp4)
+
 ## The mouse modifier
 
 Mouse gestures work while you hold the **mouse modifier**, Win by default.
