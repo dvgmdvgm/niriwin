@@ -41,6 +41,7 @@ fn snap() -> BarSnapshot {
         pills: vec![pill("1".into(), true, &[(w(1), vec![Some("C:\\Windows\\explorer.exe".into())])]), pill("2".into(), false, &[])],
         floats: vec![(w(9), Some("C:\\Windows\\System32\\notepad.exe".into()))],
         sunken: false,
+        tasks: Default::default(),
         zones: vec![],
         shelf: Some(ShelfView { at: ShelfButton::Right, count: 3 }),
         motion: Motion::Workspace { dy: 0.0 },
@@ -117,7 +118,7 @@ fn the_monitors_picture_draws_the_other_edges_and_their_presses_reach_the_bindin
     assert_eq!(acts(frame::pump(0)), vec![Action::FocusColumnLeft]);
     assert!(frame::edge_input(monitor, x, y, Button::Middle), "an unbound button on a widget is still its own");
     assert!(acts(frame::pump(0)).is_empty());
-    assert!(!frame::edge_input(monitor, x, y, Button::WheelDown), "an unbound wheel falls to the frame's");
+    assert!(frame::edge_input(monitor, x, y, Button::WheelDown), "an unbound wheel falls to the zone's (brightness-down)");
     let (x, y) = centre(left);
     assert!(frame::edge_input(monitor, x, y, Button::Right));
     assert_eq!(acts(frame::pump(0)), vec![Action::ToggleOverview]);
@@ -273,7 +274,7 @@ fn the_top_band_is_drawn_by_the_picture_and_its_widgets_take_presses() {
     assert_eq!(acts(frame::pump(0)), vec![Action::ToggleOverview]);
     assert!(frame::edge_input(monitor, x, y, Button::WheelUp));
     assert_eq!(acts(frame::pump(0)), vec![Action::FocusColumnLeft]);
-    assert!(!frame::edge_input(monitor, x, y, Button::WheelDown), "an unbound wheel falls to the frame's volume");
+    assert!(frame::edge_input(monitor, x, y, Button::WheelDown), "an unbound wheel falls to the zone's (volume-down)");
     frame::set_hosting(false);
     frame::state().settings = frame::Settings::default();
 }

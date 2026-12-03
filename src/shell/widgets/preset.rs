@@ -24,6 +24,9 @@ use crate::model::bar_style::{self as bs, ActiveMark, BarStyle, Icons, Shape};
 use crate::model::bar_widgets::{self as bw, Kind as WKind, Widget, Zone as WZone};
 use crate::model::config::mix;
 use crate::model::ease::{Span, Tween};
+use crate::model::intents::Motion;
+use crate::model::tasks::{urgent, Live, Prog};
+use crate::model::spring::Spring;
 use crate::model::events::ZoneSpot;
 use crate::model::ids::{MonitorId, WindowId};
 use crate::model::frame::Box2;
@@ -133,6 +136,8 @@ struct MonitorAnim {
     /// widget that moves - a preset changed the gaps, a neighbour appeared, the list was
     /// rearranged - glides there on the workspace movement's own spring instead of jumping.
     slots: Vec<(usize, Tween<1>)>,
+    /// The layer icon's progress, `0` raised to `1` sunken, on the shell's shared spring.
+    layer: Option<Spring<1>>,
 }
 
 /// One monitor's one edge: what the motion, the hover and the hits are kept by.
@@ -284,6 +289,10 @@ pub(crate) enum Spot {
     Tray { at: RECT, key: u64 },
     /// The tray widget's chevron: its curtain's door, always there so the widget has a place to press.
     Curtain { at: RECT },
+    /// One task of a Tasks widget, with what a left click on it asks.
+    /// The "+N" cell of a Tasks widget: the tasks past its first `shown` are in a list behind it.
+    TasksMore { at: RECT, shown: usize },
+    Task { at: RECT, request: crate::model::tasks::Request, new: Option<crate::model::tasks::Request>, up: Option<crate::model::tasks::Request>, down: Option<crate::model::tasks::Request>, key: Option<u64>, ident: crate::model::tasks::Ident },
 }
 
 impl Spot {
@@ -298,6 +307,8 @@ impl Spot {
             | Spot::Shelf { at }
             | Spot::Tray { at, .. }
             | Spot::Curtain { at }
+            | Spot::Task { at, .. }
+            | Spot::TasksMore { at, .. }
             | Spot::More { at, .. }
             | Spot::Widget { at, .. } => *at,
         }
@@ -1014,6 +1025,12 @@ struct Item {
     /// Not zero: this is a zone's "+N" pill, and these are the widgets (bit `i` is the edge's
     /// `i`th) waiting behind it. shortcut: the first 64 widgets of an edge; a list when one holds more.
     more: u64,
+    /// A Tasks widget: its folded tasks, its settings and how many of them stand after the cut.
+    tasks: Vec<crate::model::tasks::Task>,
+    tset: crate::model::tasks::Settings,
+    shown: usize,
+    /// The zone is short: this Tasks widget's titles gave way to icons (all at once).
+    collapsed: bool,
 }
 
 /// One walk's result: every widget's rectangle, the spots inside the built-in ones, the
@@ -1073,6 +1090,12 @@ fn lay_out(
     let w_total = g.x_right + g.pad + g.inset;
     // Who stands here, in zone order and list order.
     let mut items: Vec<Item> = Vec::new();
+    let eligible = if look.widgets.iter().any(|w| w.kind == WKind::Tasks && w.enabled) {
+        crate::shell::task_windows::eligible()
+    } else {
+        crate::shell::task_windows::unused();
+        Vec::new()
+    };
     for (index, w) in look.widgets.iter().enumerate() {
         if !w.enabled || !w.monitors.includes(key, device, primary) {
             continue;
@@ -1086,8 +1109,17 @@ fn lay_out(
         if button_like(w.kind) && parts.is_empty() {
             continue;
         }
+        let tset = w.task_settings();
+        let mut tasks = if w.kind == WKind::Tasks { crate::model::tasks::fold(&snap.tasks, &eligible, &tset, snap.monitor) } else { Vec::new() };
+        // The model knows no focus for a window it does not manage: the foreground says.
+        if w.kind == WKind::Tasks {
+            let front = crate::shell::task_windows::foreground();
+            for t in tasks.iter_mut().filter(|t| !t.managed()) {
+                t.focused = t.windows.first().is_some_and(|w| w.id == front);
+            }
+        }
         let width = match w.kind {
-            WKind::Workspaces | WKind::Floats => 0,
+            WKind::Workspaces | WKind::Floats | WKind::Tasks => 0,
             // The clock stands as hours over minutes; every other widget on a column is its glyph.
             WKind::Clock if v => 2 * line_v(&wm) + wm.air,
             // Its three cells, one under another.
@@ -1097,7 +1129,7 @@ fn lay_out(
             WKind::Shelf => shelf_width_styled(kit, &wl, snap.shelf.map_or(0, |s| s.count), &wm, g.ch),
             _ => parts.iter().map(|p| part_width(kit, &wl, &wm, p)).sum(),
         };
-        items.push(Item { look: wl, m: wm, index, kind: w.kind, zone: w.zone, width, parts, more: 0 });
+        items.push(Item { look: wl, m: wm, index, kind: w.kind, zone: w.zone, width, parts, more: 0, tasks, tset, shown: 0, collapsed: false });
     }
     items.sort_by_key(|i| i.zone);
     // The pills are drawn as one set: the first Workspaces widget's look is theirs, and only theirs;
@@ -1109,11 +1141,17 @@ fn lay_out(
     // Each Tray widget's own icons, by its own mode (`tray_place::Tray::place_in`).
     let tray_of = |index: usize| crate::shell::frame::tray_link::shown(look.widgets.get(index).and_then(|w| w.tray_mode).unwrap_or_default());
     let n_floats = if items.iter().any(|i| i.kind == WKind::Floats) { snap.floats.len() } else { 0 };
+    // Tasks widgets whose titles collapse to icons because their zone is short (found by a first pass).
+    let collapse = std::cell::RefCell::new(Vec::<usize>::new());
     let content = |w: &Widget, _vertical: bool| -> Option<Natural> {
         let index = look.widgets.iter().position(|x| std::ptr::eq(x, w))?;
         let it = items.iter().find(|i| i.index == index)?;
         Some(match it.kind {
             WKind::Workspaces => Natural::Pills([ws_w(0), ws_w(1), ws_w(2), ws_w(3)]),
+            WKind::Tasks => {
+                let (along, _) = task_size(g, it, collapse.borrow().contains(&index));
+                Natural::Cells { n: it.tasks.len(), cell: along as f32, air: it.m.air as f32 }
+            }
             WKind::Floats => Natural::Cells { n: n_floats, cell: it.m.icon as f32, air: it.m.air as f32 },
             // The icons and the chevron after them.
             WKind::Tray => Natural::Cells { n: tray_of(index).len() + 1, cell: it.m.icon as f32, air: it.m.air as f32 },
@@ -1127,19 +1165,35 @@ fn lay_out(
         Box2::new(g.inset as f32, g.top as f32, (w_total - g.inset) as f32, g.bottom as f32)
     };
     let which = WhichMonitor { key, device, primary };
-    let laid_slots = edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content);
+    let mut laid_slots = edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content);
+    // **Overflow, first step**: a Tasks widget with titles that is cut gives every title up before any task goes.
+    let cut: Vec<usize> = laid_slots
+        .iter()
+        .filter(|s| s.more.is_empty())
+        .filter_map(|s| {
+            let i = items.iter().find(|i| i.index == s.index)?;
+            (i.kind == WKind::Tasks && !v && i.tset.label == crate::model::tasks::Label::IconTitle && s.floats < i.tasks.len()).then_some(s.index)
+        })
+        .collect();
+    if !cut.is_empty() {
+        *collapse.borrow_mut() = cut;
+        laid_slots = edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content);
+    }
+    let collapsed = collapse.into_inner();
     // The widgets that did not fit stand behind their zone's "+N" pill, which is an item of its own.
     items = laid_slots
         .iter()
         .map(|s| {
             if s.more.is_empty() {
                 let at = items.iter().position(|i| i.index == s.index).expect("a slot of a widget laid out");
-                return items.remove(at);
+                let mut it = items.remove(at);
+                it.collapsed = collapsed.contains(&it.index);
+                return it;
             }
             let text = format!("+{}", s.more.len());
             let width = (if v { s.at.b - s.at.t } else { s.at.r - s.at.l }) as i32;
             let more = s.more.iter().filter(|&&i| i < 64).fold(0u64, |a, &i| a | 1 << i);
-            Item { look: Look { widgets: Vec::new(), ..look.clone() }, m: *m, index: s.index, kind: WKind::Custom, zone: s.zone, width, parts: vec![Part::Text(text, Ink::Fg)], more }
+            Item { look: Look { widgets: Vec::new(), ..look.clone() }, m: *m, index: s.index, kind: WKind::Custom, zone: s.zone, width, parts: vec![Part::Text(text, Ink::Fg)], more, tasks: Vec::new(), tset: Default::default(), shown: 0, collapsed: false }
         })
         .collect();
     let step = laid_slots.first().map_or(0, |s| s.step);
@@ -1180,9 +1234,28 @@ fn lay_out(
     let mut inner = Vec::new();
     let mut dying = Vec::new();
     let mut placed = Vec::new();
-    for (((it, x), width), shown) in items.into_iter().zip(xs).zip(widths).zip(counts) {
+    for (((mut it, x), width), shown) in items.into_iter().zip(xs).zip(widths).zip(counts) {
         let at = cell(v, x, x + width, top, bottom);
+        if it.kind == WKind::Tasks {
+            // Short of room, the last cell is the "+N" pill and the tasks before it are the first ones.
+            it.shown = if shown < it.tasks.len() { shown.saturating_sub(1) } else { it.tasks.len() };
+        }
         match it.kind {
+            WKind::Tasks => {
+                let (along, across) = task_size(g, &it, it.collapsed);
+                let y = top + (bottom - top - across) / 2;
+                crate::shell::task_windows::publish(&it.tasks);
+                for (i, t) in it.tasks[..it.shown].iter().enumerate() {
+                    use crate::model::tasks as mt;
+                    let a = x + i as i32 * (along + it.m.air);
+                    // Next / previous in last-active order: wheel down / up.
+                    inner.push(Spot::Task { at: cell(v, a, a + along, y, y + across), request: mt::click(t), new: mt::new_instance(t), up: mt::wheel(t, false), down: mt::wheel(t, true), key: t.panel_key(), ident: t.ident() });
+                }
+                if it.shown < it.tasks.len() {
+                    let a = x + it.shown as i32 * (along + it.m.air);
+                    inner.push(Spot::TasksMore { at: cell(v, a, a + along, y, y + across), shown: it.shown });
+                }
+            }
             WKind::Workspaces => {
                 let (spots, d) = lay_pills(kit, edge, snap, x, step, top + ws_m.air / 2, bottom - ws_m.air / 2, &ws_m, &ws_look, v);
                 inner.extend(spots);
@@ -1234,6 +1307,7 @@ fn lay_out(
             || a.stripe.as_ref().is_some_and(|s| !s.settled())
             || a.hovers.iter().any(|(_, s)| !s.settled())
             || a.slots.iter().any(|(_, s)| !s.settled())
+            || a.layer.as_ref().is_some_and(|s| !s.settled())
     }) {
         BAR_ANIMATING.store(true, Ordering::Relaxed);
     }
@@ -1490,7 +1564,180 @@ fn open_box(kit: &Kit, look: &Look, g: &Geo, m: &Metrics, at: RECT) -> bool {
 /// One widget's own pixels: the built-in ones that are not spots of their own (the shelf,
 /// the clock) and every button-like widget, over its hover or open state.
 #[allow(clippy::too_many_arguments)]
+/// A task's box in device pixels, `(along the edge, across it)`: the canvas's 26 DIP high, 30 wide for
+/// an icon, 46 when a count stands beside it, 160 with the title. A column stacks icons only.
+fn task_size(g: &Geo, it: &Item, collapsed: bool) -> (i32, i32) {
+    let sc = g.scale;
+    let across = (g.ch - (6.0 * sc) as i32).max(it.m.icon + 4);
+    let along = if g.v {
+        44.0
+    } else if it.tset.label == crate::model::tasks::Label::IconTitle && !collapsed {
+        it.tset.item_width.map_or(160.0, |w| w as f32)
+    } else if it.tset.count && it.tasks.iter().any(|t| t.windows.len() > 1) {
+        46.0
+    } else {
+        30.0
+    };
+    ((along * sc) as i32, across)
+}
+
+/// The Tasks widget (spec shell-taskbar, the accepted canvas): a rounded box per task, filled
+/// in the surface where the task is on the workspace on screen and in the accent where it is
+/// focused, the icon, the title when asked for, the count of its windows, and the foot mark.
+fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
+    let (look, m) = (&it.look, &it.m);
+    let c = &look.colours;
+    let (along, across) = task_size(g, it, it.collapsed);
+    let y0 = g.top + (g.ch - across) / 2;
+    let tw = text_weight(&look.style);
+    let sc = g.scale;
+    let start = if g.v { at.top } else { at.left };
+    if it.shown < it.tasks.len() && (if g.v { at.bottom - at.top } else { at.right - at.left }) > 0 {
+        // The rest stand behind a pill of the zone's own look, in the last cell.
+        let a = start + it.shown as i32 * (along + m.air);
+        let (x, y, w, h) = tr(g.v, a as f32, y0 as f32, along as f32, across as f32);
+        let text = format!("+{}", it.tasks.len() - it.shown);
+        let nw = kit.text_width(&text, m.font, tw);
+        kit.fill_round_rect(x, y, w, h, m.radius, c.foreground, 0.12);
+        kit.text(x + (w - nw) / 2.0, y, nw + 1.0, h, &text, m.font, tw, VAlign::Middle, c.foreground, 1.0);
+    }
+    for (i, t) in it.tasks[..it.shown].iter().enumerate() {
+        let a = start + i as i32 * (along + m.air);
+        let (x, y, w, h) = tr(g.v, a as f32, y0 as f32, along as f32, across as f32);
+        let ink = if t.focused { c.on_accent } else { c.foreground };
+        // A pin that is not running: the icon alone, no fill, no foot, no title, no count.
+        if !t.running() {
+            let isz = (17.0 * sc) as i32;
+            paint_icon(kit, &t.exe, (x + (w - isz as f32) / 2.0) as i32, (y + (h - isz as f32) / 2.0) as i32, isz, c.muted);
+            continue;
+        }
+        let lives: Vec<Live> = t.windows.iter().map(|w| crate::shell::tasks::live(w.id.0 as isize)).collect();
+        let live = urgent(&lives);
+        let indeterminate = matches!(live.progress, Some((Prog::Indeterminate, _)));
+        if live.flash || indeterminate {
+            BAR_ANIMATING.store(true, Ordering::Relaxed);
+        }
+        if t.focused {
+            kit.fill_round_rect(x, y, w, h, m.radius, c.accent, 1.0);
+        } else if t.current {
+            kit.fill_round_rect(x, y, w, h, m.radius, c.foreground, 0.08);
+        }
+        if live.flash {
+            // A pulsing accent glow until the window is focused: 15 -> 55 % over the fill, the glow 2 -> 10 DIP.
+            let f = pulse();
+            let g = (2.0 + 8.0 * f) * sc;
+            for k in 1..=3 {
+                let grow = g * k as f32 / 3.0;
+                kit.stroke_round_rect(x - grow + g / 6.0, y - grow + g / 6.0, w + 2.0 * grow - g / 3.0, h + 2.0 * grow - g / 3.0, m.radius + grow, g / 3.0, c.accent, 0.7 * f * (1.0 - (k - 1) as f32 / 3.0));
+            }
+            kit.fill_round_rect(x, y, w, h, m.radius, c.accent, 0.15 + 0.4 * f);
+        }
+        let titled = !g.v && !it.collapsed && it.tset.label == crate::model::tasks::Label::IconTitle;
+        let count = (it.tset.count && t.windows.len() > 1).then(|| t.windows.len().to_string());
+        let isz = (if g.v { 24.0 } else { 17.0 } * sc) as i32;
+        let beside = titled || (count.is_some() && !g.v);
+        let tx = if beside { x + 8.0 * sc } else { x + (w - isz as f32) / 2.0 };
+        let iy = y + (h - isz as f32) / 2.0;
+        paint_icon(kit, &t.exe, tx as i32, iy as i32, isz, ink);
+        if t.minimized() {
+            // The icon under a 60 % veil of what it stands on.
+            kit.fill_round_rect(tx, iy, isz as f32, isz as f32, 3.5 * sc, if t.focused { c.accent } else { c.background }, 0.6);
+        }
+        if let Some((side, px)) = t.windows.iter().find_map(|w| crate::shell::tasks::overlay(w.id.0 as isize)) {
+            // The program's own bitmap on the icon's corner, ringed in the band.
+            let d = 10.0 * sc;
+            let (bx, by) = (tx + isz as f32 + 4.0 * sc - d, iy + isz as f32 + 4.0 * sc - d);
+            kit.fill_round_rect(bx - 1.5 * sc, by - 1.5 * sc, d + 3.0 * sc, d + 3.0 * sc, d / 2.0 + 1.5 * sc, c.background, 1.0);
+            crate::shell::frame::gfx::image(kit, &format!("overlay@{}", px.as_ptr() as usize), side, side, &px, Box2::new(bx, by, bx + d, by + d), 1.0, Some(d / 2.0));
+        }
+        if let (true, Some(n)) = (g.v, &count) {
+            // On a column the count is a badge on the icon's top right corner.
+            let nw = kit.text_width(n, m.font * 0.75, tw).max(8.0 * sc);
+            let (bw, bx) = (nw + 6.0 * sc, x + w - nw - 6.0 * sc - 2.0 * sc);
+            kit.fill_round_rect(bx, y + 2.0 * sc, bw, 14.0 * sc, 7.0 * sc, ink, 0.16);
+            kit.text(bx + 3.0 * sc, y + 2.0 * sc, nw + 1.0, 14.0 * sc, n, m.font * 0.75, tw, VAlign::Middle, ink, 1.0);
+        }
+        let tx = tx + isz as f32 + 6.0 * sc;
+        let right = x + w - 8.0 * sc;
+        if let (false, Some(n)) = (g.v, &count) {
+            let nw = kit.text_width(n, m.font * 0.85, tw);
+            let at_x = if titled { right - nw } else { tx };
+            let quiet = if t.focused { c.on_accent } else { c.muted };
+            kit.text(at_x, y, nw + 1.0, h, n, m.font * 0.85, tw, VAlign::Middle, quiet, 1.0);
+            if titled {
+                task_title(kit, it, t, tx, y, (right - nw - 6.0 * sc - tx).max(0.0), h, ink, c.muted, tw);
+            }
+        } else if titled {
+            task_title(kit, it, t, tx, y, (right - tx).max(0.0), h, ink, c.muted, tw);
+        }
+        if let (Some((p, v)), crate::model::tasks::ProgressStyle::Ring) = (live.progress, it.tset.progress) {
+            // The ring: 2 DIP, 4 DIP outside the icon, from twelve o'clock; a quarter arc turns while it runs.
+            let col = match p {
+                Prog::Error => ALARM.load(),
+                Prog::Paused => paused(c),
+                _ if t.focused => c.on_accent,
+                _ => c.accent,
+            };
+            let (cx, cy, r) = (tx + isz as f32 / 2.0, iy + isz as f32 / 2.0, isz as f32 / 2.0 + 2.75 * sc);
+            crate::shell::frame::gfx::arc(kit, cx, cy, r, -90.0, 359.9, 2.0 * sc, ink, 0.18);
+            let (from, sweep) = if p == Prog::Indeterminate { (-90.0 + 360.0 * (pulse_t() / 1.4).fract(), 90.0) } else { (-90.0, 360.0 * v) };
+            crate::shell::frame::gfx::arc(kit, cx, cy, r, from, sweep.min(359.9), 2.0 * sc, col, 1.0);
+        }
+        if let (Some((p, v)), crate::model::tasks::ProgressStyle::Bar) = (live.progress, it.tset.progress) {
+            // The bar, 3 DIP at the foot over a track of the ink at 18 %, coloured by state.
+            let col = match p {
+                Prog::Error => ALARM.load(),
+                Prog::Paused => paused(c),
+                _ if t.focused => c.on_accent,
+                _ => c.accent,
+            };
+            let (tl, tw_) = (x + 6.0 * sc, w - 12.0 * sc);
+            let ty = y + h - if g.v { 6.0 } else { 5.0 } * sc;
+            kit.fill_round_rect(tl, ty, tw_, 3.0 * sc, 1.5 * sc, ink, 0.18);
+            let (from, len) = if p == Prog::Indeterminate { ((pulse_t() / 1.4).fract() * 0.7, 0.3) } else { (0.0, v) };
+            kit.fill_round_rect(tl + tw_ * from, ty, tw_ * len, 3.0 * sc, 1.5 * sc, col, 1.0);
+            continue;
+        }
+        // The foot: where the task is, 8 x 2 DIP at the bottom (the left on a column).
+        let foot = if t.focused { c.on_accent } else { c.muted };
+        let (fx, fy, fw, fh) = if g.v { (x + 2.0 * sc, y + h / 2.0 - 4.0 * sc, 2.0 * sc, 8.0 * sc) } else { (x + w / 2.0 - 4.0 * sc, y + h - 4.0 * sc, 8.0 * sc, 2.0 * sc) };
+        kit.fill_round_rect(fx, fy, fw, fh, sc, foot, 1.0);
+    }
+}
+
+/// Seconds on the one motion clock the pulse and the running segment ride; a test fixes it.
+static PULSE_AT: Mutex<Option<f32>> = Mutex::new(None);
+
+pub fn fix_pulse(seconds: Option<f32>) {
+    *lock(&PULSE_AT) = seconds;
+}
+
+fn pulse_t() -> f32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    (*lock(&PULSE_AT)).unwrap_or_else(|| START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32())
+}
+
+/// The flash's pulse, 0 to 1 and back every 1.2 s (0 at `t = 0`).
+fn pulse() -> f32 {
+    0.5 - 0.5 * (pulse_t() / 1.2 * std::f32::consts::TAU).cos()
+}
+
+/// The paused bar's yellow: the canvas's constant, one for a dark band and one for a light.
+fn paused(c: &bs::Colours) -> u32 {
+    use crate::model::settings::contrast_ratio;
+    if contrast_ratio(c.background, 0xFFFFFF) > contrast_ratio(c.background, 0x000000) { 0xECD24A } else { 0x8F7200 }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn task_title(kit: &Kit, it: &Item, t: &crate::model::tasks::Task, x: f32, y: f32, w: f32, h: f32, ink: u32, quiet: u32, tw: Weight) {
+    let title = say(&it.look.style, &t.windows[0].title);
+    kit.text(x, y, w, h, &title, it.m.font, tw, VAlign::Middle, if t.minimized() { quiet } else { ink }, 1.0);
+}
+
 fn paint_widget(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, snap: &BarSnapshot, open: bool) {
+    if it.kind == WKind::Tasks {
+        return paint_tasks(kit, g, it, at);
+    }
     if g.v {
         return paint_widget_v(kit, monitor, g, it, at, open);
     }
@@ -1816,7 +2063,7 @@ fn draw(
             }
             Spot::Indicator { at } => {
                 paint_hover(kit, monitor, HoverKey::Indicator, at, BACKGROUND.load());
-                paint_indicator(kit, at, snap.sunken);
+                paint_layer(kit, at, layer_progress(monitor, snap.sunken));
             }
             Spot::Deaf { at } => paint_deaf(kit, at),
             Spot::Tray { at, key } => {
@@ -1827,7 +2074,7 @@ fn draw(
                 let b = crate::model::frame::Box2::new(cx - half, cy - half, cx + half, cy + half);
                 match item.and_then(|i| i.bgra.map(|p| (i.key, p))) {
                     Some((key, (w, h, px))) => crate::shell::frame::gfx::image(kit, &format!("tray:{key}@{}", px.as_ptr() as usize), w, h, &px, b, 1.0, None),
-                    None => paint_indicator(kit, at, false),
+                    None => kit.fill_rect(at.left as f32, at.top as f32, (at.right - at.left) as f32, (((at.bottom - at.top) / 2 - 1).max(2)) as f32, MUTED.load(), 1.0),
                 }
             }
             Spot::Curtain { at } => {
@@ -1841,7 +2088,7 @@ fn draw(
                 let (w, h) = ((at.right - at.left) as f32, (at.bottom - at.top) as f32);
                 kit.text(at.left as f32, at.top as f32, w, h, chevron, m.font, Weight::Icon, VAlign::Middle, FOREGROUND.load(), 1.0);
             }
-            Spot::Zone { .. } | Spot::Shelf { .. } | Spot::Widget { .. } | Spot::More { .. } => {}
+            Spot::Zone { .. } | Spot::Shelf { .. } | Spot::Widget { .. } | Spot::More { .. } | Spot::Task { .. } | Spot::TasksMore { .. } => {}
         }
     }
     if let Some((top, bottom)) = band {
@@ -2045,57 +2292,94 @@ fn paint_pill(kit: &Kit, pill: &Pill, at: RECT, m: &Metrics, hover: f32, moving:
     }
 }
 
-/// **The floating layer's indicator: permanent, and clickable both ways.**
-///
-/// It says two things with one mark. **Colour**: sunken wears `accent`, raised wears
-/// `muted` - a layer the user put out of sight is the state that has to carry across a
-/// room, and raised is the norm, which shouted about would be noise. **Position**: the
-/// block sits in the lower half when the layer is down and in the upper half when it is
-/// up, so the indicator is a picture of where the layer is rather than a legend to be
-/// learned.
-///
-/// A plain block on purpose. Ticket 39 hangs the deafness glyph beside it as a precise
-/// twin, and two glyphs arguing about their shapes are two glyphs the eye reads as
-/// unrelated things.
-fn paint_indicator(kit: &Kit, at: RECT, sunken: bool) {
-    let colour = if sunken { ACCENT.load() } else { MUTED.load() };
-    let h = at.bottom - at.top;
-    let thick = (h / 2 - 1).max(2);
-    let (top, bottom) = if sunken {
-        (at.bottom - thick, at.bottom)
-    } else {
-        (at.top, at.top + thick)
-    };
-    kit.fill_rect(
-        at.left as f32,
-        top as f32,
-        (at.right - at.left) as f32,
-        (bottom - top) as f32,
-        colour,
-        1.0,
-    );
+/// The layer icon's progress this frame: born at rest on the layer's state (a first
+/// publication is not motion), then retargeted on the shared strip spring when it toggles -
+/// snapped under reduced motion, so the first frame is the final one.
+fn layer_progress(monitor: Edge, sunken: bool) -> f32 {
+    let to = [sunken as u8 as f32];
+    let (p, moving) = with_anim(monitor, |a| match a.layer.as_mut() {
+        Some(s) => {
+            if s.target() != to {
+                motion::drive(s, to, Rider::Mirror(Motion::Strip));
+            }
+            (s.pos()[0], !s.settled())
+        }
+        None => {
+            a.layer = Some(Spring::new(to, to, motion::tuning(Rider::Mirror(Motion::Strip))));
+            (to[0], false)
+        }
+    });
+    if moving {
+        BAR_ANIMATING.store(true, Ordering::Relaxed);
+    }
+    p
 }
 
-/// **The deafness glyph: a precise twin of the indicator above**, and every number in it
-/// is that function's. Same box, same block, same thickness - it differs in the two
-/// things that carry meaning here and in nothing else: it wears `alarm`, the role that
-/// belongs to a state the user did not ask for, and its block sits in the **middle**,
-/// where neither of the indicator's two positions ever puts one.
+/// One rounded rectangle of the layer icon, on its 24 grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rr {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
+}
+
+/// **The layer icon at progress `p` on the canvas's 24 grid** (`design-source/canvas/layer-icon`):
+/// three columns that never move, and a card that dives as `sin(pi p)` - shrunk to 55 % and 4
+/// below its rest place, so at `p = 0.5` it sits wholly under the columns, where its depth
+/// flips. `over` is the card on top (ringed in the background), else under (the columns ringed).
+pub struct LayerShape {
+    pub columns: [Rr; 3],
+    pub ring: Rr,
+    pub card: Rr,
+    pub over: bool,
+}
+
+pub fn layer_shape(p: f32) -> LayerShape {
+    let p = p.clamp(0.0, 1.0);
+    let k = (std::f32::consts::PI * p).sin();
+    let s = 1.0 - 0.45 * k;
+    let (w, h, cy) = (14.0 * s, 11.0 * s, 15.5 + 4.0 * k);
+    let card = Rr { x: 12.0 - w / 2.0, y: cy - h / 2.0, w, h, r: 1.5 * s };
+    let ring = Rr { x: card.x - 1.5, y: card.y - 1.5, w: w + 3.0, h: h + 3.0, r: card.r + 1.5 };
+    let columns = [2.0, 9.5, 17.0].map(|x| Rr { x, y: 2.0, w: 5.0, h: 12.0, r: 1.0 });
+    LayerShape { columns, ring, card, over: p < 0.5 }
+}
+
+/// **The floating layer's icon**: the strip's columns with the layer's card above them
+/// (raised, muted) or beneath (sunken, accent), walking between the two at `p`.
+fn paint_layer(kit: &Kit, at: RECT, p: f32) {
+    let sh = layer_shape(p);
+    let u = (at.right - at.left) as f32 / 24.0;
+    let (bg, muted) = (BACKGROUND.load(), MUTED.load());
+    let draw = |r: Rr, c: u32| kit.fill_round_rect(at.left as f32 + r.x * u, at.top as f32 + r.y * u, r.w * u, r.h * u, r.r * u, c, 1.0);
+    let ink = mix(muted, ACCENT.load(), p.clamp(0.0, 1.0));
+    if sh.over {
+        sh.columns.iter().for_each(|c| draw(*c, muted));
+        draw(sh.ring, bg);
+        draw(sh.card, ink);
+    } else {
+        draw(sh.card, ink);
+        for c in sh.columns {
+            draw(Rr { x: c.x - 1.0, y: 1.0, w: 7.0, h: 14.0, r: 2.0 }, bg);
+            draw(c, muted);
+        }
+    }
+}
+
+/// **The deafness glyph**: the layer icon's own columns in `alarm`, with no card - the strip
+/// with nothing on it, which is what a program that hears nothing has. Same box and grid as the
+/// layer icon, so the two read as one family; the colour is the role of a state the user did
+/// not ask for.
 ///
 /// The whole of its presence is the ticket's statement said in pixels: there is a spot
 /// for it exactly while the program is deaf, so "drawn" and "true" cannot disagree.
 fn paint_deaf(kit: &Kit, at: RECT) {
-    let h = at.bottom - at.top;
-    let thick = (h / 2 - 1).max(2);
-    let top = at.top + (h - thick) / 2;
-    kit.fill_rect(
-        at.left as f32,
-        top as f32,
-        (at.right - at.left) as f32,
-        thick as f32,
-        ALARM.load(),
-        1.0,
-    );
+    let u = (at.right - at.left) as f32 / 24.0;
+    for c in layer_shape(0.0).columns {
+        kit.fill_round_rect(at.left as f32 + c.x * u, at.top as f32 + c.y * u, c.w * u, c.h * u, c.r * u, ALARM.load(), 1.0);
+    }
 }
 
 /// One column. The two forms are the model's and are not decided here - all this file
@@ -2214,7 +2498,7 @@ fn shown() -> String {
 /// **Something on some bar is moving.** Read by the curtain's frame loop, which will not
 /// block while it is true - this file's share of the one "something is moving" predicate
 /// (`spec.md` §8).
-pub(crate) fn animating() -> bool {
+pub fn animating() -> bool {
     BAR_ANIMATING.load(Ordering::Relaxed)
 }
 
@@ -2222,7 +2506,7 @@ pub(crate) fn animating() -> bool {
 /// Returns whether the caller should now paint every bar - `false` at rest, which is what
 /// lets that thread go back to sleep. A pill that finished dying or a hover tone that
 /// finished fading to idle is dropped here, the instant its spring settles.
-pub(crate) fn step(dt: f32) -> bool {
+pub fn step(dt: f32) -> bool {
     if !BAR_ANIMATING.load(Ordering::Relaxed) {
         return false;
     }
@@ -2241,6 +2525,10 @@ pub(crate) fn step(dt: f32) -> bool {
             settled &= s.settled();
         }
         for (_, s) in anim.slots.iter_mut() {
+            s.step(dt);
+            settled &= s.settled();
+        }
+        if let Some(s) = anim.layer.as_mut() {
             s.step(dt);
             settled &= s.settled();
         }

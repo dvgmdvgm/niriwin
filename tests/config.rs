@@ -510,7 +510,7 @@ fn rows(b: &Bindings) -> Vec<(u32, u32, &'static str)> {
 fn rebinding_one_action_changes_only_it() {
     let defaults = Bindings::new();
     let mut b = Bindings::new();
-    let cfg = Config::parse("[bindings]\nfocus-column-right = \"Win+Shift+K\"\n");
+    let cfg = Config::parse("[bindings]\nfocus-column-right = \"Alt+Shift+K\"\n");
     assert!(cfg.apply_bindings(&mut b).is_empty());
 
     let (was, now) = (rows(&defaults), rows(&b));
@@ -519,12 +519,12 @@ fn rebinding_one_action_changes_only_it() {
     assert_eq!(gone.len(), 1, "exactly one row left: {gone:?}");
     assert_eq!(new.len(), 1, "exactly one row arrived: {new:?}");
     assert_eq!(gone[0].2, "focus-column-right");
-    assert_eq!(*new[0], (WIN | SHIFT, 0x4B, "focus-column-right"));
+    assert_eq!(*new[0], (ALT | SHIFT, 0x4B, "focus-column-right"));
 
     // The old spelling belongs to whoever wants it again; the new one is ours.
     assert_eq!(b.action(chord(WIN, 0x27)), None);
     assert_eq!(
-        b.action(chord(WIN | SHIFT, 0x4B)),
+        b.action(chord(ALT | SHIFT, 0x4B)),
         Some(Action::FocusColumnRight)
     );
     // And every other default is still live, one by one.
@@ -555,7 +555,7 @@ fn a_binding_can_be_given_back_to_windows_one_line_at_a_time() {
 #[test]
 fn an_action_this_version_has_no_verb_for_is_reported_and_the_table_is_untouched() {
     let mut b = Bindings::new();
-    let cfg = Config::parse("[bindings]\nfly-to-the-moon = \"Alt+M\"\nexit = \"Alt+Q\"\n");
+    let cfg = Config::parse("[bindings]\nfly-to-the-moon = \"Win+Z\"\nexit = \"Win+Q\"\n");
     let out = cfg.apply_bindings(&mut b);
     assert_eq!(
         out,
@@ -564,20 +564,20 @@ fn an_action_this_version_has_no_verb_for_is_reported_and_the_table_is_untouched
         }]
     );
     // The line after it was still read: an unknown key never blocks the rest.
-    assert_eq!(b.action(chord(ALT, 0x51)), Some(Action::Exit));
-    assert_eq!(b.action(chord(ALT, 0x4D)), None, "and nothing was invented");
+    assert_eq!(b.action(chord(WIN, 0x51)), Some(Action::Exit));
+    assert_eq!(b.action(chord(WIN, 0x5A)), None, "and nothing was invented");
 
     // A verb this version *does* know, handed an index it does not take, is the same
     // mistake said differently: this version cannot do what that line asks.
     let mut b = Bindings::new();
-    let out = Config::parse("[bindings]\n\"exit 2\" = \"Alt+Q\"\n").apply_bindings(&mut b);
+    let out = Config::parse("[bindings]\n\"exit 2\" = \"Win+Q\"\n").apply_bindings(&mut b);
     assert_eq!(
         out,
         vec![Diagnostic::ConfigIgnored {
             key: "bindings.exit 2".to_string()
         }]
     );
-    assert_eq!(b.action(chord(ALT, 0x51)), None);
+    assert_eq!(b.action(chord(WIN, 0x51)), None);
     assert_eq!(rows(&b), rows(&Bindings::new()), "the table is untouched");
 }
 
@@ -1072,7 +1072,7 @@ impl Bench {
 
 #[test]
 fn a_rebound_chord_drives_the_strip_and_the_default_one_no_longer_does() {
-    let mut b = Bench::with("[bindings]\nfocus-column-right = \"Win+Shift+K\"\n");
+    let mut b = Bench::with("[bindings]\nfocus-column-right = \"Alt+Shift+K\"\n");
     for (i, x) in [(1u64, 0.0), (2, 500.0), (3, 1000.0)] {
         b.born(i, x);
         b.lands(i);
@@ -1090,7 +1090,7 @@ fn a_rebound_chord_drives_the_strip_and_the_default_one_no_longer_does() {
         "Win+Right is not ours any more"
     );
     // The new one is the verb, whole: focus steps right and the viewport follows.
-    let out = b.key(WIN | SHIFT, 0x4B);
+    let out = b.key(ALT | SHIFT, 0x4B);
     assert!(
         out.iter()
             .any(|i| matches!(i, PlacementIntent::Focus { id } if *id == WindowId(2))),

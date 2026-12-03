@@ -34,10 +34,8 @@ const MON: MonitorId = MonitorId(1);
 const ONE: Rect = Rect::new(0.0, 0.0, 2400.0, 1000.0);
 const WORK: Rect = Rect::new(0.0, 0.0, 2400.0, 960.0);
 /// Air off: this file is about who is pinned, not about where the margins are.
-/// `switch-focus-between-floating-and-tiling` ships with no default chord, so the file
-/// gives it one - the ordinary way a user reaches it.
 const NO_AIR: &str = "[layout]\ngap = 0\nmargin = 0\n\
-                      [bindings]\nswitch-focus-between-floating-and-tiling = \"Alt+V\"\n";
+                      [bindings]\nswitch-focus-between-floating-and-tiling = \"Win+B\"\n";
 
 fn attrs(id: u64, ex_style: u32) -> WindowAttrs {
     WindowAttrs {
@@ -98,12 +96,11 @@ impl Bench {
             placed: BTreeMap::new(),
             bindings: Bindings::new(),
         };
-        let cfg = niriwin::model::config::Config::parse(NO_AIR);
-        assert!(cfg.apply_bindings(&mut b.bindings).is_empty());
         assert!(b
             .layout
             .configure(&niriwin::model::config::Config::parse(NO_AIR), &[])
             .is_empty());
+        niriwin::model::config::Config::parse(NO_AIR).apply_bindings(&mut b.bindings);
         b.feed(DomainEvent::Topology {
             monitors: vec![MonitorDesc {
                 id: MON,

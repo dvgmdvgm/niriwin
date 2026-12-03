@@ -58,6 +58,7 @@ pub mod settings;
 pub mod spring;
 pub mod strip;
 pub mod tabbed;
+pub mod tasks;
 pub mod tray_place;
 pub mod tray_wire;
 pub mod width;

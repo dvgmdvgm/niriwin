@@ -209,6 +209,21 @@ pub enum Action {
     ToggleDashboard,
     ToggleSession,
     ToggleUtilities,
+    /// **System verbs the shell answers** (`.scratch/shell-taskbar`): Windows' night light and
+    /// the media session the Media widget shows. The model never hears them; no default chord.
+    ToggleNightLight,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
+    /// **System levels, the shell's whole** (`.scratch/shell-taskbar/spec.md`): the shell
+    /// changes the default output's volume and mute, and the brightness the OSD slider
+    /// acts on, by the shell-wide `step` percent, and shows the OSD. The model never
+    /// hears them.
+    VolumeUp,
+    VolumeDown,
+    ToggleMute,
+    BrightnessUp,
+    BrightnessDown,
 
     // ------------------------------------------------- the five verbs taking an index
     /// The index inside every variant below is **0-based**; the config counts from one
@@ -312,6 +327,15 @@ pub const ALL: &[Action] = &[
     Action::ToggleDashboard,
     Action::ToggleSession,
     Action::ToggleUtilities,
+    Action::ToggleNightLight,
+    Action::MediaPlayPause,
+    Action::MediaNext,
+    Action::MediaPrevious,
+    Action::VolumeUp,
+    Action::VolumeDown,
+    Action::ToggleMute,
+    Action::BrightnessUp,
+    Action::BrightnessDown,
     // The five samples. Read for their name and their arity, never for the `0`.
     Action::FocusWorkspace(0),
     Action::FocusColumn(0),
@@ -385,6 +409,15 @@ impl Action {
             Action::ToggleDashboard => "toggle-dashboard",
             Action::ToggleSession => "toggle-session",
             Action::ToggleUtilities => "toggle-utilities",
+            Action::ToggleNightLight => "toggle-night-light",
+            Action::MediaPlayPause => "media-play-pause",
+            Action::MediaNext => "media-next",
+            Action::MediaPrevious => "media-previous",
+            Action::VolumeUp => "volume-up",
+            Action::VolumeDown => "volume-down",
+            Action::ToggleMute => "toggle-mute",
+            Action::BrightnessUp => "brightness-up",
+            Action::BrightnessDown => "brightness-down",
             // The name never carries the index: the index rides in the binding key.
             Action::FocusWorkspace(_) => "focus-workspace",
             Action::FocusColumn(_) => "focus-column",

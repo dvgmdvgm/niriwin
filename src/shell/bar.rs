@@ -549,6 +549,10 @@ pub fn pump(at_ms: u64) -> Vec<DomainEvent> {
         // (A zone's "+N" pill is named by a hidden widget but has no bindings of its own.)
         let index = found.slot.as_ref().filter(|s| s.more.is_empty()).map(|s| s.index);
         if let Some(action) = index.and_then(widget).and_then(|w| w.action(button)) {
+            let step = crate::shell::frame::state().settings.step;
+            if crate::shell::levels::run(action, step) {
+                continue;
+            }
             out.push(DomainEvent::Overlay {
                 event: OverlayEvent {
                     surface: OverlaySurface::Bar { monitor, spot: BarSpot::Act(action) },
@@ -593,7 +597,7 @@ pub fn pump(at_ms: u64) -> Vec<DomainEvent> {
             // and the one remedy there is - running with administrator rights - is
             // never proposed on account of deafness (CONTEXT.md, *Deafness*).
             Spot::Shelf { .. } => BarSpot::Shelf,
-            Spot::Deaf { .. } | Spot::Zone { .. } | Spot::Tray { .. } | Spot::More { .. } => continue,
+            Spot::Deaf { .. } | Spot::Zone { .. } | Spot::Tray { .. } | Spot::More { .. } | Spot::Task { .. } | Spot::TasksMore { .. } => continue,
         };
         crate::shell::bar_panel::close();
         out.push(DomainEvent::Overlay {
@@ -988,6 +992,7 @@ mod tests {
             pills: vec![],
             floats: vec![],
             sunken: false,
+            tasks: Default::default(),
             zones: vec![],
             shelf: None,
             motion: crate::model::intents::Motion::Workspace { dy: 0.0 },

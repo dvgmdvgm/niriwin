@@ -439,6 +439,8 @@ pub struct BarSnapshot {
     /// core debt issue 05 collected for the bar was never owed: the seam still only
     /// pushes, and the layer still has no state readable from outside.
     pub sunken: bool,
+    /// What the Tasks widget needs of the model, whole-desktop (the widget's scope picks from it).
+    pub tasks: crate::model::tasks::Facts,
     /// The transition zones of an open content drag on this monitor. Non-empty means they
     /// stand **instead of** `pills`, which is then empty.
     pub zones: Vec<Zone>,

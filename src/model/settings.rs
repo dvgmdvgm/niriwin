@@ -907,6 +907,16 @@ const KEYS: &[Key] = &[
     frame_switch!("dangerous-actions", BEHAVIOUR, "Power actions in the launcher",
         "Lets the launcher shut down, restart and sign out. Off, a typo cannot end your session.", dangerous_actions),
     Key {
+        id: "frame.step",
+        card: BEHAVIOUR,
+        label: "Volume and brightness step",
+        note: "Percent that the volume and brightness keys and buttons move by.",
+        kind: Kind::Whole("%"),
+        scale: fc::STEP,
+        get: |c| Val::Num(f64::from(c.frame.step)),
+        set: |c, v| whole_in(v, fc::STEP).map(|n| c.frame.step = n).is_some(),
+    },
+    Key {
         id: "frame.hide-taskbar",
         card: BEHAVIOUR,
         label: "Hide the Windows taskbar",

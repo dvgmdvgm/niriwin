@@ -47,22 +47,22 @@ fn a_set_with_nothing_under_it_shows_nothing() {
 #[test]
 fn each_digit_group_is_one_row() {
     let b = Bindings::new();
-    let win = rows(&b, WIN);
-    assert!(has(&win, "1…0", "focus-workspace N"));
-    assert_eq!(win.iter().filter(|(k, _)| k.contains('…')).count(), 1);
+    let alt = rows(&b, WIN);
+    assert!(has(&alt, "1…0", "focus-workspace N"));
+    assert_eq!(alt.iter().filter(|(k, _)| k.contains('…')).count(), 1);
     assert!(has(&rows(&b, WIN | SHIFT), "1…0", "move-column-to-workspace N"));
     assert!(has(&rows(&b, CTRL | WIN), "1…0", "move-window-to-workspace N"));
 }
 
 #[test]
 fn rows_follow_the_action_list_with_digits_last() {
-    let win = rows(&Bindings::new(), WIN);
-    let at = |verb: &str| win.iter().position(|(_, v)| v == verb).unwrap();
+    let alt = rows(&Bindings::new(), WIN);
+    let at = |verb: &str| alt.iter().position(|(_, v)| v == verb).unwrap();
     assert_eq!(at("focus-column-left"), 0);
     assert!(at("focus-column-left") < at("focus-column-right"));
     assert!(at("focus-column-right") < at("width-wider"));
-    assert_eq!(at("focus-workspace N"), win.len() - 1);
-    assert_eq!(win, rows(&Bindings::new(), WIN), "the same every time");
+    assert_eq!(at("focus-workspace N"), alt.len() - 1);
+    assert_eq!(alt, rows(&Bindings::new(), WIN), "the same every time");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn a_silence_hide_still_owes_the_mask() {
     let b = Bindings::new();
     let mut m = shown_machine(&b);
     assert_eq!(m.silenced(facts(|s| s.overview = true)), Out::Hide);
-    assert!(m.masks_release(0x5B), "releasing after a silence-hide must not open Start");
+    assert!(m.masks_release(0x12), "releasing after a silence-hide must not open the menu bar");
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn a_hide_from_a_set_with_no_rows_still_owes_the_mask() {
     let b = Bindings::new();
     let mut m = shown_machine(&b);
     assert_eq!(m.held(&b, SHIFT, 500), Out::Hide);
-    assert!(m.masks_release(0x5B));
+    assert!(m.masks_release(0x12));
 }
 
 #[test]
@@ -242,10 +242,10 @@ fn a_press_or_a_full_release_clears_the_mask() {
     let b = Bindings::new();
     let mut m = shown_machine(&b);
     m.pressed();
-    assert!(!m.masks_release(0x5B));
+    assert!(!m.masks_release(0x12));
     let mut m = shown_machine(&b);
     m.held(&b, 0, 900);
-    assert!(!m.masks_release(0x5B));
+    assert!(!m.masks_release(0x12));
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn a_press_in_the_step_of_an_expired_deadline_never_shows() {
     m.held(&b, WIN, 0);
     m.pressed();
     assert_eq!(m.tick(&b, 500), Out::Nothing);
-    assert!(!m.masks_release(0x5B));
+    assert!(!m.masks_release(0x12));
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn a_release_with_the_deadline_expired_shows_nothing_and_owes_nothing() {
     m.held(&b, WIN, 0);
     assert_eq!(m.held(&b, 0, 500), Out::Nothing);
     assert_eq!(m.tick(&b, 500), Out::Nothing);
-    assert!(!m.masks_release(0x5B));
+    assert!(!m.masks_release(0x12));
 }
 
 // ------------------------------------------------------- ticket 04: silent where chords aren't ours

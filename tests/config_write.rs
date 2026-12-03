@@ -473,12 +473,12 @@ fn a_retired_key_names_its_replacement_and_is_its_own_diagnostic() {
 
 /// A retired **binding** is the case the two lines in `RETIRED` were actually added for:
 /// the name is spelled with a real chord beside it, which is how it stands in the file
-/// of anybody who wrote `consume-window = "Win+Comma"` before the verb grew a hand. The
+/// of anybody who wrote `consume-window = "Alt+Comma"` before the verb grew a hand. The
 /// row is reported through the binding reader rather than the section reader, so it
 /// needs its own line here.
 #[test]
 fn a_retired_binding_names_its_replacement_with_a_chord_beside_it() {
-    let cfg = Config::parse("[bindings]\nconsume-window = \"Win+Comma\"\n");
+    let cfg = Config::parse("[bindings]\nconsume-window = \"Alt+Comma\"\n");
     let mut bindings = niriwin::model::input::Bindings::new();
     let out = cfg.apply_bindings(&mut bindings);
     assert_eq!(
@@ -556,7 +556,7 @@ fn every_writable_key_is_drawn_edited_saved_and_read_back() {
     // 57, the bar's preset, widget list and twenty-two style tokens (ADR 0008), and the
     // twenty-one `[frame]` keys (the pill's count and the tray's mode are
     // settings of a widget now), and the six hot-corner effects.
-    assert_eq!(keys.len(), 104, "the writable schema");
+    assert_eq!(keys.len(), 105, "the writable schema");
     let mut seen: Vec<&str> = Vec::new();
     for id in &keys {
         assert!(!seen.contains(&&**id), "{id} is declared twice");

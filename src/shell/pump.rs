@@ -36,7 +36,7 @@ use crate::model::keytip;
 use crate::model::chord_sheet::{Machine as SheetMachine, Out as SheetOut};
 use crate::model::settings;
 use crate::shell::{
-    bar, carry, chord_sheet, clipboard, config_io, config_ui, curtain, desktop, icon_font, keyboard, keytips, lifecycle, log, monitors, motion,
+    bar, carry, chord_sheet, clipboard, config_io, config_ui, curtain, desktop, icon_font, keyboard, keytips, levels, lifecycle, log, monitors, motion,
     mouse, observe, overview_ui, picker, picture, place, seam, shelf_panel, tab_strip, tray, ui_thread, win, zorder,
 };
 
@@ -352,7 +352,7 @@ impl Pump {
                     let out = self.sheet.pressed();
                     self.sheet_out(out);
                     self.log.line(&format!("chord   {chord:?}"));
-                    if self.keytip_chord(chord, now) || self.frame_chord(chord) || self.request(chord) {
+                    if self.keytip_chord(chord, now) || self.frame_chord(chord) || self.levels_chord(chord) || self.request(chord) {
                         continue;
                     }
                     self.dispatch(DomainEvent::Key { chord, at_ms: now });
@@ -753,12 +753,21 @@ impl Pump {
     /// The window's picture of the session, with the shell's facts filled in: the monitors
     /// connected right now, the Windows accent, the Startup shortcut, the icon font.
     fn publish_snapshot(&self) {
-        let outputs = monitors::enumerate()
+        let infos = monitors::enumerate();
+        let output_sizes = infos
+            .iter()
+            .map(|m| {
+                let scale = m.dpi.max(96) as f32 / 96.0;
+                (((m.bounds.right - m.bounds.left) as f32 / scale).round() as u32, ((m.bounds.bottom - m.bounds.top) as f32 / scale).round() as u32)
+            })
+            .collect();
+        let outputs = infos
             .into_iter()
             .map(|m| Output { name: m.device, id: m.id, primary: m.primary, key: m.key, label: m.label })
             .collect();
         config_ui::publish(configurator::Snapshot {
             outputs,
+            output_sizes,
             windows: self.windows.clone(),
             system_accent: config_ui::system_accent(),
             autostart: tray::autostart_enabled(),
@@ -1486,10 +1495,23 @@ impl Pump {
             Some(Action::ToggleDashboard) => Kind::Dashboard,
             Some(Action::ToggleSession) => Kind::Session,
             Some(Action::ToggleUtilities) => Kind::Utilities,
+            Some(a @ (Action::ToggleNightLight | Action::MediaPlayPause | Action::MediaNext | Action::MediaPrevious)) => {
+                crate::shell::frame::system_verb(a);
+                return true;
+            }
             _ => return false,
         };
         crate::shell::frame::toggle(kind);
         true
+    }
+
+    /// **The system levels' share of a chord**: volume, mute and brightness are the shell's, and
+    /// never reach the model.
+    fn levels_chord(&mut self, chord: Chord) -> bool {
+        match self.layout.bindings().action(chord) {
+            Some(a) => levels::run(a, self.config.frame.step),
+            None => false,
+        }
     }
 
     /// **KeyTip mode's share of a chord.** `true` means it is spent: a key the mode kept,

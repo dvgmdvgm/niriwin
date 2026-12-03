@@ -17,7 +17,7 @@ use niriwin::model::geom::Rect;
 use niriwin::model::height::{distribute, AssignedHeight, HeightInput};
 use niriwin::model::ids::{MonitorId, WindowId};
 use niriwin::model::input::{
-    chord, Bindings, Gate, Verdict, ALT, SHIFT, VK_LEFT, VK_NEXT, VK_OEM_PERIOD, VK_PRIOR, VK_RIGHT, WIN,
+    chord, Bindings, Gate, Verdict, SHIFT, VK_LEFT, VK_NEXT, VK_OEM_PERIOD, VK_PRIOR, VK_RIGHT, WIN,
 };
 use niriwin::model::intents::{Diagnostic, PlacementIntent, Target};
 use niriwin::model::layout::Layout;
@@ -259,10 +259,8 @@ fn the_column_membership_verbs_have_their_own_rows_in_the_flat_table() {
         );
     }
     // The membership pair sits on the period, and the column walk on the page keys -
-    // the vertical arrows belong to the workspace axis, which is the program's other
-    // vertical thing, and `Alt+Up` stays the application's.
+    // the vertical arrows belong to the workspace axis, the program's other vertical thing.
     assert_eq!(b.action(chord(WIN, 0x26)), Some(Action::WorkspaceUp));
-    assert_eq!(b.action(chord(ALT, 0x26)), None);
 }
 
 // ---------------------------------------------------------------- consume and expel

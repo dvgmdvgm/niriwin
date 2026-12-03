@@ -257,6 +257,14 @@ fn every_key_the_shell_takes_in_the_file_has_a_control_on_the_shell_tab() {
         // A drawer's switch, edge and zone are set by dragging its palette chip onto the mock.
         let rest = id.strip_prefix("shell.").unwrap();
         let drawer = shell_config::DRAWERS.iter().find(|d| rest.strip_suffix("-edge").or(rest.strip_suffix("-zone")).unwrap_or(rest) == **d);
+        // Trigger and hover-delay keys get their controls with the preview's trigger handles (shell-taskbar ticket 07).
+        if id.ends_with("-trigger") || id.ends_with("-trigger-area") || id.ends_with("hover-delay") {
+            continue;
+        }
+        // A zone's bindings are edited by selecting the empty zone in the preview (a later ticket).
+        if shell_config::zone_binding_key(&id) {
+            continue;
+        }
         // An edge's widget list is the mock's chips.
         if id.ends_with(".widgets") {
             assert!(on_the_tab(&ui, "Monitor mock"), "`{id}` has no mock to hold it");

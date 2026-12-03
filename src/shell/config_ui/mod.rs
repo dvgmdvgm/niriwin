@@ -1035,6 +1035,11 @@ thread_local! {
     /// The config and monitors the Top bar section last showed: a pick, a drag or a field edit is the
     /// whole widget list with one thing changed, computed against exactly this.
     static BAR_SHOWN: RefCell<Option<(Config, Vec<config::Output>)>> = const { RefCell::new(None) };
+    /// The logical sizes of the monitors in `BAR_SHOWN`, and the preview's displayed width in logical px.
+    static BAR_SIZES: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
+    static MOCK_SHOWN_W: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// The picture's pixel size now: what the pointer's fractions are taken of.
+    static MOCK_PICTURE: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((960, 540)) };
 }
 
 fn bar_tab(ui: &ConfigWindow, snap: &Snapshot) {
@@ -1042,6 +1047,7 @@ fn bar_tab(ui: &ConfigWindow, snap: &Snapshot) {
     use crate::model::bar_widgets as bw;
     let cfg = &snap.config;
     BAR_SHOWN.with(|b| *b.borrow_mut() = Some((cfg.clone(), snap.outputs.clone())));
+    BAR_SIZES.with(|b| *b.borrow_mut() = snap.output_sizes.clone());
     ui.set_file_error(snap.file_error.clone().unwrap_or_default().into());
     if ui.get_bar_presets().row_count() == 0 {
         let pal = config::Palette::default();
@@ -1128,9 +1134,8 @@ fn bar_tab(ui: &ConfigWindow, snap: &Snapshot) {
     bar_widgets_view(ui);
 }
 
-/// The logical size the mock stands for, and the size of the picture drawn for it.
+/// The logical size the mock stands for when the monitor's is not known.
 const MOCK_MONITOR: (u32, u32) = (1920, 1080);
-const MOCK_PICTURE: (u32, u32) = (960, 540);
 
 /// What draws the mock: given the window and a request, it makes the picture and sets it with
 /// [`set_mock_image`], now or later. The program's is the render thread's ([`install_mock_painter`]);
@@ -1140,45 +1145,69 @@ pub type MockPainter = Box<dyn Fn(&ConfigWindow, crate::shell::mock::Request)>;
 thread_local! {
     static PAINTER: RefCell<Option<MockPainter>> = const { RefCell::new(None) };
     /// What the picture shown was drawn from, so an unrelated edit does not draw it again.
-    static MOCK_DRAWN: RefCell<[Option<(crate::model::shell_config::ShellSettings, crate::model::bar_style::BarStyle, config::Palette, Option<(i32, i32)>, u32)>; 3]> = const { RefCell::new([None, None, None]) };
-    /// The pointer on the mock (picture pixels) and when it came: what a drawer's opening is timed from.
-    static MOCK_HOVER: RefCell<Option<((i32, i32), std::time::Instant)>> = const { RefCell::new(None) };
-    /// Redraws the mock while a drawer opens.
-    static MOCK_TICK: slint::Timer = slint::Timer::default();
+    static MOCK_DRAWN: RefCell<[Option<(crate::model::shell_config::ShellSettings, crate::model::bar_style::BarStyle, config::Palette, Option<(i32, i32)>, Option<crate::shell::mock::ShowOpen>, (u32, u32))>; 3]> = const { RefCell::new([None, None, None]) };
+    /// The pointer on the mock (picture pixels): what the preview outlines. It never opens anything.
+    static MOCK_HOVER: RefCell<Option<(i32, i32)>> = const { RefCell::new(None) };
+    /// The widgets' boxes as the painter laid them out, and the picture width (px) they are in.
+    static MOCK_HITS: RefCell<(Vec<crate::shell::mock::MockHit>, u32)> = const { RefCell::new((Vec::new(), 1)) };
 }
 
-/// How long a drawer's opening is played, in milliseconds (past it, the drawer is at rest).
-const MOCK_OPEN_MS: u32 = 700;
-/// Whether a picture is being made: a frame of the opening is not asked for meanwhile.
-static MOCK_BUSY: AtomicBool = AtomicBool::new(false);
+/// The painter's widget boxes as targets: the slot code the mock's pointer uses (`edge * 100 + place`),
+/// the widget's flat index, and its box in the mock's logical px.
+fn hit_targets(ui: &ConfigWindow) -> Vec<(i32, i32, crate::model::frame::Box2)> {
+    use crate::model::frame::Box2;
+    let (hits, pw) = MOCK_HITS.with(|h| h.borrow().clone());
+    let k = MOCK_SHOWN_W.with(|w| w.get()) / pw.max(1) as f32;
+    let edges = ui.get_edges();
+    hits.iter()
+        .filter_map(|h| {
+            let e = edges.row_data(h.side as usize)?;
+            let row = e.widgets.row_data(h.index)?;
+            let place = (0..e.slots.row_count()).position(|p| e.slots.row_data(p).is_some_and(|s| s.index == row.index))?;
+            Some((h.side as i32 * 100 + place as i32, row.index, Box2::new(h.at.l * k, h.at.t * k, h.at.r * k, h.at.b * k)))
+        })
+        .collect()
+}
+
+/// The widget's drawn box under a point of the mock (logical px), targets inflated to 12 px.
+fn hit_at(ui: &ConfigWindow, x: f32, y: f32) -> Option<(i32, crate::model::frame::Box2)> {
+    let t = hit_targets(ui);
+    let boxes: Vec<(usize, _)> = t.iter().enumerate().map(|(n, t)| (n, t.2)).collect();
+    crate::model::shell_pointer::top_hit(&boxes, crate::model::shell_pointer::MIN_HIT, x, y).map(|n| (t[n].0, t[n].2))
+}
+
+/// The painter's widget boxes of the picture just drawn: the widgets' hit areas and chips.
+pub fn set_mock_hits(ui: &ConfigWindow, hits: Vec<crate::shell::mock::MockHit>, picture_w: u32) {
+    MOCK_HITS.with(|h| *h.borrow_mut() = (hits, picture_w));
+    mock_chips(ui);
+}
+
+/// Each widget's drawn box, by flat index, for the chips over the picture.
+fn mock_chips(ui: &ConfigWindow) {
+    let t = hit_targets(ui);
+    let n = t.iter().map(|t| t.1 as usize + 1).max().unwrap_or(0);
+    let mut chips = vec![ChipRect::default(); n];
+    for (_, i, b) in t {
+        chips[i as usize] = ChipRect { has: true, x: b.l, y: b.t, w: b.w(), h: b.h() };
+    }
+    ui.set_mock_chips(ModelRc::new(VecModel::from(chips)));
+}
 
 /// The pointer on the mock, as fractions of its picture (negative: away). A new spot of the picture
-/// redraws it with the widget under it opened; the opening plays on a timer, never blocking the page.
+/// redraws it with the widget under it outlined.
 fn mock_hover(ui: &ConfigWindow, x: f32, y: f32) {
-    // shortcut: a 4 px grid of the picture, so moving along the mock keeps one opening running; upgrade to the widget's own box when two widgets sit closer than 4 px.
-    let at = (x >= 0.0 && y >= 0.0).then(|| ((x * MOCK_PICTURE.0 as f32) as i32 / 4 * 4, (y * MOCK_PICTURE.1 as f32) as i32 / 4 * 4));
-    let was = MOCK_HOVER.with(|h| *h.borrow());
-    if was.map(|(p, _)| p) == at {
-        return;
+    // shortcut: a 4 px grid of the picture, so moving along the mock redraws once per 4 px; upgrade to the widget's own box when two widgets sit closer than 4 px.
+    let (pw, ph) = MOCK_PICTURE.with(|p| p.get());
+    // Over a widget's hit area, the outline is the widget's own: the pointer stands at its centre.
+    let shown = MOCK_SHOWN_W.with(|w| w.get());
+    let centre = hit_at(ui, x * shown, y * shown).map(|(_, b)| ((b.l + b.r) / 2.0 / shown * pw as f32, (b.t + b.b) / 2.0 / shown * pw as f32));
+    let at = (x >= 0.0 && y >= 0.0).then(|| match centre {
+        Some((cx, cy)) => (cx as i32, cy as i32),
+        None => ((x * pw as f32) as i32 / 4 * 4, (y * ph as f32) as i32 / 4 * 4),
+    });
+    if MOCK_HOVER.with(|h| std::mem::replace(&mut *h.borrow_mut(), at)) != at {
+        bar_widgets_view(ui);
     }
-    MOCK_HOVER.with(|h| *h.borrow_mut() = at.map(|p| (p, was.map_or_else(std::time::Instant::now, |(_, since)| since))));
-    MOCK_TICK.with(|t| t.stop());
-    if at.is_some() && !ui.get_reduced_motion() {
-        let weak = ui.as_weak();
-        MOCK_TICK.with(|t| {
-            t.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
-                let Some(ui) = weak.upgrade() else { return };
-                let done = MOCK_HOVER.with(|h| h.borrow().is_none_or(|(_, since)| since.elapsed().as_millis() as u32 >= MOCK_OPEN_MS));
-                if !MOCK_BUSY.load(Ordering::Relaxed) {
-                    bar_widgets_view(&ui);
-                    if done {
-                        MOCK_TICK.with(|t| t.stop());
-                    }
-                }
-            });
-        });
-    }
-    bar_widgets_view(ui);
 }
 
 pub fn set_mock_painter(painter: MockPainter) {
@@ -1189,20 +1218,27 @@ pub fn set_mock_painter(painter: MockPainter) {
 /// The program's painter: the wallpaper once, the picture on the render thread, back to the window
 /// through the event loop.
 fn install_mock_painter() {
-    let wallpaper = RefCell::new(None::<Option<(u32, u32, Vec<u8>)>>);
+    // The wallpaper at the picture's size; a new size decodes it again.
+    let wallpaper = RefCell::new(None::<((u32, u32), Option<(u32, u32, Vec<u8>)>)>);
     set_mock_painter(Box::new(move |_, mut request| {
         if request.target == Target::Shell {
-            request.wallpaper = wallpaper.borrow_mut().get_or_insert_with(|| wallpaper_bgra(|_, _| MOCK_PICTURE)).clone();
+            let size = (request.w, request.h);
+            let mut cached = wallpaper.borrow_mut();
+            if cached.as_ref().map(|c| c.0) != Some(size) {
+                *cached = Some((size, wallpaper_bgra(|_, _| size)));
+            }
+            request.wallpaper = cached.as_ref().and_then(|c| c.1.clone());
         }
         let (w, h, target) = (request.w, request.h, request.target);
-        MOCK_BUSY.store(true, Ordering::Relaxed);
         crate::shell::curtain::mock(request, move |picture| {
-            MOCK_BUSY.store(false, Ordering::Relaxed);
-            if let Ok(bgra) = picture {
+            if let Ok((bgra, hits)) = picture {
                 let _ = slint::invoke_from_event_loop(move || {
                     UI.with(|ui| {
                         if let Some(ui) = ui.borrow().as_ref() {
                             set_preview_image(ui, target, w, h, &bgra);
+                            if target == Target::Shell {
+                                set_mock_hits(ui, hits, w);
+                            }
                         }
                     })
                 });
@@ -1233,23 +1269,32 @@ pub fn set_preview_image(ui: &ConfigWindow, target: Target, w: u32, h: u32, bgra
 fn mock_request(ui: &ConfigWindow, cfg: &Config, here: &dyn Fn(&crate::model::bar_widgets::Widget) -> bool) {
     let mut shell = cfg.shell_settings();
     shell.edges.iter_mut().for_each(|e| e.widgets.retain(|w| here(w)));
-    draw(ui, Target::Shell, cfg, shell, MOCK_PICTURE, MOCK_MONITOR.0);
+    // The monitor the page shows (the primary one for "All"), drawn at the displayed width times the window's scale.
+    let sizes = BAR_SIZES.with(|b| b.borrow().clone());
+    let outputs = BAR_SHOWN.with(|b| b.borrow().as_ref().map(|(_, o)| o.clone())).unwrap_or_default();
+    let chosen = usize::try_from(ui.get_bar_monitor()).ok().and_then(|i| i.checked_sub(1));
+    let at = chosen.or_else(|| outputs.iter().position(|o| o.primary)).unwrap_or(0);
+    let (mw, mh) = sizes.get(at).copied().filter(|s| s.0 > 0 && s.1 > 0).unwrap_or(MOCK_MONITOR);
+    ui.set_shell_monitor_w(mw as i32);
+    ui.set_shell_monitor_h(mh as i32);
+    let shown = MOCK_SHOWN_W.with(|w| w.get());
+    let pw = if shown > 0.0 { (shown * ui.window().scale_factor()).round().max(1.0) as u32 } else { 960 };
+    let ph = ((pw as f64 * mh as f64 / mw as f64).round() as u32).max(1);
+    MOCK_PICTURE.with(|p| p.set((pw, ph)));
+    draw(ui, Target::Shell, cfg, shell, (pw, ph), mw);
 }
 
-/// Ask the painter for `target`'s picture of `shell`, when what it draws has changed. Only the
-/// monitor mock follows the pointer.
+/// What the page has selected, to draw open: a widget's panel, else a drawer.
+fn selected_open(ui: &ConfigWindow) -> Option<crate::shell::mock::ShowOpen> {
+    use crate::shell::mock::ShowOpen;
+    usize::try_from(ui.get_widget_selected()).ok().map(ShowOpen::Widget).or_else(|| usize::try_from(ui.get_drawer_selected()).ok().map(ShowOpen::Drawer))
+}
+
+/// Ask the painter for `target`'s picture of `shell`, when what it draws has changed.
 fn draw(ui: &ConfigWindow, target: Target, cfg: &Config, shell: crate::model::shell_config::ShellSettings, (w, h): (u32, u32), monitor_w: u32) {
-    // Where the pointer is and how far into the opening (in 16 ms frames); reduced motion: at rest.
-    let (hover, ms) = match MOCK_HOVER.with(|h| *h.borrow()) {
-        _ if target != Target::Shell => (None, 0),
-        Some((p, _)) if ui.get_reduced_motion() => (Some(p), u32::MAX),
-        Some((p, since)) => (Some(p), match since.elapsed().as_millis() as u32 {
-            e if e >= MOCK_OPEN_MS => MOCK_OPEN_MS,
-            e => e / 16 * 16,
-        }),
-        None => (None, 0),
-    };
-    let key = (shell.clone(), cfg.bar_style.clone(), cfg.palette, hover, ms);
+    // Only the monitor mock follows the pointer and shows the selection open.
+    let (hover, show_open) = if target == Target::Shell { (MOCK_HOVER.with(|h| *h.borrow()), selected_open(ui)) } else { (None, None) };
+    let key = (shell.clone(), cfg.bar_style.clone(), cfg.palette, hover, show_open, (w, h));
     if MOCK_DRAWN.with(|d| d.borrow()[target as usize].as_ref() == Some(&key)) {
         return;
     }
@@ -1261,8 +1306,8 @@ fn draw(ui: &ConfigWindow, target: Target, cfg: &Config, shell: crate::model::sh
         h,
         monitor_w,
         wallpaper: None,
-        hover: hover.map(|(x, y)| (x as f32, y as f32)),
-        ms: if ms == u32::MAX { f64::MAX } else { ms as f64 },
+        outline: hover.map(|(x, y)| (x as f32, y as f32)),
+        show_open,
     };
     if PAINTER.with(|p| p.borrow().as_ref().map(|paint| paint(ui, request)).is_some()) {
         MOCK_DRAWN.with(|d| d.borrow_mut()[target as usize] = Some(key));
@@ -1414,6 +1459,7 @@ fn bar_widgets_view(ui: &ConfigWindow) {
         })
         .collect();
     sync(ui.get_edges(), edges, |m| ui.set_edges(m));
+    mock_chips(ui);
     mock_request(ui, &cfg, &here);
     strip_request(ui, &cfg);
     let mut monitors: Vec<String> = vec!["all".into(), "primary".into()];
@@ -1443,7 +1489,34 @@ fn bar_widgets_view(ui: &ConfigWindow) {
     } else {
         ui.set_widget_selected(-1);
     }
+    zone_page(ui, &cfg);
     ui.set_widget_monitors_options(ModelRc::new(VecModel::from(monitors.into_iter().map(SharedString::from).collect::<Vec<_>>())));
+}
+
+/// What the zone page shows of the selected zone: its title, and per button the action it has,
+/// the default and whether the file's own differs from it.
+fn zone_page(ui: &ConfigWindow, cfg: &Config) {
+    use crate::model::bar_widgets as bw;
+    let Some((side, z)) = usize::try_from(ui.get_zone_selected()).ok().and_then(|at| Some((*crate::model::shell_config::SIDES.get(at / 3)?, at % 3))) else {
+        ui.set_zone_selected(-1);
+        return;
+    };
+    let choices = bw::action_choices();
+    let index = |a: Option<crate::model::actions::Action>| a.map_or(0, |a| choices.iter().position(|c| *c == bw::spell_action(a)).map_or(0, |i| i as i32));
+    let (now, default) = (cfg.shell_settings().edge(side).zones[z], crate::model::shell_config::default_zones(side)[z]);
+    let rows: Vec<ZoneRow> = (0..5)
+        .map(|b| ZoneRow {
+            label: titled(&bw::BUTTON_WORDS[b].replace('-', " ")).into(),
+            current: index(now[b]),
+            note: default[b].map_or("No default".to_string(), |a| format!("Default: {}", bw::spell_action(a))).into(),
+            own: now[b] != default[b],
+        })
+        .collect();
+    ui.set_zone_title(format!("{} · {}", titled(side.word()), bw::ZONE_WORDS[z]).into());
+    ui.set_zone_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_zone_action_options(ModelRc::new(VecModel::from(
+        choices.into_iter().map(|a| SharedString::from(if a.is_empty() { "(none)".to_string() } else { a })).collect::<Vec<_>>(),
+    )));
 }
 
 /// A file word as a label: its first letter capital.
@@ -1552,6 +1625,46 @@ fn wire_bar(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
     ui.on_widget_pick(move |i| {
         let Some(ui) = weak.upgrade() else { return };
         ui.set_widget_selected(i);
+        ui.set_drawer_selected(-1);
+        ui.set_zone_selected(-1);
+        bar_widgets_view(&ui);
+    });
+    // An empty zone picked on the preview: its bindings show, nothing else is selected.
+    let weak = ui.as_weak();
+    ui.on_zone_pick(move |edge, zone| {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_zone_selected(edge * 3 + zone);
+        ui.set_widget_selected(-1);
+        ui.set_drawer_selected(-1);
+        bar_widgets_view(&ui);
+    });
+    // One binding of the selected zone: an edit of its key through the door; a reset writes the default.
+    let zone_key = |weak: &slint::Weak<ConfigWindow>, button: i32| {
+        let ui = weak.upgrade()?;
+        let at = usize::try_from(ui.get_zone_selected()).ok()?;
+        let (side, zone) = (crate::model::shell_config::SIDES.get(at / 3)?, bw::ZONE_WORDS.get(at % 3)?);
+        let word = bw::BUTTON_WORDS.get(usize::try_from(button).ok()?)?;
+        Some((crate::model::shell_config::static_key(&format!("shell.{}.{zone}-{word}", side.word()))?, *side, at % 3, button as usize))
+    };
+    let (s, weak) = (send.clone(), ui.as_weak());
+    ui.on_zone_field(move |button, action| {
+        if let Some((key, ..)) = zone_key(&weak, button) {
+            s(Intent::Edit(key, Value::Text(action.to_string())));
+        }
+    });
+    let (s, weak) = (send.clone(), ui.as_weak());
+    ui.on_zone_reset(move |button| {
+        if let Some((key, side, zone, button)) = zone_key(&weak, button) {
+            let default = crate::model::shell_config::default_zones(side)[zone][button];
+            s(Intent::Edit(key, Value::Text(default.map(bw::spell_action).unwrap_or_default())));
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_drawer_pick(move |d| {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_drawer_selected(d);
+        ui.set_widget_selected(-1);
+        ui.set_zone_selected(-1);
         bar_widgets_view(&ui);
     });
     let weak = ui.as_weak();
@@ -1559,6 +1672,20 @@ fn wire_bar(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
         if let Some(ui) = weak.upgrade() {
             bar_widgets_view(&ui);
         }
+    });
+    let weak = ui.as_weak();
+    ui.on_shell_sized(move |w| {
+        if let Some(ui) = weak.upgrade() {
+            if MOCK_SHOWN_W.with(|s| s.replace(w)) != w {
+                bar_widgets_view(&ui);
+            }
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_mock_hit(move |x, y| match weak.upgrade() {
+        // -2: the painter has told no boxes yet (the mock falls back to an even split).
+        Some(ui) if MOCK_HITS.with(|h| !h.borrow().0.is_empty()) => hit_at(&ui, x, y).map_or(-1, |t| t.0),
+        _ => -2,
     });
     let weak = ui.as_weak();
     ui.on_mock_hovered(move |x, y| {
@@ -1590,6 +1717,15 @@ fn wire_bar(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
             }
         }
         door_on(&s, side, cfg.shell_settings().edge(side).state as i32, op);
+    });
+    // The `hide-taskbar` warning's action: a Tasks widget at the bottom edge's centre, the edge a band.
+    let s = send.clone();
+    ui.on_tasks_add(move || {
+        use crate::model::shell_config::WidgetEdit;
+        let Some(cfg) = BAR_SHOWN.with(|b| b.borrow().as_ref().map(|(c, _)| c.clone())) else { return };
+        let (edge, zone) = (Side::Bottom, Zone::Center);
+        let op = WidgetEdit::Insert { kind: crate::model::bar_widgets::Kind::Tasks, edge, zone, position: None };
+        door_on(&s, edge, cfg.shell_settings().edge(edge).state as i32, op);
     });
     let (s, weak) = (send.clone(), ui.as_weak());
     ui.on_widget_remove(move |i| {
@@ -1735,10 +1871,23 @@ fn shell_tab(ui: &ConfigWindow, snap: &Snapshot) {
         .zip(cfg.shell_settings().drawers)
         .map(|(name, d)| {
             let row = settings::entries().iter().find(|e| e.id == format!("frame.{name}")).expect("a drawer has its row");
-            DrawerData { name: (*name).into(), label: row.label.into(), note: row.note.into(), on: d.on, edge: d.edge as i32, zone: d.zone as i32 }
+            DrawerData {
+                name: (*name).into(),
+                label: row.label.into(),
+                note: row.note.into(),
+                on: d.on,
+                edge: d.edge as i32,
+                zone: d.zone as i32,
+                hovers: matches!(*name, "dashboard" | "osd" | "utilities"),
+                trigger: d.trigger as i32,
+                area_offset: d.trigger_area.0.to_string().into(),
+                area_length: d.trigger_area.1.to_string().into(),
+                delay: d.hover_delay.map(|n| n.to_string()).unwrap_or_default().into(),
+            }
         })
         .collect();
     sync(ui.get_drawers(), drawers, |m| ui.set_drawers(m));
+    ui.set_shell_hover_delay(cfg.shell_settings().hover_delay.to_string().into());
     // The Shell card's tiles are not knobs: its sliders are the shell scale, then the corner rounding and smoothing.
     let mut shell = knobs(settings::SHELL, cfg);
     shell.retain(|k| k.key == "frame.scale");
@@ -1850,6 +1999,11 @@ fn knobs(card: &str, cfg: &Config) -> Vec<KnobData> {
                 enabled: missing.is_none(),
                 needs: missing.map_or(SharedString::new(), |k| k.title().into()),
                 needs_kind: missing.map_or(-1, kind_at),
+                // The taskbar hidden with nothing in its place: minimized windows are out of reach.
+                warn: (e.id == "frame.hide-taskbar" && cfg.frame.hide_taskbar && !cfg.shell_settings().placed(crate::model::bar_widgets::Kind::Tasks))
+                    .then_some("Minimized windows cannot be reached")
+                    .unwrap_or_default()
+                    .into(),
                 switch: kind == Kind::Switch,
                 checked: settings::value_of(cfg, e.id) == Some(Val::Flag(true)),
                 value,

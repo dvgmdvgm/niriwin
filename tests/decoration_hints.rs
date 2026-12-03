@@ -30,9 +30,9 @@ const MON: MonitorId = MonitorId(1);
 const DESKTOP: Rect = Rect::new(0.0, 0.0, 1200.0, 940.0);
 const WORK: Rect = Rect::new(0.0, 0.0, 1200.0, 900.0);
 /// No air at all, so every rectangle below is the plain arithmetic and a window that
-/// covers the layout area covers the work area too. `toggle-full-width` and
-/// `switch-focus-between-floating-and-tiling` ship with no default chord, so the file
-/// gives them one - which is the ordinary way a user reaches them too.
+/// covers the layout area covers the work area too. `toggle-full-width` ships with no
+/// default chord, so the file gives it one - which is the ordinary way a user reaches
+/// it too.
 ///
 /// It ends inside `[appearance]`, and the two sizes are spelled by every bench that uses
 /// it: the tab strip's height floors the **top edge of the layout area** whether or not
@@ -40,7 +40,7 @@ const WORK: Rect = Rect::new(0.0, 0.0, 1200.0, 900.0);
 /// rectangles in geometry it had not stated.
 const NO_AIR: &str = "[layout]\ngap = 0\nmargin = 0\n\
                       [bindings]\ntoggle-full-width = \"Alt+M\"\n\
-                      switch-focus-between-floating-and-tiling = \"Alt+V\"\n[appearance]\n";
+                      switch-focus-between-floating-and-tiling = \"Win+B\"\n[appearance]\n";
 const RING: f64 = 4.0;
 /// The tab strip's default height, and the whole of the top edge's floor at a margin of
 /// zero: the layout area starts at 24 and the strip stands in the band above it.
@@ -538,6 +538,7 @@ gap = 0
 margin = {}
 [bindings]
 toggle-full-width = \"Alt+M\"
+switch-focus-between-floating-and-tiling = \"Win+B\"
          [appearance]
 ring = {}
 tab-strip = 0

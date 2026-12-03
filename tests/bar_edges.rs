@@ -35,6 +35,7 @@ fn snap(monitor: MonitorId) -> BarSnapshot {
         pills: vec![pill("1".into(), true, &[(w(1), vec![None])]), pill("2".into(), false, &[])],
         floats: vec![],
         sunken: false,
+        tasks: Default::default(),
         zones: vec![],
         shelf: Some(ShelfView { at: ShelfButton::Right, count: 3 }),
         motion: Motion::Workspace { dy: 0.0 },

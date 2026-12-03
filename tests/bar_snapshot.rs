@@ -2117,3 +2117,44 @@ fn a_huge_text_copy_is_not_kept_in_the_history() {
     let names: Vec<_> = list.clipboard.iter().map(|c| c.name.len()).collect();
     assert_eq!(names.len(), 1, "only the small copy is kept: {names:?}");
 }
+
+// -------------------------------------------------------------------------------------
+// The Tasks widget's facts and clicks
+// -------------------------------------------------------------------------------------
+
+#[test]
+fn the_task_facts_move_when_a_window_opens_closes_or_takes_focus_and_not_otherwise() {
+    let mut b = Bench::new();
+    b.born(1, EDITOR, 0.0, 1);
+    b.born(2, TERM, 500.0, 2);
+    b.focus(2, 3);
+    b.settle(10);
+    let f = b.bars[&MON].tasks.clone();
+    assert_eq!(f.placed.iter().map(|p| (p.id.0, p.ws, p.col)).collect::<Vec<_>>(), vec![(1, 0, 0), (2, 0, 1)]);
+    assert_eq!(f.focused, Some(WindowId(2)));
+    assert_eq!(f.recent.first(), Some(&WindowId(2)));
+
+    b.feed(DomainEvent::Tick { at_ms: 50 });
+    assert!(!b.spoke, "a quiet pass says nothing");
+
+    b.focus(1, 60);
+    assert_eq!(b.bars[&MON].tasks.recent, vec![WindowId(1), WindowId(2)]);
+
+    b.feed(DomainEvent::WindowVanished { id: WindowId(2), at_ms: 70 });
+    assert_eq!(b.bars[&MON].tasks.placed.len(), 1);
+    assert_eq!(b.bars[&MON].tasks.recent, vec![WindowId(1)]);
+}
+
+#[test]
+fn a_click_on_a_task_lands_on_its_window_on_another_workspace() {
+    let mut b = Bench::new();
+    b.born(1, EDITOR, 0.0, 1);
+    b.focus(1, 2);
+    b.settle(10);
+    let out = b.layout.switch_workspace(MON, true, 20);
+    b.absorb(&out);
+    assert_eq!(b.bars[&MON].tasks.current, vec![(MON, 1)]);
+    let out = b.spot(BarSpot::Window(WindowId(1)), 40);
+    assert_eq!(b.bars[&MON].tasks.current, vec![(MON, 0)], "{out:?}");
+    assert_eq!(b.bars[&MON].tasks.focused, Some(WindowId(1)));
+}

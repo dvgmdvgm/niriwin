@@ -161,7 +161,7 @@ enum Command {
     /// The configurator's monitor mock: draw it offscreen and hand the pixels to `done`.
     Mock {
         request: Box<crate::shell::mock::Request>,
-        done: Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>,
+        done: Box<dyn FnOnce(Result<(Vec<u8>, Vec<crate::shell::mock::MockHit>), String>) + Send>,
     },
     FrameClose {
         monitor: MonitorId,
@@ -333,8 +333,8 @@ pub fn frame_paint(_monitor: MonitorId) {
 }
 
 /// **Draw the configurator's monitor mock** on this thread, the only one that may touch the device
-/// context; `done` gets the premultiplied BGRA rows from here.
-pub fn mock(request: crate::shell::mock::Request, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+/// context; `done` gets the premultiplied BGRA rows and the widgets' boxes from here.
+pub fn mock(request: crate::shell::mock::Request, done: impl FnOnce(Result<(Vec<u8>, Vec<crate::shell::mock::MockHit>), String>) + Send + 'static) {
     push(Command::Mock { request: Box::new(request), done: Box::new(done) });
 }
 
@@ -1341,7 +1341,7 @@ fn apply(
             paint_frames(gpu, &[monitor]);
         }
         Command::FramePaint => {}
-        Command::Mock { request, done } => done(crate::shell::mock::paint(&gpu.kit, &request)),
+        Command::Mock { request, done } => done(crate::shell::mock::paint_hits(&gpu.kit, &request)),
         Command::FrameClose { monitor } => {
             FRAME_SURFACES.with(|f| {
                 f.borrow_mut().remove(&monitor);

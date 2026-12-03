@@ -190,7 +190,7 @@ fn the_display_mode_has_its_own_row_and_tabs_switch_on_the_focus_pair() {
     let b = Bindings::new();
     assert_eq!(b.action(TABBED), Some(Action::ToggleTabbed));
     // Not a Snap chord, so it is ours whatever holds the foreground - the column it
-    // addresses exists either way. Win-based, so masked.
+    // addresses exists either way. Alt-based, so masked.
     assert_eq!(
         b.lookup(TABBED, Gate::default()),
         Verdict {

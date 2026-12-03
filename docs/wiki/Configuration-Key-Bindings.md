@@ -161,6 +161,18 @@ The presets are set with `width-cycle` in [Layout](./Configuration-Layout.md).
 | `toggle-shelf-panel` | `Win+V` | Open or close the [shelf](./Shelf-and-Content-Drag.md) |
 | `exit` | `Win+Shift+E` | Quit NiriWin |
 
+### System
+
+Nine more actions, none with a default chord. Each shows the on-screen display (a slider for volume and brightness, an on / off glyph for mute and night light, the track title for media). They can be bound to a chord here, and to a widget or an edge zone in the [Shell](./Configuration-Shell.md#zone-bindings).
+
+| Action | Description |
+|---|---|
+| `volume-up`, `volume-down` | Change the volume by the shell's `step` (10 %) |
+| `toggle-mute` | Mute or unmute |
+| `brightness-up`, `brightness-down` | Change the brightness by `step` |
+| `toggle-night-light` | Switch Windows' own night light (Settings shows the same state) |
+| `media-play-pause`, `media-next`, `media-previous` | Drive the session the Media widget shows |
+
 `close-window` and `minimize-window` act on whatever window Windows has in front, managed or not; the program may decline.
 
 ## Retired names

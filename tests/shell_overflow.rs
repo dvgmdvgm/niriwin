@@ -56,6 +56,7 @@ fn a_click_on_the_plus_n_pill_opens_a_drawer_whose_widgets_act() {
         pills: vec![],
         floats: vec![],
         sunken: false,
+        tasks: Default::default(),
         zones: vec![],
         shelf: Some(ShelfView { at: ShelfButton::Right, count: 0 }),
         motion: Motion::Workspace { dy: 0.0 },

@@ -21,7 +21,7 @@ fn a_minute_cross_paints_each_monitor_once_though_the_bar_and_the_shell_both_ask
 
 #[test]
 fn a_repeated_identical_snapshot_is_the_same_picture_whatever_its_motion() {
-    let a = BarSnapshot { monitor: mon(1), pills: vec![], floats: vec![], sunken: false, zones: vec![], shelf: None, motion: Motion::Strip };
+    let a = BarSnapshot { monitor: mon(1), pills: vec![], floats: vec![], sunken: false, tasks: Default::default(), zones: vec![], shelf: None, motion: Motion::Strip };
     let b = BarSnapshot { motion: Motion::default(), ..a.clone() };
     assert!(same_picture(&a, &b));
     assert!(!same_picture(&a, &BarSnapshot { sunken: true, ..a.clone() }));

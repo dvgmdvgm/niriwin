@@ -9,7 +9,7 @@
 use crate::model::ease::{Anim, Motion, M_DEFAULT_SPATIAL, M_EMPHASIZED};
 use crate::model::bar_widgets::Zone;
 use crate::model::frame::Box2;
-use crate::model::shell_config::Side;
+use crate::model::shell_config::{Side, Trigger};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -137,9 +137,37 @@ pub struct Drawers {
     pub over: Option<Side>,
     /// Hover opens a drawer by its edge alone (the Bar layout), never by the Frame's band rules.
     pub by_edge: bool,
+    /// The pointer's place along that side (the shell sets it with `over`); `None`: unknown, so
+    /// inside every trigger.
+    pub along: Option<f32>,
+    /// ms the pointer rests before a hover drawer or panel opens: the shell's, and each drawer's own.
+    pub hover_delay: f64,
+    delays: [Option<f64>; 16],
+    triggers: [Trigger; 16],
+    /// Logical px (offset, length) of each drawer's [`Trigger::Area`].
+    areas: [(f32, f32); 16],
+    /// Where along its edge each hover drawer opens, device px ([`Drawers::set_triggers`]);
+    /// `None`: anywhere.
+    ranges: [Option<(f32, f32)>; 16],
+    wait: Option<Wait>,
     /// The drawers past the popout, in [`KINDS`] order.
     more: [Drawer; 10],
     scale: f64,
+}
+
+/// What the pointer is resting on while the hover delay runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Waiter {
+    Drawer(Kind),
+    /// A hover widget's panel: its edge and place in the edge's list.
+    Panel(Side, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wait {
+    who: Waiter,
+    since: f64,
+    delay: f64,
 }
 
 impl Drawers {
@@ -158,6 +186,14 @@ impl Drawers {
             zones: [Zone::Center; 16],
             over: None,
             by_edge: false,
+            along: None,
+            // Zero until the shell's settings are applied: a bare model opens at once.
+            hover_delay: 0.0,
+            delays: [None; 16],
+            triggers: [Trigger::Span; 16],
+            areas: [(0.0, 0.0); 16],
+            ranges: [None; 16],
+            wait: None,
             more: [d; 10],
             scale: anim_scale,
         }
@@ -240,11 +276,89 @@ impl Drawers {
     }
 
     fn hover_edge_if(&mut self, over: Option<Side>, on_widget: bool, now: f64, moved_only: bool) {
-        let Some(side) = over.filter(|_| !on_widget) else { return };
+        let side = over.filter(|_| !on_widget);
         let hover = [Kind::Dashboard, Kind::Osd, Kind::Utilities].into_iter();
-        let by = |k: &Kind| self.edges[index(*k)] == side && (!moved_only || self.hovers_by_edge(*k));
-        if let Some(k) = hover.filter(by).find(|k| !self.get(*k).is_open()) {
-            self.open(k, Why::Hover, now);
+        let by = |k: &Kind| Some(self.edges[index(*k)]) == side && (!moved_only || self.hovers_by_edge(*k)) && self.in_trigger(*k);
+        match hover.filter(by).find(|k| !self.get(*k).is_open()) {
+            Some(k) => {
+                if self.held(Waiter::Drawer(k), self.delays[index(k)].unwrap_or(self.hover_delay), now) {
+                    self.open(k, Why::Hover, now);
+                }
+            }
+            None => self.cancel(|w| matches!(w, Waiter::Drawer(_))),
+        }
+    }
+
+    fn in_trigger(&self, k: Kind) -> bool {
+        match (self.along, self.ranges[index(k)]) {
+            (Some(a), Some((lo, hi))) => a >= lo && a < hi,
+            _ => true,
+        }
+    }
+
+    /// Whether the pointer has rested on `who` for `delay`; the first call starts the clock.
+    fn held(&mut self, who: Waiter, delay: f64, now: f64) -> bool {
+        let since = match self.wait {
+            Some(w) if w.who == who => w.since,
+            _ => {
+                self.wait = Some(Wait { who, since: now, delay });
+                now
+            }
+        };
+        let done = now - since >= delay;
+        if done {
+            self.wait = None;
+        }
+        done
+    }
+
+    fn cancel(&mut self, which: impl Fn(Waiter) -> bool) {
+        if self.wait.is_some_and(|w| which(w.who)) {
+            self.wait = None;
+        }
+    }
+
+    /// **A hover widget's panel may open**: the pointer has rested on widget `on` (its edge and
+    /// place in the edge's list; `None`: on none) for the shell's hover delay.
+    pub fn panel_ready(&mut self, on: Option<(Side, usize)>, now: f64) -> bool {
+        match on {
+            Some((s, i)) => self.held(Waiter::Panel(s, i), self.hover_delay, now),
+            None => {
+                self.cancel(|w| matches!(w, Waiter::Panel(..)));
+                false
+            }
+        }
+    }
+
+    /// Whether a panel's wait has run out: the shell asks [`panel_ready`](Self::panel_ready) again.
+    pub fn panel_due(&self, now: f64) -> bool {
+        self.wait.is_some_and(|w| matches!(w.who, Waiter::Panel(..)) && now >= w.since + w.delay)
+    }
+
+    /// **The trigger ranges, from where the drawers rest** (`z`), the monitor's size and the px
+    /// per logical px: call when the zones or the settings change.
+    pub fn set_triggers(&mut self, z: &Zones, screen: (f32, f32), px: f32) {
+        for k in [Kind::Dashboard, Kind::Osd, Kind::Utilities] {
+            let i = index(k);
+            let horizontal = matches!(self.edges[i], Side::Top | Side::Bottom);
+            let full = if horizontal { screen.0 } else { screen.1 };
+            let rest = match k {
+                Kind::Dashboard => z.dashboard,
+                Kind::Osd => z.osd,
+                _ => z.utilities,
+            };
+            self.ranges[i] = Some(match self.triggers[i] {
+                Trigger::Span if horizontal => (rest.l, rest.r),
+                Trigger::Span => (rest.t, rest.b),
+                Trigger::Edge => (0.0, full),
+                // shortcut: thirds of the edge, not the widgets' packed zones; upgrade if the owner wants them.
+                Trigger::Zone => {
+                    let third = full / 3.0;
+                    let n = self.zones[i] as usize as f32;
+                    (n * third, (n + 1.0) * third)
+                }
+                Trigger::Area => (self.areas[i].0 * px, (self.areas[i].0 + self.areas[i].1) * px),
+            });
         }
     }
 
@@ -260,10 +374,14 @@ impl Drawers {
         for (k, d) in crate::model::shell_config::DRAWERS_KINDS.iter().zip(&s.drawers) {
             self.set_edge(*k, d.edge);
             self.zones[index(*k)] = d.zone;
+            self.triggers[index(*k)] = d.trigger;
+            self.areas[index(*k)] = (d.trigger_area.0 as f32, d.trigger_area.1 as f32);
+            self.delays[index(*k)] = d.hover_delay;
             if let Some(on) = self.enabled.get_mut(index(*k)) {
                 *on = d.on;
             }
         }
+        self.hover_delay = s.hover_delay;
         self.by_edge = true;
     }
 
@@ -365,6 +483,13 @@ impl Drawers {
 
     /// Time passes: event-shown drawers whose time is up go back.
     pub fn tick(&mut self, now: f64) {
+        // A pointer at rest in a trigger opens its drawer when the delay is up.
+        if let Some(Wait { who: Waiter::Drawer(k), since, delay }) = self.wait {
+            if now >= since + delay {
+                self.wait = None;
+                self.open(k, Why::Hover, now);
+            }
+        }
         for k in KINDS {
             if let Some(Why::Event { until_ms }) = self.get(k).why {
                 if now >= until_ms {
@@ -387,6 +512,7 @@ impl Drawers {
                 Some(Why::Event { until_ms }) => Some(until_ms),
                 _ => None,
             })
+            .chain(self.wait.map(|w| w.since + w.delay))
             .reduce(f64::min)
     }
 

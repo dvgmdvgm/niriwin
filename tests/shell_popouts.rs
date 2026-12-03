@@ -72,6 +72,7 @@ fn snap(monitor: MonitorId) -> BarSnapshot {
         pills: vec![pill("1".into(), true, &[(WindowId(1), vec![None])])],
         floats: vec![],
         sunken: false,
+        tasks: Default::default(),
         zones: vec![],
         shelf: None,
         motion: Motion::Workspace { dy: 0.0 },
@@ -229,5 +230,58 @@ fn the_tray_hosts_icon_rectangles_come_from_the_preset_painter_on_every_edge() {
         let bar = m.tray_bar.expect("the band the widget stands in");
         assert!((bar.w().min(bar.h()) - T as f32).abs() <= 2.0, "{side}: the band, {bar:?}");
     }
+    done();
+}
+
+// ---- the Tasks widget's group panel (shell-taskbar ticket 18) ----
+
+fn tasks_widget(m: u64, extra: &str) -> String {
+    use niriwin::model::tasks::Eligible;
+    let w = |id: u64, exe: &str| Eligible { id: WindowId(id), exe: Some(exe.into()), title: format!("w{id}"), minimized: false, monitor: MonitorId(m) };
+    niriwin::shell::task_windows::freeze(Some(vec![w(301, r"C:\x\a.exe"), w(302, r"C:\x\a.exe"), w(303, r"C:\x\b.exe")]));
+    format!("{{ kind = \"tasks\", zone = \"left\", scope = \"all\"{extra} }}")
+}
+
+fn set_delay(id: MonitorId, ms: f64) {
+    frame::state().mons.iter_mut().find(|m| m.id == id).expect("the monitor").drawers.hover_delay = ms;
+}
+
+#[test]
+fn hovering_a_task_of_several_windows_opens_its_panel_only_after_the_hover_delay() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    let id = stage(&gpu, 2400, "top", &tasks_widget(2400, ""));
+    let (x, y) = along("top", rect_on(id, "top"), 0.15);
+    set_delay(id, 1.0e12);
+    frame::bar_hover(id, x, y);
+    assert_eq!(out(id), None, "the delay has not run out");
+    set_delay(id, 0.0);
+    frame::bar_hover(id, x, y);
+    // The group's panel, named by its last-active window.
+    assert_eq!(out(id).map(|o| o.0), Some(Panel::Group(301).popout_item()));
+    done();
+}
+
+#[test]
+fn a_click_mode_tasks_widget_opens_the_panel_on_a_click_not_on_hover() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    let id = stage(&gpu, 2401, "top", &tasks_widget(2401, ", open = \"click\""));
+    let (x, y) = along("top", rect_on(id, "top"), 0.15);
+    frame::bar_hover(id, x, y);
+    assert_eq!(out(id), None, "open = click: hover opens nothing");
+    assert!(frame::edge_input(id, x, y, Button::Left));
+    assert_eq!(out(id).map(|o| o.0), Some(Panel::Group(301).popout_item()));
+    done();
+}
+
+#[test]
+fn the_wheel_over_a_group_is_the_widgets_own() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    let id = stage(&gpu, 2402, "top", &tasks_widget(2402, ""));
+    let r = rect_on(id, "top");
+    let (x, y) = along("top", r, 0.15);
+    assert!(frame::edge_input(id, x, y, Button::WheelUp), "a group: cycled by the widget");
     done();
 }

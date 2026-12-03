@@ -32,6 +32,7 @@ fn the_defaults_are_the_bar_and_caelestias_frame() {
     assert!(!f.dangerous_actions);
     assert!(f.hide_taskbar);
     assert_eq!(f.workspaces, 5);
+    assert_eq!(f.step, 10, "volume and brightness verbs move by ten percent");
     assert_eq!(f.weather_location, "");
     assert_eq!(f.avatar, "");
     assert_eq!(f.units, "metric");
@@ -173,7 +174,7 @@ fn moved(id: &str, kind: Kind, now: &Val) -> Value {
 #[test]
 fn each_key_round_trips_through_the_configurator_and_the_file() {
     let keys = settings::frame_keys();
-    assert_eq!(keys.len(), 18, "the eighteen [frame] keys");
+    assert_eq!(keys.len(), 19, "the nineteen [frame] keys");
     let shipped = Config::default();
     for id in &keys {
         assert!(id.starts_with("frame."), "{id}");
@@ -235,4 +236,28 @@ fn every_frame_key_has_a_settings_row_on_a_shell_card() {
         let read = Config::parse(&format!("[{section}]\n{name} = {spelled}\n"));
         assert!(read.diagnostics.is_empty(), "{id}: the file refuses `{spelled}`");
     }
+}
+
+#[test]
+fn step_is_a_shell_wide_percent_read_written_sparsely_and_range_checked() {
+    assert_eq!(Config::parse("[shell]
+step = 5
+").frame.step, 5);
+    for bad in ["0", "101", "\"big\"", "2.5"] {
+        let cfg = Config::parse(&format!("[shell]
+step = {bad}
+"));
+        assert_eq!(cfg.frame.step, 10, "{bad}");
+        assert_eq!(ignored(&cfg), vec!["shell.step"], "{bad}");
+    }
+    let text = "# mine
+[shell]
+rounding = 25
+";
+    let mut cfg = Config::parse(text);
+    assert!(settings::edit(&mut cfg, "frame.step", &Value::Text("5".into())));
+    let out = settings::save(&cfg, text).unwrap();
+    assert!(out.starts_with("# mine
+") && out.contains("step = 5"), "{out}");
+    assert_eq!(settings::save(&Config::default(), "").as_deref(), Some(""), "the default writes nothing");
 }

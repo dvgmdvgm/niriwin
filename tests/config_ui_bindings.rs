@@ -91,7 +91,7 @@ fn the_rail_lists_every_action_with_its_chord_and_the_first_is_chosen() {
     assert_eq!(row(&ui, "center-column").accessible_value().as_deref(), Some("Win+C"));
     assert_eq!(row(&ui, "toggle-full-width").accessible_value().as_deref(), Some("none"));
     assert_eq!(row(&ui, "keytip-click").accessible_value().as_deref(), Some("Win+H"));
-    assert_eq!(row(&ui, "toggle-launcher").accessible_value().as_deref(), Some("none"));
+    assert_eq!(row(&ui, "toggle-shelf-panel").accessible_value().as_deref(), Some("Win+V"));
     assert!(said.borrow().is_empty());
 }
 

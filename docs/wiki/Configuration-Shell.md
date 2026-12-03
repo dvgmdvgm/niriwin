@@ -47,18 +47,56 @@ A widget is one entry of an edge's list: an instance, so two Workspaces widgets 
 
 | Key | Meaning |
 |---|---|
-| `kind` | Required. `workspaces`, `floats`, `layer`, `deaf`, `shelf`, `clock`, `media`, `sysmon`, `keyboard`, `quick-settings`, `actions`, `power`, `custom`, `logo`, `title`, `tray`, `status` |
+| `kind` | Required. `workspaces`, `floats`, `layer`, `deaf`, `shelf`, `clock`, `media`, `sysmon`, `keyboard`, `quick-settings`, `actions`, `power`, `custom`, `logo`, `title`, `tray`, `status`, `tasks` |
 | `zone` | `left`, `center`, `right` (default `right`) |
 | `enabled` | `false` keeps the entry but does not draw it |
 | `monitors` | `all`, `primary`, or monitor names |
-| `open` | `hover` or `click`: when the widget's panel opens. Absent: the kind's own (the tray on hover, the others on click). |
+| `open` | `hover` or `click`: when the widget's panel opens. Absent: the kind's own (the tray and Tasks on hover, the others on click). A hover panel opens after the [hover delay](#drawer-triggers-and-the-hover-delay). |
 | `look` | The widget's own style tokens, see below |
 | `workspaces` | `workspaces` kind only: how many workspaces its pill shows, 1 to 10 (default 5) |
 | `tray-mode` | `tray` kind only: `all`, `pinned` or `chosen` |
 | `left`, `right`, `middle`, `wheel-up`, `wheel-down` | An action bound to that input; `""` unbinds it |
 | `label`, `icon`, `command` | `custom` kind: the button's text, glyph and command line |
+| `label`, `group`, `scope`, `item-width`, `count`, `progress`, `pinned` | `tasks` kind, see [Tasks](#tasks) |
 
 A kind's own setting on a widget of another kind is reported in the log, never silently kept.
+
+### Tasks
+
+The `tasks` widget lists running programs in the shell's look; it does what Explorer's taskbar did, for a user who hides it (`hide-taskbar`). Its items are **tasks**: one per program by default (windows grouped by executable, with a window count), or one per window.
+It lists the windows Explorer's taskbar would list, managed by NiriWin or not, on the native desktop NiriWin works on. Windows on another native desktop are not listed. The current workspace's tasks are marked, the focused window's task is marked, a minimized window's task is dimmed (like a [minimized tab](./Tabs.md)).
+Order: pinned programs first, in pin order (running or not), then the managed windows workspace by workspace and column by column, then the unmanaged ones.
+
+| Key | Values | Meaning |
+|---|---|---|
+| `label` | `icon` (default), `icon-title` | Only the program's icon, or the icon and the window title (horizontal edges; a vertical edge stacks icons) |
+| `group` | `program` (default), `window` | One task per program, or per window |
+| `scope` | `workspace`, `monitor` (default), `all` | Which windows: this workspace's, all ten workspaces of the widget's monitor, or every monitor's |
+| `item-width` | px, above 0 | A task's maximum width. Absent: the natural width |
+| `count` | `true` (default), `false` | Show the number of a program's windows |
+| `progress` | `bar` (default), `ring` | How an application's progress is drawn on its task |
+| `pinned` | a list of executable paths | Programs listed first, which launch on a click when they are not running. Absent: none |
+
+```toml
+{ kind = "tasks", zone = "center", label = "icon-title", scope = "workspace", item-width = 160, progress = "ring", pinned = ['C:\Windows\explorer.exe'] }
+```
+
+Two Tasks widgets are two instances, with their own settings and pins. The widget takes the usual `look` overrides.
+Progress shows on the task as the application reports it: yellow when paused, red on error, a running bar when indeterminate. A window that flashes for attention makes its task glow in the accent until the window is focused; an application's overlay badge is drawn in the corner of the icon. A program with several windows shows the most urgent state of them.
+When the tasks do not fit, titles drop to icons first, then the rest go into the zone's **+N** pill; that pill is painted but does not open a drawer for the Tasks widget.
+
+What the widget does with the mouse, unless the widget binds that button itself (a `left`, `right`, `middle`, `wheel-up` or `wheel-down` key of the widget wins):
+
+| Input | Does |
+|---|---|
+| Left click | Lands on the task's last-used window (its workspace and column) and restores it if minimized. On the focused window: minimizes it. On a pinned program that is not running: launches it. For an unmanaged window: brings it to the front |
+| Hover (after the hover delay) | The panel of live thumbnails of the program's windows; a click on a thumbnail lands on that window. With `open = "click"` the panel opens on a click instead |
+| Middle click | Starts a new instance of the program (nothing for a program with no launchable identity) |
+| Right click | The task menu: close window, close all windows of the program, pin / unpin, move to workspace 1..10 (managed windows only) |
+| Wheel | Lands on the program's next / previous window in last-used order |
+| Drag onto a Workspaces pill | Moves the task's last-used window to that workspace; a thumbnail moves exactly its window. The pill may be on another monitor. Unmanaged windows cannot be dragged |
+
+The settings window warns beside `hide-taskbar` when it is on and no enabled Tasks widget is placed, and offers **Add Tasks widget**, which puts one in the centre zone of the bottom edge (turning the edge into a band if it is off).
 
 ### Overrides: `look`
 
@@ -80,6 +118,50 @@ Everything else stays the shell's, because it belongs to the band, not to one wi
 A name outside the list, or a value of the wrong kind, is reported in the log and left out.
 Resetting a widget in the settings window removes its `look`; "reset widgets" does that for every widget.
 
+## Zone bindings
+
+Each zone (`left`, `center`, `right`) of each edge, band or rim, has five bindings of its own, written in the edge's table as `<zone>-<button>`, the button being `left`, `right`, `middle`, `wheel-up` or `wheel-down`. The value is an [action](./Configuration-Key-Bindings.md#actions); `""` unbinds.
+
+```toml
+[shell.bottom]
+state = "band"
+center-wheel-up = "brightness-up"
+center-wheel-down = "brightness-down"
+center-middle = "toggle-night-light"
+right-middle = "toggle-mute"
+```
+
+Defaults, which keep the wheel as it always was: the wheel up / down over any zone of the top and left edges is `volume-up` / `volume-down`, over the bottom and right edges `brightness-up` / `brightness-down`. No other button has a default. On a corner the edge the pointer is on decides.
+A widget's own binding wins; a widget without a binding for that button does its own thing, and failing that the zone's binding applies. Over empty space the zone's binding applies.
+Select an empty zone in the settings window's preview to edit its bindings.
+
+## Drawer triggers and the hover delay
+
+A drawer that opens on hover (`dashboard`, `osd`, `utilities`) opens only when the pointer rests in its **trigger** along its edge, over the empty part of the edge (a widget keeps winning), for the hover delay.
+
+| Key | Values | Meaning |
+|---|---|---|
+| `<drawer>-trigger` | `span` (default), `zone`, `edge`, `area` | `span`: the drawer's own extent along the edge at rest. `zone`: the third of the edge its `<drawer>-zone` names. `edge`: the whole edge. `area`: the pixels below |
+| `<drawer>-trigger-area` | `[offset, length]` | For `area`: logical px from the edge's start (left on top and bottom, top on left and right). Default `[0, 0]` |
+| `<drawer>-hover-delay` | 0 to 5000 (ms) | This drawer's own delay. Absent: the shell's |
+| `hover-delay` (in `[shell]`) | 0 to 5000 (ms), default 150 | Wait before a hover drawer or a hover widget panel opens |
+
+```toml
+[shell]
+hover-delay = 250
+dashboard-trigger = "area"
+dashboard-trigger-area = [400, 600]
+dashboard-hover-delay = 0
+```
+
+An old file without trigger keys reads as `span`; nothing is written until you change it.
+
+## The settings window's preview
+
+The preview of the shell is a picture to edit, not the shell: hovering it outlines what a click would select (an edge, a zone, a widget, a drawer) and opens no drawer, panel, menu or tray. A selected drawer, or the selected widget's panel, is drawn open and still.
+It fills its card, grows with the window, is drawn at the real resolution, and has the aspect of a real monitor (a chooser when there are several). Every target can be hit at 12 screen px at least, even a 3 px rim.
+Each edge has a pixel field next to off / rim / band, 0 to 120 like the file (arrows ±1, Shift+arrows ±10; the drag handle takes the same range). A selected drawer shows its trigger outlined, with handles and pixel fields for it.
+
 ## Style tokens: `[shell.tokens]`
 
 `preset` (`amber`, the only one) is the starting set; any token written next to it overrides it.
@@ -96,6 +178,8 @@ These keys sit directly in `[shell]`:
 | `scale` | Every size of the shell, times the monitor's DPI (0.5 to 2) |
 | `win-opens-launcher`, `dangerous-actions`, `hide-taskbar` | Behaviour switches |
 | `brightness-schedule`, `brightness-auto` | Brightness by time of day |
+| `step` | Percent, 1 to 100 (default 10): what one `volume-up` / `volume-down` / `brightness-up` / `brightness-down` changes |
+| `hover-delay` | See [Drawer triggers](#drawer-triggers-and-the-hover-delay) |
 | `tray-pinned`, `tray-hidden` | The tray's pinned and hidden icons (executable names, lower case) |
 
 ## Drawers

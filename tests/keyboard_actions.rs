@@ -64,8 +64,8 @@ fn the_five_ordered_rules_are_one_truth_table() {
         ends_keytips: false,
     };
     let rows = [
-        // The table itself. `Win+Left` is ours whoever holds the foreground, and so is
-        // `Win+Shift+Q`: a request to reality addresses the window the person is looking
+        // The table itself. `Alt+Left` is ours whoever holds the foreground, and so is
+        // `Alt+Shift+Q`: a request to reality addresses the window the person is looking
         // at, which need not be one the model manages.
         (Gate::default(), chord(WIN, VK_LEFT), ours(true), "ours"),
         (
@@ -210,7 +210,7 @@ fn a_chord_is_a_complete_combination_and_matching_is_equality_on_all_of_it() {
         b.action(chord(WIN | SHIFT, VK_LEFT)),
         Some(Action::MoveColumnLeft)
     );
-    assert_eq!(b.action(chord(WIN | CTRL, VK_LEFT)), None);
+    assert_eq!(b.action(chord(ALT | CTRL, VK_LEFT)), None);
     assert_eq!(b.action(chord(WIN | ALT, VK_LEFT)), None);
     assert_eq!(b.action(chord(0, VK_LEFT)), None);
 }
@@ -223,32 +223,32 @@ fn a_chord_not_in_the_table_reaches_the_application_untouched() {
         chord(CTRL, 0x43),           // Ctrl+C
         chord(ALT, 0x09),            // Alt+Tab
         chord(WIN, 0x45),            // Win+E, the shell's own
-        chord(WIN | CTRL, VK_RIGHT), // a Win chord we did not take
-        chord(WIN | SHIFT, 0x41),    // ditto
+        chord(ALT | CTRL, VK_RIGHT), // an Alt chord we did not take
+        chord(ALT | SHIFT, 0x41),    // ditto
     ] {
         assert_eq!(b.lookup(c, Gate::default()), Verdict::default(), "{c:?}");
     }
 }
 
 #[test]
-fn the_applications_keep_every_alt_chord() {
-    // The whole default table is Win-based now, so not one Alt chord is ours: Back and
-    // Forward in browsers and Explorer, and every application's own Alt accelerators,
-    // reach the window exactly as if NiriWin were not running.
+fn the_default_table_takes_the_shells_win_chords_and_masks_them() {
+    // The whole default table is Win-based now, so every row is ours and every one is
+    // masked: `Win+D`, `Win+V`, `Win+W` and Snap's arrows are the price of the grammar,
+    // paid knowingly (the doc on `Bindings::new`).
     let b = Bindings::new();
     for c in [
-        chord(ALT, 0x44),
-        chord(ALT, 0x56),
-        chord(ALT, VK_W),
-        chord(ALT, VK_UP),
-        chord(ALT, VK_LEFT),
-        chord(ALT | SHIFT, VK_RIGHT),
+        chord(WIN, 0x44),
+        chord(WIN, 0x56),
+        chord(WIN, VK_W),
+        chord(WIN, VK_UP),
+        chord(WIN, VK_LEFT),
+        chord(WIN | SHIFT, VK_RIGHT),
     ] {
-        assert_eq!(b.lookup(c, Gate::default()), Verdict::default(), "{c:?}");
+        assert_eq!(b.lookup(c, Gate::default()), ours(true), "{c:?}");
     }
     assert!(
-        b.rows().all(|(c, _)| c.modifiers & ALT == 0),
-        "not one default row holds the Alt key"
+        b.rows().all(|(c, _)| c.modifiers & WIN != 0),
+        "every default row holds the Win key"
     );
 }
 
@@ -258,9 +258,9 @@ fn the_masking_key_rides_on_the_chord_holding_win_or_alt_and_is_a_parameter() {
     assert_eq!(b.mask_vk, DEFAULT_MASK_VK);
     assert_eq!(DEFAULT_MASK_VK, 0xE8);
 
-    // A swallowed Win keydown/keyup pair with nothing between them opens the Start
-    // menu, exactly as the Alt pair drops into the window's menu bar. Every default is
-    // Win-based, so every default is masked.
+    // A swallowed Win keydown/keyup pair with nothing between them opens the Start menu,
+    // exactly as the Alt pair drops into a menu bar. Every default is Win-based, so every
+    // default is masked.
     assert_eq!(b.lookup(chord(WIN, VK_T), Gate::default()), ours(true));
     // A binding holding neither needs no mask: no menu was ever in play.
     b.bind(chord(CTRL | SHIFT, VK_T), Action::WidthWider);
@@ -501,7 +501,7 @@ impl Bench {
     }
 
     /// The same bench, with `toggle-full-width` given a spelling. The verb ships with
-    /// none in the default table: the dictionary keeps it nameable, and one config
+    /// none under the Alt convention: the dictionary keeps it nameable, and one config
     /// line is exactly what a user who wants the toggle on a key writes.
     fn with_full_width(n: u64) -> Bench {
         let mut b = Bench::with(n);
@@ -737,9 +737,9 @@ fn the_full_width_toggle_is_a_toggle_and_not_a_step_of_the_cycle() {
     b.full_width();
     assert_eq!(b.geometry(1), Some((0.0, HALF)));
 
-    // The chord the verb lost is nobody's now: `Win+F` moves the window to the floating
-    // layer and `Alt+Up` is the application's, and neither is a width.
-    b.press(chord(ALT, VK_UP));
+    // The chord the verb lost is nobody's now: `Alt+F` moves the window to the floating
+    // layer and `Win+Up` is Snap again, and neither is a width.
+    b.press(chord(WIN, VK_UP));
     assert_eq!(b.geometry(1), Some((0.0, HALF)));
 }
 
@@ -816,7 +816,7 @@ fn a_window_that_merely_arrives_maximized_is_tiled_at_its_default_width() {
 fn a_chord_the_table_does_not_know_moves_nothing() {
     let mut b = Bench::with(3);
     let before = b.on_screen();
-    for c in [chord(0, 0x41), chord(CTRL, VK_LEFT), chord(ALT | CTRL, VK_T)] {
+    for c in [chord(0, 0x41), chord(CTRL, VK_LEFT), chord(WIN | CTRL, VK_T)] {
         assert!(b.press(c).is_empty(), "{c:?}");
     }
     assert_eq!(b.on_screen(), before);

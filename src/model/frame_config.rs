@@ -46,9 +46,9 @@ use toml_edit::Item;
 use crate::model::tray_place::{self, Tray};
 
 /// The `[frame]` keys that are the shell's own and keep their name under `[shell]`.
-pub const SHELL_WIDE: [&str; 11] = [
+pub const SHELL_WIDE: [&str; 12] = [
     "rounding", "smoothing", "scale", "win-opens-launcher", "dangerous-actions", "hide-taskbar", "brightness-schedule",
-    "brightness-auto", "tray-pinned", "tray-hidden", "tray-order",
+    "brightness-auto", "tray-pinned", "tray-hidden", "tray-order", "step",
 ];
 
 /// The Frame look's keys, retired with it: read silently (any value), never kept, never written.
@@ -76,6 +76,8 @@ pub const BAR_WIDTH: (f32, f32) = (30.0, 120.0);
 pub const ANIM_SCALE: (f32, f32) = (0.0, 4.0);
 pub const SCALE: (f32, f32) = (0.5, 2.0);
 pub const WORKSPACES: (f32, f32) = (1.0, 10.0);
+/// Percent a volume or brightness verb moves by.
+pub const STEP: (f32, f32) = (1.0, 100.0);
 
 /// Everything `[frame]` says. Sizes are logical pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +99,8 @@ pub struct FrameConfig {
     pub hide_taskbar_set: bool,
     /// How many workspaces the bar's pill shows.
     pub workspaces: u32,
+    /// Percent one `volume-up`, `brightness-down`, ... moves by.
+    pub step: u32,
     /// Empty: found automatically.
     pub weather_location: String,
     /// Empty: the Windows account picture.
@@ -128,6 +132,7 @@ impl Default for FrameConfig {
             hide_taskbar: true,
             hide_taskbar_set: false,
             workspaces: 5,
+            step: 10,
             weather_location: String::new(),
             avatar: String::new(),
             units: UNITS[0].to_string(),
@@ -183,6 +188,7 @@ impl FrameConfig {
                 .as_integer()
                 .filter(|n| in_range(*n as f64, WORKSPACES))
                 .map(|n| self.workspaces = n as u32),
+            "step" => value.as_integer().filter(|n| in_range(*n as f64, STEP)).map(|n| self.step = n as u32),
             k if RETIRED.contains(&k) => Some(()),
             "weather-location" => text.map(|t| self.weather_location = t.trim().to_string()),
             "avatar" => text.map(|t| self.avatar = t.trim().to_string()),

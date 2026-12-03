@@ -88,6 +88,10 @@ pub enum BarSpot {
         workspace: usize,
         window: Option<WindowId>,
     },
+    /// A Tasks widget's task: land on this window wherever it stands, restoring it if minimized.
+    Window(WindowId),
+    /// A Tasks widget's menu: move this window to workspace `workspace` of the surface's monitor.
+    MoveWindow { window: WindowId, workspace: usize },
     /// The floating-layer indicator.
     Layer,
     /// The shelf's count: a click opens or closes the list.

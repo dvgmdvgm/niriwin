@@ -307,6 +307,7 @@ fn every_intent_the_model_can_emit_exists() {
             // layer state, so the seam still only pushes.
             floats: vec![(WindowId(3), Some("c.exe".to_string()))],
             sunken: true,
+            tasks: Default::default(),
             zones: Vec::new(),
             shelf: None,
             // The one addition to the seam's vocabulary (ticket `look/20`): the bar's

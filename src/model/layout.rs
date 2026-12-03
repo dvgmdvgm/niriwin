@@ -31,6 +31,7 @@ use crate::model::actions::Action;
 use crate::model::attrs::{WindowAttrs, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_THICKFRAME};
 use crate::model::automaton::PlacementAutomaton;
 use crate::model::bar::{self, BarSnapshot};
+use crate::model::tasks;
 use crate::model::classify::{self, Classified, Directory};
 use crate::model::column::{self, Column, Fullscreen};
 use crate::model::config::{self, Config, CornerShape, DefaultWidth};
@@ -443,6 +444,8 @@ pub struct Layout {
     /// of the first - the two lists have different lifetimes on screen, and the overlay
     /// list is put out by overview while the bar goes on speaking through it.
     bars: BTreeMap<MonitorId, BarSnapshot>,
+    /// Managed windows, most recently focused first: the Tasks widget's last-active order.
+    recent: Vec<WindowId>,
     /// **The content drag's switches**, as config last said them.
     drag_switches: config::ContentDrag,
     /// The zoom an overview session opens at (`[overview] zoom`), as a factor.
@@ -664,6 +667,7 @@ impl Layout {
             overlays: BTreeMap::new(),
             insert_hint: None,
             bars: BTreeMap::new(),
+            recent: Vec::new(),
             drag_switches: config::ContentDrag::default(),
             overview_zoom: overview::ZOOM,
             overview_mouse: Default::default(),
@@ -1470,6 +1474,10 @@ impl Layout {
             return match (e.phase, spot) {
                 (PointerPhase::Up, BarSpot::Land { workspace, window }) => {
                     self.land(monitor, workspace, window, at_ms)
+                }
+                (PointerPhase::Up, BarSpot::Window(id)) => self.land_window(id, at_ms),
+                (PointerPhase::Up, BarSpot::MoveWindow { window, workspace }) => {
+                    self.move_named_window(window, monitor, workspace, at_ms)
                 }
                 (PointerPhase::Up, BarSpot::Layer) => self.layer_click(monitor),
                 (PointerPhase::Up, BarSpot::Shelf) => self.shelf_toggle(monitor),
@@ -4766,7 +4774,18 @@ impl Layout {
                 return self.action_monitor().map_or_else(Vec::new, |m| self.shelf_toggle(m));
             }
             // The Frame shell's drawers are the shell's own business (ADR 0009).
-            Action::ToggleLauncher | Action::ToggleDashboard | Action::ToggleSession | Action::ToggleUtilities => {
+            Action::ToggleLauncher
+            | Action::ToggleDashboard
+            | Action::ToggleSession
+            | Action::ToggleUtilities
+            | Action::ToggleNightLight
+            | Action::MediaPlayPause
+            | Action::MediaNext
+            | Action::MediaPrevious => {
+                return Vec::new();
+            }
+            // The system levels likewise (`shell::levels`).
+            Action::VolumeUp | Action::VolumeDown | Action::ToggleMute | Action::BrightnessUp | Action::BrightnessDown => {
                 return Vec::new();
             }
             _ => {}
@@ -6564,6 +6583,7 @@ impl Layout {
     fn bar_snapshot(&mut self) -> Vec<PlacementIntent> {
         let monitors: Vec<MonitorId> = self.monitors.iter().map(|m| m.id).collect();
         let mut out = Vec::new();
+        let tasks = self.task_facts(&monitors);
         for monitor in monitors {
             let active = self.workspaces.active_index(monitor);
             let managed = &self.managed;
@@ -6637,6 +6657,7 @@ impl Layout {
                 shelf: self.drag_switches.shelf.then_some(bar::ShelfView { at: self.shelf_button, count: self.shelf.len() }),
                 floats,
                 sunken,
+                tasks: tasks.clone(),
                 // The one field the bar's snapshot adds (ticket `look/20`): always the
                 // `workspace` movement, `dy` unused - see `BarSnapshot::motion`'s own doc.
                 motion: Motion::Workspace { dy: 0.0 },
@@ -6646,6 +6667,71 @@ impl Layout {
             }
             self.bars.insert(monitor, snapshot.clone());
             out.push(PlacementIntent::Bar(snapshot));
+        }
+        out
+    }
+
+    /// **What the Tasks widget needs of the model**: where every managed window stands, who has
+    /// the focus and the order they had it in. Changes only when a window opens, closes, moves
+    /// or takes the focus.
+    fn task_facts(&mut self, monitors: &[MonitorId]) -> tasks::Facts {
+        if let Some(f) = self.focused.filter(|f| self.managed.contains_key(f)) {
+            if self.recent.first() != Some(&f) {
+                self.recent.retain(|w| *w != f);
+                self.recent.insert(0, f);
+            }
+        }
+        let managed = &self.managed;
+        self.recent.retain(|w| managed.contains_key(w));
+        let mut placed = Vec::new();
+        for &monitor in monitors {
+            for (ws, w) in self.workspaces.list(monitor).iter().enumerate() {
+                for (col, c) in w.strip.iter().enumerate() {
+                    placed.extend(c.windows.iter().map(|&id| tasks::Placed { id, monitor, ws, col }));
+                }
+                // A float stands after the columns of its workspace.
+                placed.extend(w.floats.keys().map(|&id| tasks::Placed { id, monitor, ws, col: usize::MAX }));
+            }
+        }
+        tasks::Facts {
+            placed,
+            focused: self.focused,
+            recent: self.recent.clone(),
+            current: monitors.iter().map(|&m| (m, self.workspaces.active_index(m))).collect(),
+        }
+    }
+
+    /// **A click on a task**: land on the window wherever it stands, and ask a minimized one back.
+    fn land_window(&mut self, id: WindowId, at_ms: u64) -> Vec<PlacementIntent> {
+        let Some((m, ws)) = self.seat_of(id).map(|(m, ws, _)| (m, ws)).or_else(|| self.workspaces.float_seat(id).map(|(m, ws, _)| (m, ws)))
+        else {
+            return Vec::new();
+        };
+        if self.managed.get(&id).is_some_and(|r| r.minimized) {
+            self.restoring.insert(id);
+            self.force_restore(id);
+        }
+        self.land(m, ws, Some(id), at_ms)
+    }
+
+    /// **Move this window (not the focused one) to workspace `ws` of `mon`**: the window is
+    /// landed on first, so the existing move applies to it and focus follows it.
+    fn move_named_window(&mut self, id: WindowId, mon: MonitorId, ws: usize, at_ms: u64) -> Vec<PlacementIntent> {
+        let Some((from, w0, _)) = self.seat_of(id) else {
+            return Vec::new();
+        };
+        if ws >= self.workspaces.list(mon).len() {
+            return Vec::new();
+        }
+        let was = self.focused;
+        self.land(from, w0, Some(id), at_ms);
+        let Some((_, _, col)) = self.seat_of(id) else {
+            return Vec::new();
+        };
+        let mut out = self.transplant(from, col, Landing { mon, ws, at: None }, false, at_ms);
+        // `land` already moved focus, so `transplant` saw no change to announce.
+        if was != Some(id) && !out.iter().any(|i| matches!(i, PlacementIntent::Focus { .. })) {
+            out.push(PlacementIntent::Focus { id });
         }
         out
     }

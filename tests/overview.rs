@@ -2896,8 +2896,8 @@ fn keys_that_are_no_binding_are_swallowed_while_overview_is_up_and_only_then() {
     }
     // An Alt chord that is eaten needs the mask or the window's menu bar opens.
     assert!(table.lookup(chord(ALT, VK_P + 1), up).mask);
-    // The shell's own Win chords (Win+L, Win+Q) stay the shell's.
-    assert!(!table.lookup(chord(WIN, VK_P + 1), up).swallow);
+    // A Win chord the table does not hold (Win+E) stays the shell's.
+    assert!(!table.lookup(chord(WIN, 0x45), up).swallow);
 }
 
 // ---------------------------------------------------------------------------------
@@ -3228,7 +3228,7 @@ fn overview_s_own_window_runs_what_the_table_binds_and_drops_the_rest() {
     assert!(overview_takes(&table, chord(WIN | SHIFT, VK_LEFT)));
     assert!(!overview_takes(&table, chord(0, VK_T)), "a letter is nobody's");
     assert!(!overview_takes(&table, chord(WIN, VK_P + 1)), "nor an unbound chord");
-    assert!(!overview_takes(&table, chord(ALT, table.mask_vk)), "nor the masking key");
+    assert!(!overview_takes(&table, chord(WIN, table.mask_vk)), "nor the masking key");
 }
 
 // ---- corners-edges 08: right-drag and Mod+middle-drag pan ----

@@ -7,6 +7,7 @@ use std::sync::Mutex;
 
 use crate::model::drawers::Kind;
 use crate::model::frame::Box2;
+use crate::model::shell_config::Side;
 use crate::shell::frame::gfx::{self, Align, Face};
 use crate::shell::frame::paint::{card, Ctx, Placed};
 use crate::shell::frame::{dash, launcher_ui, notifs, sys_link, Button, Hit, Slider, State};
@@ -53,9 +54,21 @@ const MENU_SEP: f32 = 9.0;
 // shortcut: the first 24 entries; a scrolling list when a program's menu is longer.
 const MENU_ROWS: usize = 24;
 
+/// How many thumbnails a group's panel shows.
+// shortcut: the 6 most recent windows; a scrolling panel when a program has more.
+const THUMBS: usize = 6;
+
 /// A popout's size (logical px) for the item it shows.
-pub fn popout_size(item: Option<u64>) -> (f32, f32) {
+pub fn popout_size(item: Option<u64>, side: Side) -> (f32, f32) {
     match item {
+        Some(k) if k & crate::model::bar_widgets::GROUP_ITEM != 0 => {
+            let n = crate::shell::task_windows::group(k ^ crate::model::bar_widgets::GROUP_ITEM).1.len().min(THUMBS) as f32;
+            if matches!(side, Side::Left | Side::Right) {
+                (216.0, 16.0 + 158.0 * n)
+            } else {
+                (16.0 + 240.0 * n, 200.0)
+            }
+        }
         Some(1) => (400.0, 320.0),
         Some(2) => (320.0, 108.0 + 34.0 * sys_link::networks().len().min(6) as f32),
         Some(3) => (300.0, 120.0 + 34.0 * sys_link::bt_devices().len().min(6) as f32),
@@ -151,6 +164,15 @@ pub fn hand_on(s: Option<Slider>) {
     HAND.store(s.map_or(usize::MAX, |s| s as usize), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The mute we just made, and when: the OSD's volume glyph shows it at once, before the
+/// system reports it back.
+static MUTE: Mutex<Option<(bool, f64)>> = Mutex::new(None);
+
+/// The OSD's own mute event: `muted` is the new state.
+pub fn mute_glyph(muted: bool) {
+    *MUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some((muted, crate::shell::frame::now_ms()));
+}
+
 pub fn slider_value(s: Slider) -> f32 {
     let i = s as usize;
     if let Some((v, at)) = HELD.lock().unwrap_or_else(|e| e.into_inner())[i] {
@@ -177,6 +199,13 @@ pub fn set_slider(s: Slider, v: f32) {
 
 fn osd(ctx: &mut Ctx, r: Box2, open: bool) {
     let c = ctx.c;
+    if let Some((glyph, line)) = crate::shell::frame::NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        let (cx, cy) = ((r.l + r.r) / 2.0, r.t + ctx.px(30.0));
+        ctx.icon(glyph, cx, cy, 14.0, c.on_surface);
+        let f = ctx.font(Face::Sans, 10.0, 400);
+        ctx.text(&line, Box2::new(r.l, cy + ctx.px(20.0), r.r, cy + ctx.px(60.0)), f, Align::Center, c.on_surface_variant);
+        return;
+    }
     let w = ctx.px(30.0);
     let h = ctx.px(150.0);
     let x0 = r.l + ctx.px(16.0) - ctx.px(1.0);
@@ -194,7 +223,8 @@ fn osd(ctx: &mut Ctx, r: Box2, open: bool) {
         gfx::fill_circle(ctx.kit, (b.l + b.r) / 2.0, hc, w / 2.0, c.inverse_surface, 1.0);
         let glyph = match s {
             Slider::Volume => {
-                let muted = crate::shell::bar_data::current().volume.is_some_and(|(_, m)| m);
+                let fresh = MUTE.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, at)| crate::shell::frame::now_ms() - at < 1500.0);
+                let muted = fresh.map_or_else(|| crate::shell::bar_data::current().volume.is_some_and(|(_, m)| m), |(m, _)| m);
                 if muted || v <= 0.0 {
                     "volume_off"
                 } else if v < 0.5 {
@@ -429,6 +459,9 @@ fn popout(ctx: &mut Ctx, st: &State, idx: usize, r: Box2) {
             }
         }
         Some(6) => curtain(ctx, st, inner),
+        Some(k) if k & crate::model::bar_widgets::GROUP_ITEM != 0 => {
+            thumbnails(ctx, st, idx, inner, k ^ crate::model::bar_widgets::GROUP_ITEM);
+        }
         Some(k) if k & 0x1000_0000 != 0 => {
             let key = k ^ 0x1000_0000;
             if let Some((tip, app)) = crate::shell::frame::tray_link::tip(key) {
@@ -464,6 +497,43 @@ fn popout(ctx: &mut Ctx, st: &State, idx: usize, r: Box2) {
             }
         }
         _ => {}
+    }
+}
+
+// ------------------------------------------------------------------------------ a task group's panel
+
+/// The accepted canvas's panel: a row (a column on a vertical edge) of cells, each the window's
+/// icon and title over its live picture (a minimized one: its icon, veiled), the hovered one lit.
+fn thumbnails(ctx: &mut Ctx, st: &State, idx: usize, inner: Box2, key: u64) {
+    let c = ctx.c;
+    let (exe, windows) = crate::shell::task_windows::group(key);
+    let vertical = st.mons[idx].widget.as_ref().is_some_and(|w| matches!(w.side, Side::Left | Side::Right));
+    let (cw, ch) = if vertical { (192.0, 150.0) } else { (232.0, 176.0) };
+    let (shot_w, shot_h) = if vertical { (180.0, 112.0) } else { (220.0, 138.0) };
+    let font = ctx.font(Face::Sans, 11.0, 400);
+    let (cw, ch, gap) = (ctx.px(cw), ctx.px(ch), ctx.px(8.0));
+    for (i, w) in windows.iter().take(THUMBS).enumerate() {
+        let (l, t) = if vertical { (inner.l - ctx.px(4.0), inner.t - ctx.px(4.0) + (ch + gap) * i as f32) } else { (inner.l - ctx.px(4.0) + (cw + gap) * i as f32, inner.t - ctx.px(4.0)) };
+        let cell = Box2::new(l, t, l + cw, t + ch);
+        let hit = Hit::Thumb(key, i);
+        ctx.state_layer(cell, ctx.px(8.0), &hit);
+        let pad = ctx.px(6.0);
+        let row = Box2::new(cell.l + pad, cell.t + pad, cell.r - pad, cell.t + pad + ctx.px(20.0));
+        let icon = Box2::new(row.l, row.t + ctx.px(2.0), row.l + ctx.px(16.0), row.t + ctx.px(18.0));
+        crate::shell::widgets::program_icon(ctx.kit, ctx.s * 16.0 / 19.0, exe.as_deref(), icon, c.on_surface_variant);
+        let ink = if ctx.hovered(&hit) { c.on_surface } else { c.on_surface_variant };
+        ctx.text(&w.title, Box2::new(row.l + ctx.px(24.0), row.t, row.r, row.b), font, Align::Start, ink);
+        let shot = Box2::new(cell.l + pad, row.b + pad, cell.l + pad + ctx.px(shot_w), row.b + pad + ctx.px(shot_h));
+        gfx::fill_rrect(ctx.kit, shot, ctx.px(6.0), c.surface_container, 1.0);
+        if w.minimized {
+            let (mx, my) = ((shot.l + shot.r) / 2.0, (shot.t + shot.b) / 2.0);
+            let mid = Box2::new(mx - ctx.px(20.0), my - ctx.px(20.0), mx + ctx.px(20.0), my + ctx.px(20.0));
+            crate::shell::widgets::program_icon(ctx.kit, ctx.s * 40.0 / 19.0, exe.as_deref(), mid, c.outline);
+        } else {
+            let source = crate::shell::win::hwnd_of(w.id).0 as isize;
+            crate::shell::frame::thumb::want(st.mons[idx].id, st.mons[idx].picture_hwnd(), source, Box2::new(shot.l + ctx.dx, shot.t + ctx.dy, shot.r + ctx.dx, shot.b + ctx.dy));
+        }
+        ctx.hit(cell, hit);
     }
 }
 
@@ -732,6 +802,12 @@ pub fn act(id: crate::model::ids::MonitorId, hit: &Hit, button: Button) -> bool 
                 use crate::model::shell_config::{WidgetEdit, WIDGETS};
                 tray_edit(WIDGETS, crate::model::settings::Value::Widget(WidgetEdit::SetTrayMode { index, mode }));
             }
+        }
+        (Hit::Thumb(key, i), Button::Left) => {
+            if let Some(w) = crate::shell::task_windows::group(*key).1.get(*i) {
+                crate::shell::frame::run_task(id, crate::model::tasks::land_on(w));
+            }
+            crate::shell::bar_panel::close();
         }
         (Hit::TrayMenu(key, i), Button::Left) => {
             // A submenu stays the program's own: its native menu opens as a right click does.

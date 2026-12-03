@@ -49,6 +49,7 @@ fn refused(id: &str, kind: Kind) -> Vec<Value> {
         "frame.tray-pinned" | "frame.tray-hidden" | "frame.tray-order" => out = vec![Value::Flag(true), Value::Chosen("metric")],
         "frame.opacity" => out.extend([text("1.5"), text("-0.1")]),
         "frame.workspaces" => out.extend([text("0"), text("11")]),
+        "frame.step" => out.extend([text("0"), text("101")]),
         "frame.scale" => out.extend([text("0.4"), text("2.1")]),
         "animations.scale" => out.extend([text("-1"), text("4.1")]),
         "frame.scheme-source" => out.extend([text(""), text("#12345")]),

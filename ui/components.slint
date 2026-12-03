@@ -754,6 +754,9 @@ export component Field inherits Rectangle {
     in property <bool> enabled: true;
     callback committed(string);
     callback typing(string);
+    // Up / Down by 1, Shift+Up / Down by 10 (signed); only a field with `stepping` takes them.
+    in property <bool> stepping;
+    callback step(int);
 
     // From the first keystroke to Enter / focus leaving.
     property <bool> editing;
@@ -825,6 +828,10 @@ export component Field inherits Rectangle {
                     if e.text == Key.Escape && root.editing {
                         root.editing = false;
                         self.text = root.value;
+                        return accept;
+                    }
+                    if root.stepping && (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+                        root.step((e.text == Key.UpArrow ? 1 : -1) * (e.modifiers.shift ? 10 : 1));
                         return accept;
                     }
                     reject
@@ -1915,11 +1922,14 @@ export struct KnobData {
     // The widget kind a greyed row waits for ("" none) and its index in the kind list.
     needs: string,
     needs-kind: int,
+    // A warning beside the row ("" none); its button adds the Tasks widget.
+    warn: string,
 }
 
 export component KnobRow inherits HorizontalLayout {
     in-out property <KnobData> knob;
     callback add(int);
+    callback add-tasks();
     callback slid(string, float);
     callback released(string, float);
     callback switched(string, bool);
@@ -1943,6 +1953,17 @@ export component KnobRow inherits HorizontalLayout {
     if root.knob.needs != "": Button {
         text: "add " + root.knob.needs;
         clicked => { root.add(root.knob.needs-kind); }
+    }
+    if root.knob.warn != "": Text {
+        text: root.knob.warn;
+        color: Theme.alarm;
+        vertical-alignment: center;
+        accessible-role: text;
+        accessible-label: root.knob.warn;
+    }
+    if root.knob.warn != "": Button {
+        text: "Add Tasks widget";
+        clicked => { root.add-tasks(); }
     }
     if !root.knob.switch: Slider {
         label: root.knob.label;

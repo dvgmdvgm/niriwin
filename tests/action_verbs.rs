@@ -24,7 +24,7 @@ use niriwin::model::events::{Chord, DomainEvent, MonitorDesc};
 use niriwin::model::geom::Rect;
 use niriwin::model::ids::{MonitorId, WindowId};
 use niriwin::model::input::{
-    chord, vk_digit, Bindings, Gate, Verdict, ALT, CTRL, WIN, SHIFT, VK_C, VK_END, VK_HOME, VK_M, VK_NEXT,
+    chord, vk_digit, Bindings, Gate, Verdict, ALT, WIN, CTRL, SHIFT, VK_C, VK_END, VK_HOME, VK_M, VK_NEXT,
     VK_OEM_COMMA, VK_OEM_PERIOD, VK_PRIOR, VK_Q, VK_R, VK_RIGHT, VK_T,
 };
 use niriwin::model::intents::PlacementIntent;
@@ -209,6 +209,19 @@ impl Bench {
     }
 }
 
+/// **The shell-taskbar system verbs are the shell's, whole**: nameable and bindable, and the
+/// model answers none of them - the intents stay empty and the strip stands where it was.
+#[test]
+fn volume_mute_and_brightness_verbs_are_nameable_and_the_model_answers_none() {
+    for name in ["volume-up", "volume-down", "toggle-mute", "brightness-up", "brightness-down"] {
+        assert_eq!(Action::from_name(name, None).map(|a| a.arity()), Some(0), "{name}");
+        let mut b = Bench::with(3);
+        let before = b.on_screen();
+        assert!(b.spare(name).is_empty(), "{name} reached the model");
+        assert_eq!(b.on_screen(), before, "{name} moved the strip");
+    }
+}
+
 // -------------------------------------------------------------------- the dictionary
 
 #[test]
@@ -219,7 +232,8 @@ fn twenty_one_new_verbs_bring_the_dictionary_to_forty_seven() {
     // KeyTips' `keytip-click` made it fifty; `toggle-shelf-panel` fifty-one; overview's
     // two zoom verbs fifty-three; the Frame shell's four drawers (ADR 0009) fifty-seven.
     // `fullscreen-window` (fullscreen-strip) made it fifty-eight.
-    assert_eq!(names.len(), 58);
+    // The shell-taskbar system verbs (volume, mute, brightness) made it sixty-three.
+    assert_eq!(names.len(), 67);
 
     let nullary = [
         "move-window-up",
@@ -303,12 +317,12 @@ fn close_and_minimize_are_the_shells_and_the_model_answers_nothing() {
 #[test]
 fn every_verb_is_ours_whoever_holds_the_foreground() {
     // The two requests to reality used to be handed back over a window we do not
-    // manage, which left `Win+Shift+Q` closing nothing at all over a full-screen game -
+    // manage, which left `Alt+Shift+Q` closing nothing at all over a full-screen game -
     // and a game is neither a column nor a floater. They are ours over any foreground
     // now: over a stranger the shell performs the request on the live foreground itself
     // (`shell::pump::request`), and only a managed one reaches the model.
     let table = Bindings::new();
-    // Every default row is Win-based, so every one of them is swallowed, queued and
+    // Every default row is Alt-based, so every one of them is swallowed, queued and
     // masked. `Gate::default()` is the ordinary desktop over a stranger: nothing
     // recording, no session, no inhibit.
     let ours = Verdict {
@@ -329,7 +343,7 @@ fn every_verb_is_ours_whoever_holds_the_foreground() {
 #[test]
 fn an_index_past_the_ten_is_a_silent_refusal_that_creates_nothing() {
     let mut b = Bench::with(2);
-    // Past the ten there is no chord at all - `Win+0` is the tenth - so the only way to
+    // Past the ten there is no chord at all - `Alt+0` is the tenth - so the only way to
     // name an index that is not there is to write it into config. It is still the silent
     // refusal it always was, and it still creates nothing.
     for key in [
@@ -353,7 +367,7 @@ fn an_index_past_the_ten_is_a_silent_refusal_that_creates_nothing() {
     );
 
     // And the guard is about range, not about numbers: the ninth slot is one of the ten,
-    // so `Win+9` - whose refusal this test used to assert - now lands.
+    // so `Alt+9` - whose refusal this test used to assert - now lands.
     assert!(
         !b.press(chord(WIN, vk_digit(9))).is_empty(),
         "focus-workspace 9 names the ninth of ten"
@@ -409,7 +423,7 @@ fn focus_moves_between_monitors_carrying_nothing() {
     assert!(
         out.iter().all(|i| matches!(
             i,
-            PlacementIntent::Focus { .. } | PlacementIntent::Overlay { .. }
+            PlacementIntent::Focus { .. } | PlacementIntent::Overlay { .. } | PlacementIntent::Bar { .. }
         )),
         "the keyboard moved and not one window did: {out:?}"
     );

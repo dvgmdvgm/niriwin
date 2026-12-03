@@ -159,6 +159,7 @@ fn snapshot(monitor: MonitorId) -> BarSnapshot {
         pills: vec![],
         floats: vec![],
         sunken: false,
+        tasks: Default::default(),
         zones: vec![],
         shelf: Some(ShelfView { at: ShelfButton::Right, count: 3 }),
         motion: Motion::Workspace { dy: 0.0 },

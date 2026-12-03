@@ -37,7 +37,7 @@ pub fn kind_of(p: Panel) -> Kind {
         Panel::Actions => Kind::Actions,
         Panel::Power => Kind::Power,
         // The tray, network, Bluetooth, battery and active-window panels share one drawer, told apart by its item.
-        Panel::Tray | Panel::TrayMenu(_) | Panel::Network | Panel::Bluetooth | Panel::Battery | Panel::ActiveWindow => Kind::Popout,
+        Panel::Tray | Panel::TrayMenu(_) | Panel::Network | Panel::Bluetooth | Panel::Battery | Panel::ActiveWindow | Panel::Group(_) => Kind::Popout,
     }
 }
 

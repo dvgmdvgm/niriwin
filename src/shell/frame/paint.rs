@@ -114,7 +114,7 @@ pub fn fixed_placed(m: &crate::shell::frame::Mon, sizes: &crate::shell::frame::d
 /// A widget's drawer's size, logical px: its panel's, or the popout's for the item it shows.
 fn widget_size(w: &crate::shell::frame::WidgetAt) -> (f32, f32) {
     if w.kind == Kind::Popout {
-        crate::shell::frame::drawers_paint::popout_size(w.item)
+        crate::shell::frame::drawers_paint::popout_size(w.item, w.side)
     } else {
         crate::shell::frame::panels::size(w.kind, &w.text)
     }

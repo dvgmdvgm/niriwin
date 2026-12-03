@@ -94,3 +94,50 @@ pub fn panel_under(slot: &Slot, x: f32, y: f32) -> Option<crate::model::bar_widg
     let frac = if matches!(slot.side, Side::Left | Side::Right) { (y - slot.at.t) / slot.at.h().max(1.0) } else { (x - slot.at.l) / slot.at.w().max(1.0) };
     Some([Panel::Network, Panel::Bluetooth, Panel::Battery][((frac * 3.0).floor().max(0.0) as usize).min(2)])
 }
+
+/// **The edge and zone a point is on**: the edge whose box holds it (band or rim; the boxes do not
+/// overlap, so on a corner the edge the pointer is on decides) and the third of that edge along
+/// it - start, middle, end. `None`: not on any edge.
+pub fn zone_at(edges: &[Option<Box2>; 4], x: f32, y: f32) -> Option<(crate::model::shell_config::Side, crate::model::bar_widgets::Zone)> {
+    use crate::model::bar_widgets::ZONES;
+    use crate::model::shell_config::{Side, SIDES};
+    let (side, b) = SIDES.into_iter().find_map(|s| edges[s as usize].filter(|b| b.contains(x, y)).map(|b| (s, b)))?;
+    let (at, from, len) = if matches!(side, Side::Top | Side::Bottom) { (x, b.l, b.w()) } else { (y, b.t, b.h()) };
+    Some((side, ZONES[(((at - from) / len.max(1.0) * 3.0) as usize).min(2)]))
+}
+
+/// **What a press does by the edge's bindings**, after the pointer resolution: a widget's own
+/// binding for the button wins; a widget without one keeps its own behaviour (`own`), and falls to
+/// the zone's binding only when it has none for that button; the empty strip and rims (`widget`
+/// `None`) use the zone's. `None`: nothing is bound.
+pub fn binding(
+    edge: &crate::model::shell_config::Edge,
+    zone: crate::model::bar_widgets::Zone,
+    widget: Option<&crate::model::bar_widgets::Widget>,
+    own: bool,
+    button: crate::model::bar_widgets::Button,
+) -> Option<crate::model::actions::Action> {
+    if let Some(a) = widget.and_then(|w| w.action(button)) {
+        return Some(a);
+    }
+    if own {
+        return None;
+    }
+    edge.zones[zone as usize][button as usize]
+}
+
+/// The least a target measures on screen, each way, however thin it is drawn.
+pub const MIN_HIT: f32 = 12.0;
+
+/// `b` grown about its centre to at least `min` each way.
+pub fn inflate(b: Box2, min: f32) -> Box2 {
+    let (cx, cy) = ((b.l + b.r) / 2.0, (b.t + b.b) / 2.0);
+    let (hw, hh) = (b.w().max(min) / 2.0, b.h().max(min) / 2.0);
+    Box2::new(cx - hw, cy - hh, cx + hw, cy + hh)
+}
+
+/// **The target under a point** once each is inflated to `min`: of those that overlap, the last
+/// (the one drawn on top) wins.
+pub fn top_hit<T: Copy>(targets: &[(T, Box2)], min: f32, x: f32, y: f32) -> Option<T> {
+    targets.iter().rev().find(|(_, b)| inflate(*b, min).contains(x, y)).map(|t| t.0)
+}

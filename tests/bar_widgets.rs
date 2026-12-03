@@ -38,6 +38,7 @@ fn snap(monitor: u64) -> BarSnapshot {
         ],
         floats: vec![(w(9), Some("C:\\Windows\\System32\\notepad.exe".into()))],
         sunken: false,
+        tasks: Default::default(),
         zones: vec![],
         shelf: Some(ShelfView { at: ShelfButton::Right, count: 3 }),
         motion: Motion::Workspace { dy: 0.0 },
@@ -105,6 +106,9 @@ fn every_widget_kind_stands_on_the_bar_with_a_width_and_ink() {
     for (n, kind) in KINDS.iter().enumerate() {
         if *kind == Kind::Deaf {
             continue; // drawn only while the program is deaf; its own test below
+        }
+        if *kind == Kind::Tasks {
+            continue; // stands as wide as the windows it lists: tests/shell_golden.rs draws it with some
         }
         if matches!(kind, Kind::Logo | Kind::FocusedTitle) {
             continue; // the left bar's items: the one painter draws them in a later ticket

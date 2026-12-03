@@ -969,3 +969,51 @@ fn after_a_column_crosses_monitors_the_next_workspace_verb_acts_where_it_went() 
     assert!(b.parked(1), "the monitor the column went to switched its workspace");
     assert!(!b.parked(3), "the monitor it left was not touched");
 }
+
+// ------------------------------------------------------------- a named window, moved
+
+impl Bench {
+    fn move_window(&mut self, id: u64, mon: MonitorId, workspace: usize, at_ms: u64) -> Vec<PlacementIntent> {
+        use niriwin::model::events::BarSpot;
+        self.feed(DomainEvent::Overlay {
+            event: OverlayEvent {
+                surface: OverlaySurface::Bar { monitor: mon, spot: BarSpot::MoveWindow { window: WindowId(id), workspace } },
+                phase: PointerPhase::Up,
+                at: (0.0, 0.0),
+            },
+            at_ms,
+        })
+    }
+}
+
+#[test]
+fn a_named_window_moves_to_a_workspace_though_it_is_not_the_focused_one() {
+    let mut b = Bench::new();
+    b.three_columns();
+    // Window 3 is the focused one; 1 is named.
+    let out = b.move_window(1, MON, 2, 30);
+    assert!(!b.parked(1), "the named window is on the workspace now shown");
+    assert!(b.parked(2) && b.parked(3), "the others stayed on the one that was left");
+    assert_eq!(focused(&out), vec![WindowId(1)], "focus follows what moved");
+}
+
+#[test]
+fn a_named_window_leaves_the_rest_of_its_column_behind() {
+    let mut b = Bench::new();
+    b.three_columns();
+    b.press(Action::ConsumeWindowFromRight, 20);
+    for id in [1, 2, 3] {
+        b.lands(id, 21);
+    }
+    b.move_window(2, MON, 1, 30);
+    assert!(!b.parked(2));
+    assert!(b.parked(1) && b.parked(3));
+}
+
+#[test]
+fn a_window_that_is_not_there_or_a_workspace_past_the_ten_is_refused() {
+    let mut b = Bench::new();
+    b.three_columns();
+    assert!(b.move_window(99, MON, 2, 30).is_empty());
+    assert!(b.move_window(1, MON, 10, 31).is_empty());
+}

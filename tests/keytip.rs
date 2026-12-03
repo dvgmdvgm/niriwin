@@ -7,7 +7,7 @@ use niriwin::model::config::Config;
 use niriwin::model::events::Chord;
 use niriwin::model::geom::Rect;
 use niriwin::model::input::{
-    chord, Bindings, Gate, Verdict, ALT, CTRL, WIN, SHIFT, VK_BACK, VK_ESCAPE, VK_LEFT, VK_RETURN,
+    chord, Bindings, Gate, Verdict, ALT, WIN, CTRL, SHIFT, VK_BACK, VK_ESCAPE, VK_LEFT, VK_RETURN,
 };
 use niriwin::model::keytip::{
     self, alphabet, badge_at, earns_keytip, labels, Mode, Out, DEFAULT_ALPHABET,
@@ -165,7 +165,7 @@ fn any_other_key_ends_the_mode_and_passes_through() {
         chord(0, VK_RETURN),
         chord(WIN, VK_LEFT),
         chord(CTRL, 0x41),
-        chord(WIN, 0x41),
+        chord(ALT, 0x41),
         chord(0, 0x5A), // 'z' is not in this alphabet
         chord(SHIFT, VK_BACK),
     ] {

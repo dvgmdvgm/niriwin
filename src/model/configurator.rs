@@ -47,6 +47,9 @@ pub struct Snapshot {
     /// **The monitors connected now** - what a named workspace's monitor list offers. The
     /// session does not know them; the pump fills them in as it publishes.
     pub outputs: Vec<Output>,
+    /// Each of `outputs`' logical size (pixels / DPI scale), the same order; the Shell preview's aspect. A monitor
+    /// with no entry is drawn as 1920 x 1080.
+    pub output_sizes: Vec<(u32, u32)>,
     /// **The open windows** (visible, not cloaked, not ours, one per identity): what a
     /// rule's "Catches N open windows now" reads. The pump fills them in as it publishes.
     pub windows: Vec<Identity>,
@@ -510,6 +513,7 @@ impl Session {
                 revert: self.undo.available(axis),
             }),
             outputs: Vec::new(),
+            output_sizes: Vec::new(),
             windows: Vec::new(),
             contrast: settings::contrast_lines(&cfg.palette),
             mask_armed: self.mask_armed,

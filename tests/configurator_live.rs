@@ -457,17 +457,17 @@ fn an_index_taking_verb_is_rebound_by_the_index_in_its_name() {
 fn pressing_a_chord_the_program_already_owns_takes_it_over_in_place() {
     let mut b = Bench::new();
     b.born(1, 0.0);
-    let win_left = Chord {
+    let alt_left = Chord {
         vk: 0x25,
         modifiers: WIN,
     };
-    let win_right = Chord {
+    let alt_right = Chord {
         vk: 0x27,
         modifiers: WIN,
     };
     // It focuses the column to the left today, which is exactly the conflict the recorder
     // reports back before writing.
-    assert!(!b.key(win_left).is_empty(), "the chord acts as it shipped");
+    assert!(!b.key(alt_left).is_empty(), "the chord acts as it shipped");
 
     // Recorded onto another verb, through the same value a keystroke in the field makes.
     b.set(
@@ -481,12 +481,12 @@ fn pressing_a_chord_the_program_already_owns_takes_it_over_in_place() {
     // all - not a second row racing the first.
     let mut table = Bindings::new();
     b.config.apply_bindings(&mut table);
-    assert_eq!(table.action(win_left), config::parse_action("center-column"));
+    assert_eq!(table.action(alt_left), config::parse_action("center-column"));
     assert!(table.rows().all(|(_, a)| Some(a) != config::parse_action("focus-column-left")));
     // Every other row of the shipped table is where it was: one line was overridden, not
     // the convention.
     assert_eq!(
-        table.action(win_right),
+        table.action(alt_right),
         config::parse_action("focus-column-right")
     );
 }

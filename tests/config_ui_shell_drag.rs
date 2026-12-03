@@ -16,9 +16,16 @@ use slint::platform::{PointerEventButton::Left, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition};
 
 fn window() -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
-    i_slint_backend_testing::init_no_event_loop();
+    window_at(1100.0)
+}
+
+fn window_at(width: f32) -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
+    thread_local!(static INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if !INIT.replace(true) {
+        i_slint_backend_testing::init_no_event_loop();
+    }
     let ui = ConfigWindow::new().expect("the window builds");
-    ui.window().set_size(slint::LogicalSize::new(1100.0, 9000.0));
+    ui.window().set_size(slint::LogicalSize::new(width, 9000.0));
     let said = Rc::new(RefCell::new(Vec::new()));
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
@@ -77,7 +84,12 @@ fn last_edit(said: &Rc<RefCell<Vec<Intent>>>) -> Intent {
 
 #[test]
 fn a_widget_dropped_in_each_zone_of_each_band_lands_there() {
-    let (ui, said) = window();
+    drop_in_every_zone(1100.0);
+    drop_in_every_zone(1500.0);
+}
+
+fn drop_in_every_zone(width: f32) {
+    let (ui, said) = window_at(width);
     showing(&ui, &all_bands());
     let chip = find(&ui, "Widget Clock", AccessibleRole::Button);
     for side in SIDES {

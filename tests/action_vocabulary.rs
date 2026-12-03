@@ -12,22 +12,30 @@
 use niriwin::model::actions::{self, Action};
 use niriwin::model::config::{self, Config};
 use niriwin::model::input::{
-    chord, vk_digit, Bindings, ALT, CTRL, SHIFT, WIN, VK_A, VK_C, VK_DOWN, VK_E, VK_END, VK_F, VK_H, VK_HOME,
+    chord, vk_digit, Bindings, ALT, WIN, CTRL, SHIFT, VK_A, VK_C, VK_DOWN, VK_E, VK_END, VK_F, VK_H, VK_HOME,
     VK_LEFT, VK_M, VK_NEXT, VK_OEM_COMMA, VK_OEM_PERIOD, VK_P, VK_PRIOR, VK_Q, VK_R, VK_RIGHT,
     VK_T, VK_UP, VK_V, VK_W, VK_D, VK_X,
 };
 
-/// The eight verbs this version knows and gives no chord to. They are the whole reason
+/// The verbs this version knows and gives no chord to. They are the whole reason
 /// the dictionary stopped being the table's rows.
-const UNBOUND: [Action; 14] = [
+const UNBOUND: [Action; 23] = [
+    // The shell-taskbar system verbs: the shell performs them, a chord is the user's to give.
+    Action::VolumeUp,
+    Action::VolumeDown,
+    Action::ToggleMute,
+    Action::BrightnessUp,
+    Action::BrightnessDown,
+    Action::ToggleNightLight,
+    Action::MediaPlayPause,
+    Action::MediaNext,
+    Action::MediaPrevious,
     // The Frame shell's utilities drawer opens on its corner; a chord is the user's to give.
     Action::ToggleUtilities,
     // The canvas zoom is bare `=` and `-` inside overview, and the wheel; a chord for
     // it is the user's to give.
     Action::OverviewZoomIn,
     Action::OverviewZoomOut,
-    // The launcher's Win+Space is the input language's; the layer switch gave Win+V to
-    // the shelf. Both are one config line away.
     Action::ToggleLauncher,
     Action::SwitchFocusBetweenFloatingAndTiling,
     Action::ToggleFullWidth,
@@ -53,7 +61,7 @@ fn binding_key(verb: Action) -> String {
 #[test]
 fn the_dictionary_is_the_action_list_and_not_the_rows_of_the_chord_table() {
     let names: Vec<&str> = actions::vocabulary().map(|(n, _)| n).collect();
-    assert_eq!(names.len(), 58, "every verb this version can perform");
+    assert_eq!(names.len(), 67, "every verb this version can perform");
     assert_eq!(
         actions::vocabulary().filter(|(_, a)| *a == 1).count(),
         5,
@@ -161,7 +169,7 @@ fn the_argument_lives_in_the_binding_key_and_counts_from_one() {
 }
 
 #[test]
-fn the_default_table_is_the_win_convention_in_full() {
+fn the_default_table_is_the_alt_convention_in_full() {
     // The grammar, and the whole of what a user has to learn: `Win+X` addresses focus,
     // `Win+Shift+X` the same thing a column at a time, `Ctrl+Win+X` a window at a time.
     let want: [(u32, u32, &str); 41] = [
@@ -200,10 +208,9 @@ fn the_default_table_is_the_win_convention_in_full() {
         (WIN, VK_F, "toggle-window-floating"),
         (WIN | SHIFT, VK_F, "toggle-floating-layer"),
         (CTRL | WIN, VK_F, "fullscreen-window"),
-        // Ticket 34's pin, on the first row of the grammar: it addresses the window under
-        // focus and leaves the strip's geometry alone. Its layer switch ships unbound.
+        // The two verbs of ticket 34, on the first row of the grammar: both address the
+        // window under focus, and both leave the strip's geometry alone.
         (WIN, VK_P, "toggle-window-pinned"),
-        // The shelf, where Windows keeps its clipboard history.
         (WIN, VK_V, "toggle-shelf-panel"),
         (WIN, VK_A, "toggle-overview"),
         (WIN, VK_H, "keytip-click"),

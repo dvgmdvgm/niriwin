@@ -35,10 +35,27 @@ pub struct Request {
     /// The monitor's width in logical pixels: the picture is drawn at `w / monitor_w` of it.
     pub monitor_w: u32,
     pub wallpaper: Option<(u32, u32, Vec<u8>)>,
-    /// The pointer on the picture, in its pixels: the widget under it opens its drawer.
-    pub hover: Option<(f32, f32)>,
-    /// Milliseconds into that opening; `f64::MAX` shows the drawer at rest (reduced motion).
-    pub ms: f64,
+    /// The pointer on the picture, in its pixels: the widget under it is outlined, nothing opens.
+    pub outline: Option<(f32, f32)>,
+    /// What is drawn open, at rest: the selected drawer or the selected widget's panel.
+    pub show_open: Option<ShowOpen>,
+}
+
+/// The edit target drawn open in the preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowOpen {
+    /// A widget's panel: its index in the flat widget list.
+    Widget(usize),
+    /// A fixed drawer: its index in [`crate::model::shell_config::DRAWERS_KINDS`].
+    Drawer(usize),
+}
+
+/// A widget as the painter laid it out: its edge, its place in that edge's list and its box (the picture's pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MockHit {
+    pub side: crate::model::shell_config::Side,
+    pub index: usize,
+    pub at: crate::model::frame::Box2,
 }
 
 /// Premultiplied BGRA rows of `w * 4` bytes.
@@ -46,8 +63,17 @@ pub fn paint(kit: &Kit, r: &Request) -> Result<Vec<u8>, String> {
     paint_at(kit, r).map(|(px, _)| px)
 }
 
+/// [`paint`], and the widgets' boxes: what the configurator's hit areas are made of.
+pub fn paint_hits(kit: &Kit, r: &Request) -> Result<(Vec<u8>, Vec<MockHit>), String> {
+    paint_all(kit, r).map(|(px, _, hits)| (px, hits))
+}
+
 /// [`paint`], and the rectangle of the drawer that is out (the picture's pixels).
 pub fn paint_at(kit: &Kit, r: &Request) -> Result<(Vec<u8>, Option<crate::model::frame::Box2>), String> {
+    paint_all(kit, r).map(|(px, drawer, _)| (px, drawer))
+}
+
+fn paint_all(kit: &Kit, r: &Request) -> Result<(Vec<u8>, Option<crate::model::frame::Box2>, Vec<MockHit>), String> {
     let monitor = MOCK_MONITOR;
     let app = || Some("System32\\notepad.exe".to_string());
     let sample = BarSnapshot {
@@ -59,12 +85,13 @@ pub fn paint_at(kit: &Kit, r: &Request) -> Result<(Vec<u8>, Option<crate::model:
         ],
         floats: vec![],
         sunken: false,
+        tasks: Default::default(),
         zones: vec![],
         shelf: None,
         motion: Motion::Workspace { dy: 0.0 },
     };
     let scale = r.w as f32 / r.monitor_w.max(1) as f32;
-    let mut drawer = None;
+    let (mut drawer, mut hits) = (None, Vec::new());
     let px = crate::shell::bar::with_draft(&r.config, &r.shell, sample, || {
         kit.offscreen(r.w, r.h, |kit| {
             // shortcut: one cache key, so a changed wallpaper shows after a restart; upgrade with the file's stamp.
@@ -72,8 +99,8 @@ pub fn paint_at(kit: &Kit, r: &Request) -> Result<(Vec<u8>, Option<crate::model:
                 Some((w, h, px)) => kit.image([0.0, 0.0, r.w as f32, r.h as f32], None, 1.0, "mock-wallpaper", *w as i32, *h as i32, px),
                 None => kit.fill_rect(0.0, 0.0, r.w as f32, r.h as f32, 0x1C2036, 1.0),
             }
-            drawer = crate::shell::frame::paint_draft(kit, r.shell.clone(), r.w as i32, r.h as i32, scale, r.hover, r.ms);
+            (drawer, hits) = crate::shell::frame::paint_draft(kit, r.shell.clone(), r.w as i32, r.h as i32, scale, r.outline, r.show_open);
         })
     })?;
-    Ok((px, drawer))
+    Ok((px, drawer, hits))
 }

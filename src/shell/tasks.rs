@@ -50,7 +50,7 @@ static FLASHING: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// (window, state, 0..1)
 static PROGRESS: Mutex<Vec<(isize, u8, f32)>> = Mutex::new(Vec::new());
 /// (window, its overlay icon as premultiplied BGRA, square)
-type Overlay = (isize, u32, std::sync::Arc<Vec<u8>>);
+pub type Overlay =(isize, u32, std::sync::Arc<Vec<u8>>);
 static OVERLAYS: Mutex<Vec<Overlay>> = Mutex::new(Vec::new());
 
 /// The badge the program set over its taskbar button (`ITaskbarList3::SetOverlayIcon`).
@@ -65,6 +65,30 @@ pub fn flashing(hwnd: isize) -> bool {
 /// `(TBPF_* state, 0..1)` while the window shows progress.
 pub fn progress(hwnd: isize) -> Option<(u8, f32)> {
     PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|p| p.0 == hwnd).map(|p| (p.1, p.2))
+}
+
+/// The window's flash and progress as the model's pure types know them (`TBPF_*`: 1 indeterminate,
+/// 2 normal, 4 error, 8 paused).
+pub fn live(hwnd: isize) -> crate::model::tasks::Live {
+    use crate::model::tasks::Prog;
+    let progress = progress(hwnd).and_then(|(s, v)| {
+        let p = match s {
+            1 => Prog::Indeterminate,
+            2 => Prog::Normal,
+            4 => Prog::Error,
+            8 => Prog::Paused,
+            _ => return None,
+        };
+        Some((p, v))
+    });
+    crate::model::tasks::Live { progress, flash: flashing(hwnd) }
+}
+
+/// Set the three tables by hand for a test (empty ones put the machine's back to nothing).
+pub fn freeze(flash: Vec<isize>, progress: Vec<(isize, u8, f32)>, overlays: Vec<Overlay>) {
+    *FLASHING.lock().unwrap_or_else(|e| e.into_inner()) = flash;
+    *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = progress;
+    *OVERLAYS.lock().unwrap_or_else(|e| e.into_inner()) = overlays;
 }
 
 pub fn generation() -> u64 {

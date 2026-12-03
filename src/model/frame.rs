@@ -360,24 +360,9 @@ pub fn rest(hole: &Box2, edge: Edge, w: f32, h: f32, along: f32) -> Box2 {
     }
 }
 
-/// Whether a wheel turn at (`x`, `y`) on a `w` x `h` monitor is the volume (nearest the top
-/// or left edge) rather than the brightness (nearest the bottom or right).
-pub fn wheel_is_volume(x: f32, y: f32, w: f32, h: f32) -> bool {
-    x.min(y) <= (w - x).min(h - y)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_wheel_is_the_volume_top_and_left_and_the_brightness_bottom_and_right() {
-        let (w, h) = (1920.0, 1080.0);
-        assert!(wheel_is_volume(960.0, 10.0, w, h), "top bar");
-        assert!(wheel_is_volume(30.0, 900.0, w, h), "left bar, low down");
-        assert!(!wheel_is_volume(960.0, 1075.0, w, h), "bottom band");
-        assert!(!wheel_is_volume(1915.0, 100.0, w, h), "right band, high up");
-    }
 
     fn m() -> Measure {
         Measure::defaults(32.0, 1.0)

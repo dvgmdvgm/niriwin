@@ -76,9 +76,11 @@ pub enum Kind {
     Tray,
     /// The frame's status pill.
     Status,
+    /// The programs running on the desktop, in the shell's look; a click lands on one.
+    Tasks,
 }
 
-pub const KINDS: [Kind; 17] = [
+pub const KINDS: [Kind; 18] = [
     Kind::Workspaces,
     Kind::Floats,
     Kind::Layer,
@@ -96,11 +98,12 @@ pub const KINDS: [Kind; 17] = [
     Kind::FocusedTitle,
     Kind::Tray,
     Kind::Status,
+    Kind::Tasks,
 ];
 
-pub const KIND_WORDS: [&str; 17] = [
+pub const KIND_WORDS: [&str; 18] = [
     "workspaces", "floats", "layer", "deaf", "shelf", "clock", "media", "sysmon", "keyboard", "quick-settings", "actions",
-    "power", "custom", "logo", "title", "tray", "status",
+    "power", "custom", "logo", "title", "tray", "status", "tasks",
 ];
 
 impl Kind {
@@ -131,6 +134,7 @@ impl Kind {
             Kind::FocusedTitle => "Window title",
             Kind::Tray => "Tray",
             Kind::Status => "Status",
+            Kind::Tasks => "Tasks",
         }
     }
     /// The panel a plain left click opens, if this kind has one.
@@ -146,6 +150,8 @@ impl Kind {
             Kind::Tray => Some(Panel::Tray),
             Kind::Status => Some(Panel::Network),
             Kind::FocusedTitle => Some(Panel::ActiveWindow),
+            // One per group of several windows; the painter's task spot names which.
+            Kind::Tasks => Some(Panel::Group(0)),
             _ => None,
         }
     }
@@ -170,7 +176,12 @@ pub enum Panel {
     Battery,
     /// The focused window: its title, program and a live picture.
     ActiveWindow,
+    /// A Tasks group's window thumbnails, by its last-active window.
+    Group(u64),
 }
+
+/// The popout item of a Tasks group's panel: this bit, then the window's id.
+pub const GROUP_ITEM: u64 = 1 << 62;
 
 impl Panel {
     /// Which popout content a drawer shows for this panel (an opaque id [`crate::model::drawers`] keeps);
@@ -183,6 +194,7 @@ impl Panel {
             Panel::Battery => Some(4),
             Panel::Tray => Some(6),
             Panel::TrayMenu(key) => Some(0x1000_0000 ^ key),
+            Panel::Group(key) => Some(GROUP_ITEM | key),
             _ => None,
         }
     }
@@ -270,6 +282,14 @@ pub struct Widget {
     pub tray_mode: Option<crate::model::tray_place::Mode>,
     /// When its panel opens; `None` is the kind's own ([`Kind::default_open`]).
     pub open: Option<Open>,
+    /// Tasks only: one task per program or per window, and which windows it lists; `None` is the default.
+    pub group: Option<crate::model::tasks::Group>,
+    pub scope: Option<crate::model::tasks::Scope>,
+    pub item_width: Option<u32>,
+    pub count: Option<bool>,
+    pub progress: Option<crate::model::tasks::ProgressStyle>,
+    /// Tasks only: the pinned programs (executable paths), in order.
+    pub pinned: Vec<String>,
 }
 
 /// **When a widget's panel opens**: while the pointer rests on the widget, or on a click.
@@ -293,7 +313,7 @@ impl Open {
 impl Kind {
     /// How this kind's panel opens when the file does not say: the tray's popout on hover, the rest on a click.
     pub fn default_open(self) -> Open {
-        if self == Kind::Tray { Open::Hover } else { Open::Click }
+        if matches!(self, Kind::Tray | Kind::Tasks) { Open::Hover } else { Open::Click }
     }
 }
 
@@ -345,6 +365,12 @@ impl Widget {
             workspaces: None,
             tray_mode: None,
             open: None,
+            group: None,
+            scope: None,
+            item_width: None,
+            count: None,
+            progress: None,
+            pinned: Vec::new(),
         }
     }
     pub fn open_mode(&self) -> Open {
@@ -370,6 +396,18 @@ impl Widget {
         }
         ok
     }
+    /// A Tasks widget's settings; its `label` is `icon` (empty) or `icon-title`.
+    pub fn task_settings(&self) -> crate::model::tasks::Settings {
+        crate::model::tasks::Settings {
+            group: self.group.unwrap_or_default(),
+            scope: self.scope.unwrap_or_default(),
+            label: crate::model::tasks::Label::parse(&self.label).unwrap_or_default(),
+            item_width: self.item_width,
+            count: self.count.unwrap_or(true),
+            progress: self.progress.unwrap_or_default(),
+            pinned: self.pinned.clone(),
+        }
+    }
     pub fn action(&self, b: Button) -> Option<Action> {
         self.on[b as usize]
     }
@@ -390,6 +428,25 @@ impl Widget {
         }
         if let Some(m) = self.tray_mode {
             parts.push(format!("tray-mode = \"{}\"", m.word()));
+        }
+        if let Some(g) = self.group {
+            parts.push(format!("group = \"{}\"", g.word()));
+        }
+        if let Some(c) = self.scope {
+            parts.push(format!("scope = \"{}\"", c.word()));
+        }
+        if let Some(n) = self.item_width {
+            parts.push(format!("item-width = {n}"));
+        }
+        if let Some(c) = self.count {
+            parts.push(format!("count = {c}"));
+        }
+        if let Some(p) = self.progress {
+            parts.push(format!("progress = \"{}\"", p.word()));
+        }
+        if !self.pinned.is_empty() {
+            let list: Vec<String> = self.pinned.iter().map(|p| crate::model::config::spell_string(p)).collect();
+            parts.push(format!("pinned = [{}]", list.join(", ")));
         }
         if let Some(o) = self.open {
             parts.push(format!("open = \"{}\"", o.word()));
@@ -487,9 +544,19 @@ pub fn read_widget(t: &dyn toml_edit::TableLike, bad: &mut Vec<String>) -> Optio
             // A kind's own setting on a widget of another kind is an error, never ignored silently.
             "workspaces" => item.as_integer().and_then(|n| u32::try_from(n).ok()).is_some_and(|n| w.set_count(n)),
             "tray-mode" => s.and_then(crate::model::tray_place::Mode::parse).is_some_and(|m| w.set_tray_mode(m)),
+            // The Tasks kind's own settings; its `label` is read below, checked against its two words.
+            "group" => w.kind == Kind::Tasks && s.and_then(crate::model::tasks::Group::parse).map(|g| w.group = Some(g)).is_some(),
+            "scope" => w.kind == Kind::Tasks && s.and_then(crate::model::tasks::Scope::parse).map(|c| w.scope = Some(c)).is_some(),
+            "item-width" => w.kind == Kind::Tasks && item.as_integer().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0).map(|n| w.item_width = Some(n)).is_some(),
+            "count" => w.kind == Kind::Tasks && item.as_bool().map(|b| w.count = Some(b)).is_some(),
+            "progress" => w.kind == Kind::Tasks && s.and_then(crate::model::tasks::ProgressStyle::parse).map(|p| w.progress = Some(p)).is_some(),
+            "pinned" => {
+                let list: Option<Vec<String>> = item.as_array().and_then(|a| a.iter().map(|v| v.as_str().map(String::from)).collect());
+                w.kind == Kind::Tasks && list.map(|l| w.pinned = l).is_some()
+            }
             "open" => s.and_then(Open::parse).map(|o| w.open = Some(o)).is_some(),
             "monitors" => s.map(|s| w.monitors = Monitors::parse(s)).is_some(),
-            "label" => s.map(|s| w.label = s.to_string()).is_some(),
+            "label" => s.filter(|s| w.kind != Kind::Tasks || crate::model::tasks::Label::parse(s).is_some()).map(|s| w.label = s.to_string()).is_some(),
             "icon" => s.map(|s| w.icon = s.to_string()).is_some(),
             "command" => s.map(|s| w.command = s.to_string()).is_some(),
             "look" => match item.as_table_like() {

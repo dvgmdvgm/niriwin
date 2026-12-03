@@ -819,7 +819,7 @@ const PIP: &str = r#"
     "#;
 
 /// A program with its own rich shortcuts, handed the whole keyboard in one line - user
-/// story 5, and the declared escape hatch for the default table.
+/// story 5, and the declared escape hatch for the Alt convention.
 const RICH: &str = r#"
     [[window-rule]]
     inhibit-binds = true
