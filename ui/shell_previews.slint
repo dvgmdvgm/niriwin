@@ -1,0 +1,77 @@
+// The Shell section's previews: the mini bar, and the sketch on each shell
+// tile. Each is pure drawing from the numbers it is handed (the window binds them to the
+// controls' own values, so they redraw mid-drag), reports what it draws as its accessible
+// value, and the one that moves (the tile sketch) ticks only while `playing` and not `still`.
+
+import { Theme } from "components.slint";
+
+// A little desktop to draw on: the wallpaper's two tones, and one window.
+component Desk inherits Rectangle {
+    background: @linear-gradient(180deg, #1C2036 0%, #9A6258 100%);
+    clip: true;
+    Rectangle {
+        x: parent.width * 0.38;
+        y: parent.height * 0.3;
+        width: parent.width * 0.4;
+        height: parent.height * 0.5;
+        border-radius: 4px;
+        background: Theme.surface;
+        opacity: 0.9;
+    }
+}
+
+// The bar at its real size over the wallpaper.
+export component MiniBar inherits Desk {
+    // 0 plank, 1 floating, 2 islands, 3 rail.
+    in property <int> shape;
+    in property <float> height-px: 32;
+    in property <float> radius;
+    in property <float> pill-radius;
+    in property <bool> light;
+    in property <color> bar-background: Theme.background;
+    in property <color> bar-foreground: Theme.foreground;
+    in property <color> bar-accent: Theme.accent;
+    in property <color> bar-surface: Theme.surface;
+    in property <bool> fill;
+
+    property <bool> plank: root.shape == 0;
+
+    height: 60px;
+    border-radius: 4px;
+    accessible-role: image;
+    accessible-label: "Mini bar";
+    accessible-value: ["plank", "floating", "islands", "rail"][root.shape] + ", height " + root.height-px
+        + " px, radius " + root.radius + " px, pill radius " + root.pill-radius + " px, " + (root.light ? "light" : "dark");
+
+    Rectangle {
+        x: root.plank ? 0px : 6px;
+        y: root.plank ? 0px : 4px;
+        width: parent.width - (root.plank ? 0px : 12px);
+        height: root.height-px * 1px;
+        border-radius: root.radius * 1px;
+        background: root.shape >= 2 ? transparent : root.bar-background;
+        for i in 5: Rectangle {
+            x: 8px + i * 36px + (i > 1 ? 30px : 0px);
+            y: (parent.height - self.height) / 2;
+            width: i == 1 ? 40px : 24px;
+            height: parent.height - 12px;
+            border-radius: root.pill-radius * 1px;
+            background: i == 1 ? (root.fill ? root.bar-accent : root.bar-surface) : (root.fill ? transparent : root.bar-surface);
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: i == 1 && root.fill ? root.bar-background : root.bar-foreground;
+            }
+        }
+        Rectangle {
+            x: parent.width - 54px;
+            y: (parent.height - 8px) / 2;
+            width: 44px;
+            height: 8px;
+            border-radius: 2px;
+            background: root.bar-foreground;
+            opacity: 0.6;
+        }
+    }
+}

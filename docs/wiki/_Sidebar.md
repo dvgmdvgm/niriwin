@@ -1,0 +1,30 @@
+## Usage
+* [Getting Started](./Getting-Started.md)
+* [Workspaces](./Workspaces.md)
+* [Floating Windows](./Floating-Windows.md)
+* [Tabs](./Tabs.md)
+* [Overview](./Overview.md)
+* [Monitors](./Monitors.md)
+* [Top Bar](./Top-Bar.md)
+* [Mouse and Gestures](./Mouse-and-Gestures.md)
+* [KeyTips and the Chord Sheet](./KeyTips-and-Chord-Sheet.md)
+* [Shelf and Content Drag](./Shelf-and-Content-Drag.md)
+* [Settings Window](./Settings-Window.md)
+* [Recovery and the Data Folder](./Recovery-and-Data.md)
+* [FAQ](./FAQ.md)
+
+## Configuration
+* [Introduction](./Configuration-Introduction.md)
+* [Input](./Configuration-Input.md)
+* [Key Bindings](./Configuration-Key-Bindings.md)
+* [Layout](./Configuration-Layout.md)
+* [Appearance](./Configuration-Appearance.md)
+* [Shell](./Configuration-Shell.md)
+* [Named Workspaces and Columns](./Configuration-Named-Workspaces.md)
+* [Window Rules](./Configuration-Window-Rules.md)
+* [Animations](./Configuration-Animations.md)
+* [Miscellaneous](./Configuration-Miscellaneous.md)
+
+## Development
+* [Design Principles](./Development-Design-Principles.md)
+* [Developing NiriWin](./Development-Developing-NiriWin.md)

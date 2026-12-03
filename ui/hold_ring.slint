@@ -1,0 +1,71 @@
+// Input's hold ring (`.scratch/configurator-sidebar` ticket 10): beside the Hold time
+// slider, a ring that fills over that many milliseconds when the slider is released or the
+// ring is clicked, then rests empty. The timer runs only while it is filling and shown.
+import { Theme } from "components.slint";
+
+export component HoldRing inherits Rectangle {
+    // The hold time, in ms (the slider's own value, live during a drag).
+    in property <float> hold-ms;
+    // Bumped by the window on each release of the slider.
+    in property <int> plays;
+    // False while the section is hidden: the ring rests and its timer stops.
+    in property <bool> shown: true;
+
+    // Milliseconds since the fill began; -1 at rest. It runs on past the hold time by a
+    // beat, so the finished ring is seen before it empties.
+    // The system asked for reduced motion: the ring does not fill.
+    in property <bool> still;
+
+    property <float> elapsed: -1;
+    property <float> done-beat: 400;
+    property <float> fill: root.elapsed < 0 ? 0 : Math.min(0.9999, root.elapsed / Math.max(1, root.hold-ms));
+    property <bool> finished: root.elapsed >= root.hold-ms;
+    property <angle> sweep: 360deg * root.fill;
+
+    changed plays => { if !root.still { root.elapsed = 0; } }
+    changed shown => { if !root.shown { root.elapsed = -1; } }
+    changed still => { if root.still { root.elapsed = -1; } }
+
+    Timer {
+        interval: 16ms;
+        running: root.shown && root.elapsed >= 0;
+        triggered => {
+            root.elapsed += 16;
+            if root.elapsed > root.hold-ms + root.done-beat { root.elapsed = -1; }
+        }
+    }
+
+    width: 32px;
+    height: 32px;
+    accessible-role: text;
+    accessible-label: "Hold ring";
+    accessible-value: round(root.hold-ms);
+    accessible-description: root.elapsed < 0 ? "empty" : root.finished ? "done" : "filling";
+
+    Rectangle {
+        border-radius: 16px;
+        border-width: 4px;
+        border-color: Theme.stroke;
+    }
+
+    if root.fill > 0: Path {
+        width: 32px;
+        height: 32px;
+        stroke: Theme.accent;
+        stroke-width: 4px;
+        commands: "M 16 2 A 14 14 0 " + (root.fill > 0.5 ? 1 : 0) + " 1 " + (16 + 14 * Math.sin(root.sweep)) + " " + (16 - 14 * Math.cos(root.sweep));
+    }
+
+    if root.finished: Rectangle {
+        x: 9.7px;
+        y: 9.7px;
+        width: 12.6px;
+        height: 12.6px;
+        border-radius: 6.3px;
+        background: Theme.accent;
+    }
+
+    TouchArea {
+        clicked => { if !root.still { root.elapsed = 0; } }
+    }
+}

@@ -1,0 +1,5 @@
+[shell]
+kind = "bar"
+[bar]
+preset = "amber"
+enabled = false

@@ -1,0 +1,4 @@
+[shell]
+kind = "bar"
+[bar]
+preset = "amber"

@@ -1,0 +1,10 @@
+[shell]
+kind = "custom"
+[shell.top]
+state = "band"
+[shell.left]
+state = "band"
+thickness = 50
+[bar]
+preset = "amber"
+widgets = [ { kind = "workspaces", zone = "left" }, { kind = "clock", zone = "right" }, { kind = "power", edge = "left", zone = "right" }, { kind = "tray", edge = "left", zone = "center" } ]

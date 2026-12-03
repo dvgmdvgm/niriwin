@@ -1,0 +1,75 @@
+// The Layout section's live strip preview: gap, the four margins, focus ring, tab strip and
+// window corners at their real size, windows shortened. Pure drawing from the numbers it is
+// handed; the window binds them to the controls' own values, so it redraws mid-drag. No timer.
+
+import { Theme } from "components.slint";
+
+export component StripPreview inherits Rectangle {
+    in property <float> gap;
+    in property <float> margin-left;
+    in property <float> margin-right;
+    in property <float> margin-top;
+    in property <float> margin-bottom;
+    in property <float> ring;
+    in property <float> tab-strip;
+    // 0 round, 1 small, 2 square.
+    in property <int> corners;
+
+    property <length> radius: root.corners == 0 ? 8px : root.corners == 1 ? 4px : 0px;
+    property <length> win-h: max(0px, root.height - (root.margin-top + root.margin-bottom) * 1px);
+    property <length> mid-x: root.margin-left * 1px + 133px + root.gap * 1px;
+    property <length> right-x: root.mid-x + 186px + root.gap * 1px;
+
+    height: 132px;
+    background: Theme.background;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    clip: true;
+    accessible-role: image;
+    accessible-label: "Strip preview";
+    accessible-value: "gap " + root.gap + " px, margins " + root.margin-left + " " + root.margin-right + " "
+        + root.margin-top + " " + root.margin-bottom + " px, ring " + root.ring + " px, tab strip "
+        + root.tab-strip + " px";
+
+    // The left neighbour, the focused window with its ring and tab strip, the right neighbour.
+    Rectangle {
+        x: root.margin-left * 1px;
+        y: root.margin-top * 1px;
+        width: 133px;
+        height: root.win-h;
+        background: Theme.surface;
+        border-radius: root.radius;
+    }
+    Rectangle {
+        x: root.mid-x - root.ring * 1px;
+        y: root.margin-top * 1px - root.ring * 1px;
+        width: 186px + root.ring * 2px;
+        height: root.win-h + root.ring * 2px;
+        background: Theme.accent;
+        border-radius: root.radius + root.ring * 1px;
+    }
+    Rectangle {
+        x: root.mid-x;
+        y: root.margin-top * 1px;
+        width: 186px;
+        height: root.win-h;
+        background: Theme.surface-hover;
+        border-radius: root.radius;
+        clip: true;
+        Rectangle {
+            y: 0;
+            height: min(root.tab-strip * 1px, parent.height);
+            Rectangle { x: 0; width: parent.width / 2; background: Theme.accent; opacity: 0.85; }
+            Rectangle { x: parent.width / 2; width: parent.width / 2; background: Theme.foreground; opacity: 0.12; }
+        }
+    }
+    Rectangle {
+        x: root.right-x;
+        y: root.margin-top * 1px;
+        width: max(0px, root.width - root.margin-right * 1px - root.right-x);
+        height: root.win-h;
+        background: Theme.surface;
+        border-radius: root.radius;
+    }
+}

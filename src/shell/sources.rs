@@ -1,0 +1,787 @@
+//! **The system calls behind the bar's readouts and panels** (ADR 0008). Every function here
+//! is called on a worker of [`crate::shell::bar_data`], never on a thread that draws or
+//! decides; each answers `None` for "no data" rather than an error, because the only thing a
+//! caller does with a failure is show dashes.
+//!
+//! Nothing here reads the registry. What has no public API - Night light, Do not disturb,
+//! switching the default audio device - is not here at all (ADR 0008, decision 8).
+
+use std::cell::RefCell;
+use std::time::Instant;
+
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::{FILETIME, HANDLE, HLOCAL, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
+
+use crate::shell::bar_data::{Battery, Command, Media};
+
+/// Each worker joins the multi-threaded apartment once: Core Audio, WMI-free COM and WinRT
+/// all work from it, and no worker owns a window that would need a single-threaded one.
+pub fn thread_init() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+}
+
+// ------------------------------------------------------------------- processor, memory
+
+fn ticks(t: FILETIME) -> u64 {
+    (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+}
+
+/// Processor load between two samples.
+#[derive(Default)]
+pub struct CpuMeter {
+    last: Option<(u64, u64)>,
+}
+
+impl CpuMeter {
+    pub fn sample(&mut self) -> Option<f32> {
+        use windows::Win32::System::Threading::GetSystemTimes;
+        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+        // Kernel time includes idle time.
+        let (idle, total) = (ticks(idle), ticks(kernel) + ticks(user));
+        let out = self.last.and_then(|(i0, t0)| {
+            let dt = total.saturating_sub(t0);
+            (dt > 0).then(|| 100.0 * (1.0 - idle.saturating_sub(i0) as f32 / dt as f32))
+        });
+        self.last = Some((idle, total));
+        out
+    }
+}
+
+pub fn memory() -> Option<f32> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(m.dwMemoryLoad as f32)
+}
+
+/// Bytes a second over every hardware interface that is up, between two samples.
+#[derive(Default)]
+pub struct NetMeter {
+    last: Option<(u64, u64, Instant)>,
+}
+
+impl NetMeter {
+    pub fn sample(&mut self) -> (Option<f64>, Option<f64>) {
+        use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+        use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table) }.0 != 0 || table.is_null() {
+            return (None, None);
+        }
+        let (mut down, mut up) = (0u64, 0u64);
+        unsafe {
+            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+            for r in rows {
+                // Hardware interfaces only: every filter and virtual layer above one counts
+                // the same bytes again.
+                let hardware = r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+                if hardware && r.OperStatus == IfOperStatusUp && r.Type != 24 {
+                    down += r.InOctets;
+                    up += r.OutOctets;
+                }
+            }
+            FreeMibTable(table as *const _);
+        }
+        let now = Instant::now();
+        let out = match self.last {
+            Some((d0, u0, t0)) => {
+                let s = now.duration_since(t0).as_secs_f64().max(0.001);
+                (Some(down.saturating_sub(d0) as f64 / s), Some(up.saturating_sub(u0) as f64 / s))
+            }
+            None => (None, None),
+        };
+        self.last = Some((down, up, now));
+        out
+    }
+}
+
+pub fn battery() -> Option<Option<Battery>> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    if s.BatteryFlag & 128 != 0 || s.BatteryFlag == 255 {
+        return Some(None);
+    }
+    if s.BatteryLifePercent > 100 {
+        return None;
+    }
+    Some(Some(Battery {
+        percent: s.BatteryLifePercent,
+        charging: s.ACLineStatus == 1,
+        minutes_left: (s.BatteryLifeTime != u32::MAX && s.ACLineStatus != 1).then_some(s.BatteryLifeTime / 60),
+    }))
+}
+
+// ------------------------------------------------------------------------------ audio
+
+fn endpoint(capture: bool) -> Option<windows::Win32::Media::Audio::IMMDevice> {
+    use windows::Win32::Media::Audio::{eCapture, eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    unsafe {
+        let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        e.GetDefaultAudioEndpoint(if capture { eCapture } else { eRender }, eConsole).ok()
+    }
+}
+
+fn endpoint_volume(capture: bool) -> Option<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume> {
+    unsafe { endpoint(capture)?.Activate(CLSCTX_ALL, None).ok() }
+}
+
+fn level(capture: bool) -> Option<(u32, bool)> {
+    let v = endpoint_volume(capture)?;
+    unsafe {
+        let l = v.GetMasterVolumeLevelScalar().ok()?;
+        let m = v.GetMute().ok()?.as_bool();
+        Some(((l * 100.0).round() as u32, m))
+    }
+}
+
+pub fn volume() -> Option<(u32, bool)> {
+    level(false)
+}
+
+pub fn mic() -> Option<(u32, bool)> {
+    level(true)
+}
+
+pub fn output_name() -> Option<String> {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    unsafe {
+        let store = endpoint(false)?.OpenPropertyStore(STGM_READ).ok()?;
+        let v = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+        let s = v.to_string();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+fn set_level(capture: bool, percent: Option<u32>, mute: Option<bool>) {
+    let Some(v) = endpoint_volume(capture) else { return };
+    unsafe {
+        if let Some(p) = percent {
+            let _ = v.SetMasterVolumeLevelScalar(p.min(100) as f32 / 100.0, std::ptr::null());
+        }
+        if let Some(m) = mute {
+            let _ = v.SetMute(m, std::ptr::null());
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------- radios
+
+thread_local! {
+    static RADIOS_ALLOWED: RefCell<Option<bool>> = const { RefCell::new(None) };
+}
+
+fn radios() -> Option<Vec<windows::Devices::Radios::Radio>> {
+    use windows::Devices::Radios::{Radio, RadioAccessStatus};
+    let allowed = RADIOS_ALLOWED.with(|a| {
+        *a.borrow_mut().get_or_insert_with(|| {
+            Radio::RequestAccessAsync().and_then(|op| op.join()).map(|s| s == RadioAccessStatus::Allowed).unwrap_or(false)
+        })
+    });
+    if !allowed {
+        return None;
+    }
+    let list = Radio::GetRadiosAsync().ok()?.join().ok()?;
+    Some(list.into_iter().collect())
+}
+
+fn kind_of(wifi: bool) -> windows::Devices::Radios::RadioKind {
+    use windows::Devices::Radios::RadioKind;
+    if wifi { RadioKind::WiFi } else { RadioKind::Bluetooth }
+}
+
+/// Whether the machine's Wi-Fi (or Bluetooth) radio is on; `Some(None)` when it has none.
+pub fn radio(wifi: bool) -> Option<Option<bool>> {
+    use windows::Devices::Radios::RadioState;
+    let want = kind_of(wifi);
+    let r = radios()?.into_iter().find(|r| r.Kind().is_ok_and(|k| k == want));
+    Some(r.and_then(|r| r.State().ok()).map(|s| s == RadioState::On))
+}
+
+fn set_radio(wifi: bool, on: bool) {
+    use windows::Devices::Radios::RadioState;
+    let want = kind_of(wifi);
+    if let Some(r) = radios().and_then(|v| v.into_iter().find(|r| r.Kind().is_ok_and(|k| k == want))) {
+        let _ = r.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|op| op.join());
+    }
+}
+
+/// The connected Wi-Fi network's name, through WLAN; `Some(None)` when not connected.
+pub fn network_name() -> Option<Option<String>> {
+    use windows::Win32::NetworkManagement::WiFi::{
+        wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle, WlanEnumInterfaces,
+        WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
+    };
+    unsafe {
+        let (mut version, mut h) = (0u32, HANDLE::default());
+        if WlanOpenHandle(2, None, &mut version, &mut h) != 0 {
+            // No WLAN service: a wired machine. Not a failure.
+            return Some(None);
+        }
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        let mut out = None;
+        if WlanEnumInterfaces(h, None, &mut list) == 0 && !list.is_null() {
+            let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), (*list).dwNumberOfItems as usize);
+            for i in items.iter().filter(|i| i.isState == wlan_interface_state_connected) {
+                let (mut size, mut data) = (0u32, std::ptr::null_mut());
+                if WlanQueryInterface(h, &i.InterfaceGuid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) == 0
+                    && !data.is_null()
+                {
+                    let a = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+                    let ssid = &a.wlanAssociationAttributes.dot11Ssid;
+                    let n = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
+                    out = Some(String::from_utf8_lossy(&ssid.ucSSID[..n]).into_owned());
+                    WlanFreeMemory(data);
+                    break;
+                }
+            }
+            WlanFreeMemory(list as *const _);
+        }
+        WlanCloseHandle(h, None);
+        Some(out)
+    }
+}
+
+// ------------------------------------------------------------------------ power plans
+
+fn plan_name(guid: &windows::core::GUID) -> Option<String> {
+    use windows::Win32::System::Power::PowerReadFriendlyName;
+    unsafe {
+        let mut size = 0u32;
+        let _ = PowerReadFriendlyName(None, Some(guid), None, None, None, &mut size);
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if PowerReadFriendlyName(None, Some(guid), None, None, Some(buf.as_mut_ptr()), &mut size).0 != 0 {
+            return None;
+        }
+        let wide: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+        Some(String::from_utf16_lossy(&wide))
+    }
+}
+
+fn plan_guids() -> Vec<windows::core::GUID> {
+    use windows::Win32::System::Power::{PowerEnumerate, ACCESS_SCHEME};
+    let mut out = Vec::new();
+    for i in 0..32 {
+        let mut g = windows::core::GUID::zeroed();
+        let mut size = std::mem::size_of::<windows::core::GUID>() as u32;
+        let r = unsafe { PowerEnumerate(None, None, None, ACCESS_SCHEME, i, Some(&mut g as *mut _ as *mut u8), &mut size) };
+        if r.0 != 0 {
+            break;
+        }
+        out.push(g);
+    }
+    out
+}
+
+/// The active plan's name and every plan's.
+pub fn plans() -> Option<(String, Vec<String>)> {
+    use windows::Win32::Foundation::LocalFree;
+    use windows::Win32::System::Power::PowerGetActiveScheme;
+    let active = unsafe {
+        let mut p: *mut windows::core::GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).0 != 0 || p.is_null() {
+            return None;
+        }
+        let g = *p;
+        let _ = LocalFree(Some(HLOCAL(p as *mut _)));
+        g
+    };
+    let names: Vec<String> = plan_guids().iter().filter_map(plan_name).collect();
+    Some((plan_name(&active)?, names))
+}
+
+fn set_plan(name: &str) {
+    use windows::Win32::System::Power::PowerSetActiveScheme;
+    if let Some(g) = plan_guids().into_iter().find(|g| plan_name(g).as_deref() == Some(name)) {
+        unsafe {
+            let _ = PowerSetActiveScheme(None, Some(&g));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- media (SMTC)
+
+thread_local! {
+    static SMTC: RefCell<Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>> =
+        const { RefCell::new(None) };
+}
+
+fn session() -> Option<Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
+    let manager = SMTC.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_none() {
+            *m = Manager::RequestAsync().and_then(|op| op.join()).ok();
+        }
+        m.clone()
+    })?;
+    // No current session is "nothing is playing", not a failure.
+    Some(manager.GetCurrentSession().ok())
+}
+
+pub fn media() -> Option<Option<Media>> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+    // No media session service (NPSMSvc disabled): what is sounding, from Core Audio.
+    let s = match session() {
+        None => return Some(sounding()),
+        Some(None) => return Some(None),
+        Some(Some(s)) => s,
+    };
+    let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let info = s.GetPlaybackInfo().ok()?;
+    let timeline = s.GetTimelineProperties().ok();
+    let secs = |t: windows::Foundation::TimeSpan| t.Duration as f64 / 10_000_000.0;
+    let title = props.Title().map(|h| h.to_string()).unwrap_or_default();
+    if title.is_empty() {
+        return Some(None);
+    }
+    Some(Some(Media {
+        title,
+        artist: props.Artist().map(|h| h.to_string()).unwrap_or_default(),
+        album: props.AlbumTitle().map(|h| h.to_string()).unwrap_or_default(),
+        playing: info.PlaybackStatus().is_ok_and(|p| p == Status::Playing),
+        position: timeline.as_ref().and_then(|t| t.Position().ok()).map(secs),
+        length: timeline.as_ref().and_then(|t| t.EndTime().ok()).map(secs).filter(|l| *l > 0.0),
+    }))
+}
+
+thread_local! {
+    static LAST_SOUNDING: std::cell::Cell<Option<(u32, Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// What is sounding now, when there is no media session service to ask: the loudest active
+/// audio session on the default output, named by its program's window. Pause, position and
+/// cover are not known this way; "playing" is "making sound".
+fn sounding() -> Option<Media> {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    use windows::Win32::Media::Audio::{AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2};
+    let own = std::process::id();
+    let mut active: Vec<(f32, u32)> = Vec::new();
+    unsafe {
+        let manager: IAudioSessionManager2 = endpoint(false)?.Activate(CLSCTX_ALL, None).ok()?;
+        let list = manager.GetSessionEnumerator().ok()?;
+        for i in 0..list.GetCount().ok()? {
+            let Ok(c) = list.GetSession(i) else { continue };
+            let Ok(c2) = c.cast::<IAudioSessionControl2>() else { continue };
+            let pid = c2.GetProcessId().unwrap_or(0);
+            // The system sounds session is pid 0; ours never plays media.
+            if pid == 0 || pid == own || c.GetState().ok() != Some(AudioSessionStateActive) {
+                continue;
+            }
+            let peak = c.cast::<IAudioMeterInformation>().ok().and_then(|m| m.GetPeakValue().ok()).unwrap_or(0.0);
+            active.push((peak, pid));
+        }
+    }
+    // A silent open stream (OBS, a call app) is not media; the last one that sounded is
+    // held "paused" a while, so a quiet passage or a pause does not empty the card.
+    const HOLD: std::time::Duration = std::time::Duration::from_secs(30);
+    let loud = active.iter().filter(|a| a.0 > 1e-4).fold(None, |b: Option<(f32, u32)>, a| if b.is_none_or(|b| a.0 > b.0) { Some(*a) } else { b });
+    let (peak, pid) = match loud {
+        Some(a) => {
+            LAST_SOUNDING.with(|l| l.set(Some((a.1, Instant::now()))));
+            a
+        }
+        None => {
+            let (pid, at) = LAST_SOUNDING.with(|l| l.get())?;
+            if at.elapsed() > HOLD || !active.iter().any(|a| a.1 == pid) {
+                return None;
+            }
+            (0.0, pid)
+        }
+    };
+    let exe = exe_of_pid(pid)?;
+    // A browser plays from a helper process with no window: its program's window speaks for it.
+    let window = crate::shell::win::top_level_windows().into_iter().find(|&h| {
+        let mut p = 0u32;
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(h, Some(&mut p)) };
+        let shown = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool()
+                && windows::Win32::UI::WindowsAndMessaging::GetWindow(h, windows::Win32::UI::WindowsAndMessaging::GW_OWNER)
+                    .map_or(true, |o| o.is_invalid())
+        };
+        shown && !crate::shell::win::title(h).is_empty() && (p == pid || crate::shell::win::exe_of(h).as_deref() == Some(exe.as_str()))
+    });
+    let player = crate::shell::media_art::app_name(&exe);
+    let title = window.map(crate::shell::win::title).unwrap_or_else(|| player.clone());
+    Some(Media { title, artist: player, album: String::new(), playing: peak > 0.0, position: None, length: None })
+}
+
+fn exe_of_pid(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(p);
+        ok.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+/// A media key pressed for the whole system: what reaches a player with no media session.
+fn press(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP};
+    let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } } };
+    unsafe { SendInput(&[key(Default::default()), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32) };
+}
+
+fn media_key(c: &Command) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK};
+    let s = match session() {
+        Some(Some(s)) => s,
+        Some(None) => return,
+        None => {
+            match c {
+                Command::PlayPause => press(VK_MEDIA_PLAY_PAUSE),
+                Command::Next => press(VK_MEDIA_NEXT_TRACK),
+                Command::Previous => press(VK_MEDIA_PREV_TRACK),
+                _ => {}
+            }
+            return;
+        }
+    };
+    let op = match c {
+        Command::PlayPause => s.TryTogglePlayPauseAsync(),
+        Command::Next => s.TrySkipNextAsync(),
+        Command::Previous => s.TrySkipPreviousAsync(),
+        _ => return,
+    };
+    let _ = op.and_then(|op| op.join());
+}
+
+// ------------------------------------------------------------------- keyboard layouts
+
+fn locale_of(hkl: isize) -> Option<(String, String)> {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SLOCALIZEDDISPLAYNAME};
+    let lang = (hkl as usize & 0xFFFF) as u32;
+    let mut buf = [0u16; 85];
+    let n = unsafe { LCIDToLocaleName(lang, Some(&mut buf), 0) };
+    if n <= 1 {
+        return None;
+    }
+    let tag = String::from_utf16_lossy(&buf[..n as usize - 1]);
+    let code = tag.split('-').next().unwrap_or(&tag).to_uppercase();
+    let mut name = [0u16; 128];
+    let m = unsafe { GetLocaleInfoEx(PCWSTR(buf.as_ptr()), LOCALE_SLOCALIZEDDISPLAYNAME, Some(&mut name)) };
+    let full = if m > 1 { String::from_utf16_lossy(&name[..m as usize - 1]) } else { tag.clone() };
+    Some((code, full))
+}
+
+fn foreground_hkl() -> Option<isize> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        let tid = GetWindowThreadProcessId(fg, None);
+        let hkl = GetKeyboardLayout(tid);
+        (!hkl.0.is_null()).then_some(hkl.0 as isize)
+    }
+}
+
+pub fn layout() -> Option<String> {
+    locale_of(foreground_hkl()?).map(|(c, _)| c)
+}
+
+pub fn layouts() -> Option<Vec<(String, String)>> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
+    let n = unsafe { GetKeyboardLayoutList(None) };
+    if n <= 0 {
+        return None;
+    }
+    let mut list = vec![HKL::default(); n as usize];
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut list)) };
+    Some(list[..n.max(0) as usize].iter().filter_map(|h| locale_of(h.0 as isize)).collect())
+}
+
+/// Asks the foreground window to switch to the first installed layout with `code`.
+fn set_layout(code: &str) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW, WM_INPUTLANGCHANGEREQUEST};
+    let mut list = vec![HKL::default(); 32];
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut list)) }.max(0) as usize;
+    if let Some(h) = list[..n].iter().find(|h| locale_of(h.0 as isize).is_some_and(|(c, _)| c == code)) {
+        unsafe {
+            let _ = PostMessageW(Some(GetForegroundWindow()), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(h.0 as isize));
+        }
+    }
+}
+
+// ------------------------------------------------------------------------- brightness
+
+/// The brightness over DDC/CI of the first monitor that answers, in percent; `Some(None)`
+/// where none does (a laptop panel, monitors with DDC/CI off).
+pub fn brightness() -> Option<Option<u32>> {
+    let mut out = None;
+    each_physical(|h| {
+        out = ddc_range(h).map(|(lo, cur, hi)| (cur - lo) * 100 / (hi - lo));
+        out.is_none()
+    });
+    Some(out)
+}
+
+/// Every monitor that answers DDC/CI to `p` percent, each of its own range.
+fn set_brightness(p: u32) {
+    each_physical(|h| {
+        if let Some((lo, _, hi)) = ddc_range(h) {
+            unsafe { windows::Win32::Devices::Display::SetMonitorBrightness(h, lo + p.min(100) * (hi - lo) / 100) };
+        }
+        true
+    });
+}
+
+/// A monitor's brightness range and value, `(min, now, max)`, when it answers.
+fn ddc_range(h: HANDLE) -> Option<(u32, u32, u32)> {
+    let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
+    let ok = unsafe { windows::Win32::Devices::Display::GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi) } != 0;
+    (ok && hi > lo).then_some((lo, cur.clamp(lo, hi), hi))
+}
+
+/// Every physical monitor behind every display, handed to `f` while it says `true`.
+fn each_physical(mut f: impl FnMut(HANDLE) -> bool) {
+    use windows::core::BOOL;
+    use windows::Win32::Devices::Display::{
+        DestroyPhysicalMonitors, GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
+    };
+    use windows::Win32::Foundation::{RECT, TRUE};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn add(hm: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        (*(list.0 as *mut Vec<HMONITOR>)).push(hm);
+        TRUE
+    }
+    let mut displays: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut displays as *mut Vec<HMONITOR> as isize));
+    }
+    for hm in displays {
+        let mut n = 0u32;
+        if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(hm, &mut n) }.is_err() || n == 0 {
+            continue;
+        }
+        let mut list = vec![PHYSICAL_MONITOR::default(); n as usize];
+        if unsafe { GetPhysicalMonitorsFromHMONITOR(hm, &mut list) }.is_err() {
+            continue;
+        }
+        let go_on = list.iter().all(|m| f(m.hPhysicalMonitor));
+        let _ = unsafe { DestroyPhysicalMonitors(&list) };
+        if !go_on {
+            return;
+        }
+    }
+}
+
+// --------------------------------------------------------------------------- commands
+
+/// One person's act, on the worker that owns its source.
+pub fn perform(c: Command) {
+    match c {
+        Command::Volume(p) => set_level(false, Some(p), None),
+        Command::Mute(m) => set_level(false, None, Some(m)),
+        Command::Mic(p) => set_level(true, Some(p), None),
+        Command::MicMute(m) => set_level(true, None, Some(m)),
+        Command::Brightness(p) => set_brightness(p),
+        Command::Wifi(on) => set_radio(true, on),
+        Command::Bluetooth(on) => set_radio(false, on),
+        Command::Plan(name) => set_plan(&name),
+        Command::PlayPause | Command::Next | Command::Previous => media_key(&c),
+        Command::Layout(code) => set_layout(&code),
+    }
+    // Read back at once, so the slider and the bar agree with the system and not with the
+    // person's hand.
+    crate::shell::bar_data::want_refresh();
+}
+
+/// The four power verbs. The panel has already asked twice (`bar_widgets::Confirm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerVerb {
+    Lock,
+    Sleep,
+    Restart,
+    SignOut,
+    /// The Frame shell's session menu (ADR 0009).
+    ShutDown,
+    Hibernate,
+}
+
+pub fn power(v: PowerVerb) -> bool {
+    use windows::Win32::System::Shutdown::{
+        ExitWindowsEx, LockWorkStation, EWX_LOGOFF, EWX_REBOOT, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER,
+    };
+    unsafe {
+        match v {
+            PowerVerb::Lock => LockWorkStation().is_ok(),
+            PowerVerb::Sleep => windows::Win32::System::Power::SetSuspendState(false, false, false),
+            PowerVerb::Restart => {
+                enable_shutdown_privilege();
+                ExitWindowsEx(EWX_REBOOT, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED).is_ok()
+            }
+            PowerVerb::SignOut => ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED).is_ok(),
+            PowerVerb::ShutDown => {
+                enable_shutdown_privilege();
+                ExitWindowsEx(
+                    windows::Win32::System::Shutdown::EWX_SHUTDOWN | windows::Win32::System::Shutdown::EWX_POWEROFF,
+                    SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
+                )
+                .is_ok()
+            }
+            PowerVerb::Hibernate => windows::Win32::System::Power::SetSuspendState(true, false, false),
+        }
+    }
+}
+
+fn enable_shutdown_privilege() {
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token).is_err() {
+            return;
+        }
+        let mut tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+        if LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut tp.Privileges[0].Luid).is_ok() {
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            let _ = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(token);
+    }
+}
+
+/// A custom button's command line: the first word (quoted or not) is the program, the rest
+/// its arguments as written. `false` when it could not be started.
+pub fn launch(command: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let c = command.trim();
+    if c.is_empty() {
+        return false;
+    }
+    let (program, rest) = match c.strip_prefix('"') {
+        Some(q) => match q.split_once('"') {
+            Some((p, r)) => (p.to_string(), r.trim_start().to_string()),
+            None => (q.to_string(), String::new()),
+        },
+        None => match c.split_once(char::is_whitespace) {
+            Some((p, r)) => (p.to_string(), r.trim_start().to_string()),
+            None => (c.to_string(), String::new()),
+        },
+    };
+    let mut cmd = std::process::Command::new(program);
+    if !rest.is_empty() {
+        cmd.raw_arg(rest);
+    }
+    cmd.spawn().is_ok()
+}
+
+/// Today's date, local: year, month 1-12, day 1-31.
+pub fn today() -> (i32, u32, u32) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (i32::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay))
+}
+
+/// Today as the user's locale writes a long date ("Monday, 16 November 2026").
+pub fn long_date() -> String {
+    use windows::Win32::Globalization::{GetDateFormatEx, DATE_LONGDATE};
+    let mut buf = [0u16; 96];
+    let n = unsafe { GetDateFormatEx(PCWSTR::null(), DATE_LONGDATE, None, PCWSTR::null(), Some(&mut buf), PCWSTR::null()) };
+    if n > 1 { String::from_utf16_lossy(&buf[..n as usize - 1]) } else { String::new() }
+}
+
+/// A Settings page (`ms-settings:nightlight`) or any document, opened by the shell.
+pub fn open(uri: &str) -> bool {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let target = HSTRING::from(uri);
+    let r = unsafe { ShellExecuteW(None, windows::core::w!("open"), &target, None, None, SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
+// ------------------------------------------------- system switches (game mode, night light, DND)
+//
+// Written where Windows itself keeps them: the program stores nothing of its own here.
+
+const GAMEBAR: PCWSTR = windows::core::w!("Software\\Microsoft\\GameBar");
+const NIGHT_LIGHT: PCWSTR = windows::core::w!(
+    "Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\DefaultAccount\\Current\\default$windows.data.bluelightreduction.bluelightreductionstate\\windows.data.bluelightreduction.bluelightreductionstate"
+);
+
+fn reg_get(key: PCWSTR, name: PCWSTR) -> Option<Vec<u8>> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_ANY};
+    let mut len = 0u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_ANY, None, None, Some(&mut len)) }.ok().ok()?;
+    let mut buf = vec![0u8; len as usize];
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_ANY, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) }.ok().ok()?;
+    buf.truncate(len as usize);
+    Some(buf)
+}
+
+fn reg_set(key: PCWSTR, name: PCWSTR, kind: windows::Win32::System::Registry::REG_VALUE_TYPE, data: &[u8]) -> bool {
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER};
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, kind.0, Some(data.as_ptr().cast()), data.len() as u32) }.is_ok()
+}
+
+/// Whether Game Mode is on (Settings > Gaming > Game Mode).
+pub fn game_mode() -> bool {
+    reg_get(GAMEBAR, windows::core::w!("AutoGameModeEnabled")).is_none_or(|v| v.first().is_some_and(|b| *b != 0))
+}
+
+pub fn set_game_mode(on: bool) -> bool {
+    use windows::Win32::System::Registry::REG_DWORD;
+    reg_set(GAMEBAR, windows::core::w!("AutoGameModeEnabled"), REG_DWORD, &u32::from(on).to_le_bytes())
+}
+
+pub fn night_light() -> bool {
+    reg_get(NIGHT_LIGHT, windows::core::w!("Data")).is_some_and(|b| crate::model::night_light::is_on(&b))
+}
+
+/// Night Light on or off now, as its own switch in Settings does it.
+pub fn set_night_light(on: bool) -> bool {
+    use windows::Win32::System::Registry::REG_BINARY;
+    let before = reg_get(NIGHT_LIGHT, windows::core::w!("Data")).unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    // Windows reverts a value whose clock does not move on.
+    let secs = now.as_secs().max(crate::model::night_light::stamp(&before) + 2);
+    let filetime = now.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
+    reg_set(NIGHT_LIGHT, windows::core::w!("Data"), REG_BINARY, &crate::model::night_light::blob(on, true, secs, filetime))
+}
+
+/// `WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`: 0 off, 1 priority only, 2 alarms only.
+const QUIET_HOURS: u64 = 0x0D83_063E_A3BF_1C75;
+
+type WnfQuery = unsafe extern "system" fn(*const u64, *const u8, *const u8, *mut u32, *mut u8, *mut u32) -> i32;
+type WnfUpdate = unsafe extern "system" fn(*const u64, *const u8, u32, *const u8, *const u8, u32, u32) -> i32;
+
+fn ntdll<F: Copy>(name: windows::core::PCSTR) -> Option<F> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    unsafe {
+        let m = GetModuleHandleW(windows::core::w!("ntdll.dll")).ok()?;
+        let f = GetProcAddress(m, name)?;
+        Some(std::mem::transmute_copy::<_, F>(&f))
+    }
+}
+
+/// Whether Do not disturb (Focus Assist) is on.
+pub fn dnd() -> bool {
+    let Some(q) = ntdll::<WnfQuery>(windows::core::s!("NtQueryWnfStateData")) else { return false };
+    let (mut stamp, mut v, mut len) = (0u32, 0u32, 4u32);
+    let st = unsafe { q(&QUIET_HOURS, std::ptr::null(), std::ptr::null(), &mut stamp, (&mut v as *mut u32).cast(), &mut len) };
+    st == 0 && len == 4 && v != 0
+}
+
+// shortcut: the shell's own quiet-hours state, not the documented-less Focus API; if a
+// Windows build stops listening to it, the switch shows on but toasts still come.
+pub fn set_dnd(on: bool) -> bool {
+    let Some(u) = ntdll::<WnfUpdate>(windows::core::s!("NtUpdateWnfStateData")) else { return false };
+    let v: u32 = if on { 1 } else { 0 };
+    unsafe { u(&QUIET_HOURS, (&v as *const u32).cast(), 4, std::ptr::null(), std::ptr::null(), 0, 0) == 0 }
+}

@@ -1,0 +1,224 @@
+[package]
+name = "niriwin"
+version = "0.1.0"
+license = "MIT"
+description = "A scrollable-strip window manager for Windows, in the model of niri."
+edition = "2021"
+rust-version = "1.97"
+publish = false
+
+[lib]
+name = "niriwin"
+path = "src/lib.rs"
+
+[[bin]]
+name = "niriwin"
+path = "src/main.rs"
+
+# Only the shell touches this. `src/model/**` must never `use windows::...`.
+# Adding a feature here is a one-line append.
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    # Monitor identity (read-only): `QueryDisplayConfig` maps `\\.\DISPLAYn` to the monitor's
+    # device path, SetupAPI opens that device's key to read its `EDID` value.
+    "Win32_Devices_Display",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    # `GetTimeFormatEx` only - the top bar's clock is the OS's own locale-aware time
+    # formatting, so there is no format knob and nothing of ours to keep in step with
+    # the clock the user already has (ticket 28).
+    "Win32_Globalization",
+    # The renderer (ticket 16), and the **two** features the spec counted. Direct2D and
+    # DirectWrite are Win32-metadata features of the crate that is already here - no new
+    # crate, and the executable does not grow.
+    #
+    # The child is named and the parent is not, which is measured rather than tidy:
+    # `windows` 0.62 declares `Win32_Graphics_Direct2D_Common = ["Win32_Graphics_Direct2D"]`,
+    # so the child pulls the parent and never the other way. `Win32_Graphics_Direct2D`
+    # alone does not compile - every item that names a `D2D1_COLOR_F`, a `D2D_RECT_F` or a
+    # pixel format is gated on `_Common`, which is most of what a drawing call takes.
+    # `Win32_Graphics_Dxgi_Common` a few lines below is the same shape, already paid for.
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    # WIC, to read the desktop wallpaper for the configurator's "From wallpaper" - the
+    # system's own decoders, so no image crate and every format Windows can show.
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_System_Com",
+    # `IDataObject::GetData` and `ReleaseStgMedium`: the bar reads a dropped load (Shelf).
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    # No registry call exists in this program and none may be added ("nothing in the
+    # registry"). This is here because `SHELLEXECUTEINFOW` carries an `HKEY` field, so
+    # `Win32_UI_Shell`'s `ShellExecuteExW` - the elevated relaunch - does not compile
+    # without it. Removing it fails the build; that is the whole of its job.
+    "Win32_System_Registry",
+    # `WTSRegisterSessionNotification` only - the one way to hear an RDP connect or
+    # disconnect and a fast user switch, none of which broadcast (ticket 36).
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    # `VARIANT` only (KeyTips, `.scratch/keytips/spec.md`): UI Automation's property
+    # conditions take their value as one, and the scan filters in the provider with them.
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    # `ChooseColorW` only (ticket look/24): the "More..." swatch on every colour role opens
+    # the system's own colour picker rather than this program growing one - a dialog the
+    # shell already links `Win32_UI_WindowsAndMessaging` beside, and `Win32_UI_Controls_Dialogs`
+    # is its own child feature, not a new crate.
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    # IMM32 (ticket look/26): the text field's IME composes in place - `ImmGetContext`,
+    # `ImmGetCompositionStringW`, `ImmNotifyIME` - rather than beside it in the system's
+    # own floating window, which is what a plain `WM_CHAR`-only field would fall back to.
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    # The clipboard verbs on the one text field (ticket look/26): `OpenClipboard`,
+    # `SetClipboardData`/`GetClipboardData`, `CF_UNICODETEXT` - and the `GlobalAlloc`
+    # pair `Win32_System_Memory` is here for, since the clipboard's own buffer is a
+    # global memory handle and nothing narrower moves data through it.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    # `QueryPerformanceCounter`: the renderer's beat is read off DWM's vblank, which is in
+    # performance-counter ticks (`crate::model::beat`).
+    "Win32_System_Performance",
+    # The bar's OLE drop target (content drag): `RegisterDragDrop`, `IDropTarget`.
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    # The bar's widgets and panels (ADR 0008): features of the crate already here, no new
+    # crate. Core Audio for volume and microphone, its property store for a device's name;
+    # the interface table for network speed; WLAN for the network's name; power status,
+    # plans, sleep, lock and restart; WMI for a laptop panel's brightness; WinRT for the
+    # media session (SMTC) and the Wi-Fi and Bluetooth radios.
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_Wmi",
+    "Win32_System_WinRT",
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Devices_Radios",
+    # The Frame shell (ADR 0009), features of the same crate, no new crate. WinHTTP for the
+    # dashboard's weather; WinRT streams for the media session's cover art; the kernel
+    # graphics thunks for the GPU's temperature (`D3DKMT_ADAPTER_PERFDATA`, what Task
+    # Manager reads); the volume's free space for the storage gauge; paired Bluetooth
+    # devices for the Bluetooth popout.
+    "Win32_Networking_WinHttp",
+    "Storage_Streams",
+    "Wdk_Graphics_Direct3D",
+    "Win32_Storage_FileSystem",
+    "Win32_Devices_Bluetooth",
+]
+
+# `#[implement]` expands to `::windows_core::...`, so the crate has to be nameable.
+[dependencies.windows-core]
+version = "0.62"
+
+# `Vector2`, and nothing else (ticket 16). The `windows` crate depends on this one and
+# takes `Vector2` in `DrawImage`'s signature, but does not re-export it - so the offset a
+# shadow is drawn at cannot be named without saying the crate out loud. Already in the
+# lock file as a transitive dependency: **+0 KB**.
+[dependencies.windows-numerics]
+version = "0.3"
+default-features = false
+
+# The config parser (ticket 33). A *build-time* dependency: "one exe" bans runtime
+# dependencies and non-portability, not crates. No serde, no proc macro, no derive -
+# `DocumentMut` is a plain map and the whole of what this program needs from TOML.
+#
+# `display` is the second half of the same document model and the hook ticket 12 named
+# in advance: without it `DocumentMut` cannot be turned back into text, and the surgical
+# write of ticket 42 - one key replaced, every comment and every space around it
+# byte-identical - is physically impossible. It pulls in `toml_writer` and nothing else.
+[dependencies.toml_edit]
+version = "0.25"
+default-features = false
+features = ["parse", "display"]
+
+# The configurator's window (`configurator-port`, decisions 1-5). Pinned exactly: the
+# testing backend below is a preliminary API that may break in any patch release, so an
+# upgrade is a deliberate act with its own ticket. Software renderer on the winit backend,
+# no Skia, no FemtoVG: runs with no GPU driver and no redistributable, and the static CRT
+# from `.cargo/config.toml` still holds.
+# `raw-window-handle-06` is for one thing - the HWND, so the shell can hear the window's
+# own `WM_ACTIVATE` for `keyboard::set_ours_foreground` (ticket 03, *Verify first*).
+# `unstable-winit-030` is for one thing - the shelf panel's window attributes (made inactive, no
+# taskbar button), through `BackendSelector::with_winit_window_attributes_hook`; it adds no
+# crate (winit is already the backend) and does not move the pin.
+# `accessibility` is AccessKit (ticket 12, story 63): the window's accessible labels and
+# values reach Narrator through UI Automation - `UIAutomationCore.dll`, a system DLL; the
+# `windows` crate it builds on is the 0.62 already here.
+[dependencies.slint]
+version = "=1.18.1"
+default-features = false
+features = ["std", "backend-winit", "renderer-software", "compat-1-2", "raw-window-handle-06", "accessibility", "unstable-winit-030"]
+
+# The trait `slint::WindowHandle` answers through - already in the lock as Slint's own
+# dependency, named here only so the HWND can be asked for.
+[dependencies.raw-window-handle]
+version = "0.6"
+
+[build-dependencies.slint-build]
+version = "=1.18.1"
+
+# The headless Slint backend for `tests/config_ui.rs`. Dev-only, so it never ships in
+# `niriwin.exe`; pinned to the same version as `slint` because it only builds against it.
+[dev-dependencies.i-slint-backend-testing]
+version = "=1.18.1"
+
+# Slint's runtime, for `tests/config_ui_keyboard.rs` alone: the window's focused item (the
+# testing API has no "which element has focus") and the IME's composition events, which only
+# a backend can send. Already in the tree as Slint's own dependency; dev-only, pinned with it.
+[dev-dependencies.i-slint-core]
+version = "=1.18.1"
+
+# Slint made every test binary's link heavy: with full debug info for all dependencies,
+# the 40-odd parallel `link.exe` of a `cargo test` exhausted the commit limit
+# (0xc000012d, `configurator-port/03`). Dependencies keep line tables - backtraces still
+# name the line - and our own crate keeps full debug info. Release is untouched.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
+# The everyday build (`build.bat`). Measured with `examples/bench.rs` against the old
+# `opt-level = "z"` + fat LTO + one codegen unit: an edit rebuilds in 6-37 s instead of
+# 162 s, and the model answers an event 17% faster (10.8 us vs 12.9 us); the exe grows
+# 11.1 -> 16.2 MB. Incremental is what makes the rebuild cheap - it only skips work in
+# this crate, and LTO across crates would undo it, so that lives in `dist`.
+# Line tables keep backtraces and the panic log naming file and line, for a far smaller
+# .pdb than full debug info.
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+incremental = true
+panic = "abort"
+debug = "line-tables-only"
+strip = false
+
+# The shipping build: `cargo build --profile dist` -> target/dist/niriwin.exe. Fat LTO
+# over every crate and one codegen unit: the fastest code measured (9.7 us an event,
+# 25% under the old release) in 240 s, under the old release's 275 s. Line tables, as in
+# release: full debug info here measured 386 s for a 180 MB .pdb.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+incremental = false

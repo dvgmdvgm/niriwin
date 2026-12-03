@@ -1,0 +1,13 @@
+/target
+/data/*
+!/data/.gitkeep
+
+# NVIDIA's driver writes this into the cwd when LOCALAPPDATA is absent (issue 06).
+/NVIDIA Corporation
+
+# Throwaway probes and agent worktrees, never product files.
+/tmp/
+
+# demo recording: stage copy and raw/web clips
+tools/demo-recording/.stage/
+tools/demo-recording/out/

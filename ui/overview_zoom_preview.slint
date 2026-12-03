@@ -1,0 +1,44 @@
+// Overview's zoom preview (`.scratch/configurator-sidebar` ticket 10): the workspaces as the
+// overview draws them at the chosen zoom, the current one ringed. Bound to the slider's own
+// value, so it shrinks while the slider is still being dragged. No timer: nothing runs here.
+import { Theme } from "components.slint";
+
+export component OverviewZoomPreview inherits Rectangle {
+    // The zoom, in percent.
+    in property <float> zoom;
+
+    width: 445px;
+    height: 132px;
+    border-radius: 4px;
+    clip: true;
+    background: @linear-gradient(135deg, #283048 0%, #2d2240 100%);
+    accessible-role: text;
+    accessible-label: "Overview zoom preview";
+    accessible-value: round(root.zoom);
+
+    property <length> row-w: root.width * root.zoom / 100;
+    property <length> row-h: root.height * root.zoom / 100;
+
+    // Five rows, the middle one current; the rest run off the top and bottom.
+    for n in 5: Rectangle {
+        x: (root.width - root.row-w) / 2;
+        y: (root.height - root.row-h) / 2 + (n - 2) * (root.row-h + 8px);
+        width: root.row-w;
+        height: root.row-h;
+        border-radius: 3px;
+        background: #00000038;
+        border-width: n == 2 ? 2px : 0px;
+        border-color: Theme.accent;
+        clip: true;
+
+        // Three windows, as fractions of the row so they shrink with it.
+        for w in [[0.04, 0.28], [0.36, 0.38], [0.78, 0.30]]: Rectangle {
+            x: parent.width * w[0];
+            y: parent.height * 0.08;
+            width: parent.width * w[1];
+            height: parent.height * 0.84;
+            border-radius: 2px;
+            background: #ffffff1a;
+        }
+    }
+}

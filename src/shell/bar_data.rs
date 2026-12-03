@@ -1,0 +1,415 @@
+//! **What the bar's widgets read**, gathered off every thread that draws or decides (ADR 0008).
+//!
+//! Each source - processor and memory, network, battery, audio, the media session, the
+//! radios, the Wi-Fi name, the power plan, brightness, the keyboard layout - runs its calls on
+//! a worker of its own. The collector asks a worker for a fresh reading and waits for it with a
+//! timeout; a worker that does not answer in time leaves its reading at "no data" (`None`) and
+//! is not asked again until it does answer, so one hung driver can never hold up another
+//! source, the bar, the panels or the model.
+//!
+//! The collector runs only while something shows a reading ([`want`]); with the plain bar
+//! (A's default widgets) nothing here ever wakes. A new reading repaints the bars and the
+//! panel only when a value a person can see actually changed.
+//!
+//! Commands (a volume slider, a radio toggle, a media key, a power plan) are sent to the
+//! worker that owns the source and run there; the panel never calls a system API itself.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// One media session as SMTC describes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Media {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    /// Seconds into the track, and its length, when the player says.
+    pub position: Option<f64>,
+    pub length: Option<f64>,
+}
+
+/// The battery as the system reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+    pub minutes_left: Option<u32>,
+}
+
+/// Everything the widgets and panels read. `None` is "no data" - failed, timed out, or not
+/// read yet; an `Option` inside means the thing itself may be absent (no battery, no media
+/// session, no brightness control), which is a fact rather than a failure.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Data {
+    pub cpu: Option<f32>,
+    pub ram: Option<f32>,
+    /// Bytes a second, down and up.
+    pub down: Option<f64>,
+    pub up: Option<f64>,
+    pub battery: Option<Option<Battery>>,
+    /// Volume 0-100 and mute, of the default output and of the default microphone.
+    pub volume: Option<(u32, bool)>,
+    pub output: Option<String>,
+    pub mic: Option<(u32, bool)>,
+    pub brightness: Option<Option<u32>>,
+    /// Whether each radio is on; `Some(None)` is "this machine has none".
+    pub wifi: Option<Option<bool>>,
+    pub bluetooth: Option<Option<bool>>,
+    /// The connected network's name.
+    pub network: Option<Option<String>>,
+    /// The active power plan's name, and every plan by name.
+    pub plan: Option<(String, Vec<String>)>,
+    pub media: Option<Option<Media>>,
+    /// The foreground window's keyboard layout as a short code (`EN`), and every installed
+    /// layout as `(code, full name)`.
+    pub layout: Option<String>,
+    pub layouts: Option<Vec<(String, String)>>,
+    /// Windows' own switches: Game Mode, Do not disturb, Night light.
+    pub game_mode: Option<bool>,
+    pub dnd: Option<bool>,
+    pub night_light: Option<bool>,
+}
+
+/// Which groups of sources something is showing right now - a bit per [`Group`]: the bar's
+/// widgets, and the open panel's.
+static WANTED: AtomicU32 = AtomicU32::new(0);
+static WANTED_BAR: AtomicU32 = AtomicU32::new(0);
+static WANTED_PANEL: AtomicU32 = AtomicU32::new(0);
+/// What the Frame shell's bar and open drawers read (ADR 0009).
+static WANTED_FRAME: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    System = 1,
+    Audio = 2,
+    Radios = 4,
+    Power = 8,
+    Media = 16,
+    Keyboard = 32,
+    Brightness = 64,
+}
+
+static DATA: Mutex<Option<Data>> = Mutex::new(None);
+
+/// The readings as they stand. Never blocks on a source: this is a lock and a clone.
+pub fn current() -> Data {
+    lock(&DATA).clone().unwrap_or_default()
+}
+
+/// What is shown now, as a set of groups. The bar says what its widgets need, an open panel
+/// adds its own; the collector starts on the first non-empty set and sleeps on an empty one.
+pub fn want(groups: u32) {
+    WANTED_BAR.store(groups, Ordering::Relaxed);
+    wanted_now();
+}
+
+/// What the open panel reads; zero when it closes.
+pub fn want_panel(groups: u32) {
+    WANTED_PANEL.store(groups, Ordering::Relaxed);
+    wanted_now();
+}
+
+/// What the Frame shell shows now; zero when it is off.
+pub fn want_frame(groups: u32) {
+    WANTED_FRAME.store(groups, Ordering::Relaxed);
+    wanted_now();
+}
+
+fn wanted_now() {
+    let groups =
+        WANTED_BAR.load(Ordering::Relaxed) | WANTED_PANEL.load(Ordering::Relaxed) | WANTED_FRAME.load(Ordering::Relaxed);
+    let before = WANTED.swap(groups, Ordering::Relaxed);
+    if before != groups && groups != 0 {
+        start();
+        if let Some(tx) = COLLECTOR.get() {
+            let _ = tx.lock().map(|t| t.send(Job::Poke));
+        }
+    }
+}
+
+fn wanted(g: Group) -> bool {
+    WANTED.load(Ordering::Relaxed) & g as u32 != 0
+}
+
+/// Something a person did in a panel, carried to the worker that owns the source.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Volume(u32),
+    Mute(bool),
+    Mic(u32),
+    MicMute(bool),
+    Brightness(u32),
+    Wifi(bool),
+    Bluetooth(bool),
+    Plan(String),
+    PlayPause,
+    Next,
+    Previous,
+    Layout(String),
+}
+
+/// Asks for a fresh reading of everything shown, now - after a command, so the panel shows
+/// what the system says rather than where the person's hand left the slider.
+pub fn want_refresh() {
+    if let Some(tx) = COLLECTOR.get() {
+        let _ = tx.lock().map(|t| t.send(Job::Poke));
+    }
+}
+
+/// The brightness asked for last and not yet written ([`NOTHING`]: none waits). A drag sends
+/// one command a move; the worker writes only the newest, and skips the rest.
+static BRIGHTNESS: AtomicU32 = AtomicU32::new(NOTHING);
+const NOTHING: u32 = u32::MAX;
+
+pub fn command(c: Command) {
+    start();
+    if let Command::Brightness(p) = c {
+        BRIGHTNESS.store(p, Ordering::Release);
+    }
+    if let Some(tx) = COLLECTOR.get() {
+        let _ = tx.lock().map(|t| t.send(Job::Command(c)));
+    }
+}
+
+/// One of Windows' own switches the shell flips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    GameMode,
+    Dnd,
+    NightLight,
+}
+
+/// Flips `s`: shown at once, written on a thread of its own, read back by the next poll.
+pub fn switch(s: Switch) {
+    use crate::shell::sources as src;
+    let mut on = false;
+    update(|d| {
+        let slot = match s {
+            Switch::GameMode => &mut d.game_mode,
+            Switch::Dnd => &mut d.dnd,
+            Switch::NightLight => &mut d.night_light,
+        };
+        on = !slot.unwrap_or(false);
+        *slot = Some(on);
+    });
+    let _ = std::thread::Builder::new().name("switch".into()).spawn(move || match s {
+        Switch::GameMode => src::set_game_mode(on),
+        Switch::Dnd => src::set_dnd(on),
+        Switch::NightLight => src::set_night_light(on),
+    });
+}
+
+enum Job {
+    Poke,
+    Command(Command),
+}
+
+static COLLECTOR: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+
+/// How long one source may take before its reading is "no data".
+const TIMEOUT: Duration = Duration::from_millis(1500);
+/// How often a shown reading is refreshed.
+const PERIOD: Duration = Duration::from_millis(2000);
+
+fn start() {
+    COLLECTOR.get_or_init(|| {
+        let (tx, rx) = channel();
+        let _ = std::thread::Builder::new().name("bar-data".into()).spawn(move || collect(rx));
+        Mutex::new(tx)
+    });
+}
+
+/// One source's worker: a thread that runs one reading or one command at a time, and the
+/// flag that says it is still busy with the last one.
+struct Worker {
+    group: Group,
+    tx: Sender<Box<dyn FnOnce() + Send>>,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    since: Option<Instant>,
+}
+
+impl Worker {
+    fn new(group: Group) -> Worker {
+        let (tx, rx) = channel::<Box<dyn FnOnce() + Send>>();
+        let _ = std::thread::Builder::new().name(format!("bar-data-{group:?}")).spawn(move || {
+            crate::shell::sources::thread_init();
+            while let Ok(job) = rx.recv() {
+                job();
+            }
+        });
+        Worker { group, tx, busy: Default::default(), since: None }
+    }
+
+    /// Runs `job` unless the worker is still busy; a job that outlives [`TIMEOUT`] leaves
+    /// `stale` to mark its readings as "no data".
+    fn run(&mut self, job: impl FnOnce() + Send + 'static, stale: impl FnOnce(&mut Data)) {
+        if self.busy.load(Ordering::Acquire) {
+            if self.since.is_some_and(|t| t.elapsed() > TIMEOUT) {
+                update(stale);
+            }
+            return;
+        }
+        self.busy.store(true, Ordering::Release);
+        self.since = Some(Instant::now());
+        let busy = self.busy.clone();
+        let _ = self.tx.send(Box::new(move || {
+            job();
+            busy.store(false, Ordering::Release);
+        }));
+    }
+}
+
+/// Readings held still for the offscreen shots (`examples/bar_shots.rs`): the canvas's own
+/// numbers, and no collector overwriting them.
+static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn freeze(d: Data) {
+    FROZEN.store(true, Ordering::Relaxed);
+    *lock(&DATA) = Some(d);
+}
+
+/// Writes into the readings and repaints the bar and the panel if anything changed.
+pub(crate) fn update(f: impl FnOnce(&mut Data)) {
+    if FROZEN.load(Ordering::Relaxed) {
+        return;
+    }
+    let changed = {
+        let mut d = lock(&DATA);
+        let before = d.clone().unwrap_or_default();
+        let mut after = before.clone();
+        f(&mut after);
+        let changed = after != before;
+        *d = Some(after);
+        changed
+    };
+    if changed {
+        crate::shell::bar::repaint_all();
+        crate::shell::frame::data_changed();
+    }
+}
+
+fn collect(rx: Receiver<Job>) {
+    use crate::shell::sources as s;
+    let mut workers: Vec<Worker> = [Group::System, Group::Audio, Group::Radios, Group::Power, Group::Media, Group::Keyboard, Group::Brightness]
+        .into_iter()
+        .map(Worker::new)
+        .collect();
+    let mut net = s::NetMeter::default();
+    let mut cpu = s::CpuMeter::default();
+    loop {
+        let period = if crate::shell::frame::widget_kind().is_some() { Duration::from_millis(1000) } else { PERIOD };
+        let job = if WANTED.load(Ordering::Relaxed) == 0 {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            rx.recv_timeout(period)
+        };
+        match job {
+            Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Job::Command(c)) => {
+                let group = match &c {
+                    Command::Volume(_) | Command::Mute(_) | Command::Mic(_) | Command::MicMute(_) => Group::Audio,
+                    Command::Brightness(_) => Group::Brightness,
+                    Command::Wifi(_) | Command::Bluetooth(_) => Group::Radios,
+                    Command::Plan(_) => Group::Power,
+                    Command::PlayPause | Command::Next | Command::Previous => Group::Media,
+                    Command::Layout(_) => Group::Keyboard,
+                };
+                if let Some(w) = workers.iter().find(|w| w.group == group) {
+                    // A command is queued even behind a busy reading: it is a person's act.
+                    let _ = w.tx.send(Box::new(move || match c {
+                        // Latest wins: a job finding nothing waiting was superseded by an earlier one.
+                        Command::Brightness(_) => match BRIGHTNESS.swap(NOTHING, Ordering::AcqRel) {
+                            NOTHING => {}
+                            p => s::perform(Command::Brightness(p)),
+                        },
+                        c => s::perform(c),
+                    }));
+                }
+                continue;
+            }
+            Ok(Job::Poke) | Err(RecvTimeoutError::Timeout) => {}
+        }
+        for w in workers.iter_mut() {
+            if !wanted(w.group) {
+                continue;
+            }
+            match w.group {
+                Group::System => {
+                    // The two meters keep state between samples; they are cheap, local calls
+                    // and are read on the collector itself, never on a drawing thread.
+                    let (c, (down, up), ram, battery) = (cpu.sample(), net.sample(), s::memory(), s::battery());
+                    update(|d| {
+                        d.cpu = c;
+                        d.down = down;
+                        d.up = up;
+                        d.ram = ram;
+                        d.battery = battery;
+                    });
+                }
+                Group::Audio => w.run(
+                    || {
+                        let (v, out, mic) = (s::volume(), s::output_name(), s::mic());
+                        update(|d| {
+                            d.volume = v;
+                            d.output = out;
+                            d.mic = mic;
+                        })
+                    },
+                    |d| {
+                        d.volume = None;
+                        d.output = None;
+                        d.mic = None;
+                    },
+                ),
+                Group::Radios => w.run(
+                    || {
+                        let (wifi, bt, net) = (s::radio(true), s::radio(false), s::network_name());
+                        update(|d| {
+                            d.wifi = wifi;
+                            d.bluetooth = bt;
+                            d.network = net;
+                        })
+                    },
+                    |d| {
+                        d.wifi = None;
+                        d.bluetooth = None;
+                        d.network = None;
+                    },
+                ),
+                Group::Power => w.run(
+                    || {
+                        let (plan, game, dnd, night) = (s::plans(), s::game_mode(), s::dnd(), s::night_light());
+                        update(|d| {
+                            d.plan = plan;
+                            d.game_mode = Some(game);
+                            d.dnd = Some(dnd);
+                            d.night_light = Some(night);
+                        })
+                    },
+                    |d| d.plan = None,
+                ),
+                Group::Media => w.run(|| update(|d| d.media = s::media()), |d| d.media = None),
+                Group::Keyboard => w.run(
+                    || {
+                        let (l, all) = (s::layout(), s::layouts());
+                        update(|d| {
+                            d.layout = l;
+                            d.layouts = all;
+                        })
+                    },
+                    |d| d.layout = None,
+                ),
+                // No read-back while a write waits: it would show a value already superseded.
+                Group::Brightness if BRIGHTNESS.load(Ordering::Acquire) != NOTHING => {}
+                Group::Brightness => w.run(|| update(|d| d.brightness = s::brightness()), |d| d.brightness = None),
+            }
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}

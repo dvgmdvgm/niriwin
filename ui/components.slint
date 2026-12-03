@@ -1,0 +1,2351 @@
+// The configurator's own component set (`configurator-port/04`). Stock Slint styles are
+// not used: every colour is one of the five palette roles (or a tone the model derives
+// from them) through `Theme`, the radii and type scale are the overlays' own, and every
+// glyph comes from the system icon font the bar uses. Nothing here decides anything: a
+// control shows what the snapshot says and reports what the person did.
+//
+// Every interactive element carries an accessible label - what a screen reader reads, and
+// what `tests/config_ui.rs` finds it by.
+//
+// Components later tickets add are built by those tickets, on the same `Theme`, `Type` and
+// `FocusRing`.
+
+// The five palette roles and the tones the model derives from them
+// (`model::config::Palette`), set by the glue from every snapshot - the window never
+// owns a colour of its own. The defaults are only what a test sees before a snapshot.
+export global Theme {
+    in property <color> background: #100e0c;
+    in property <color> foreground: #c0c0c0;
+    in property <color> accent: #e0a020;
+    in property <color> surface: #171513;
+    in property <color> surface-hover: #1f1d1b;
+    in property <color> surface-pressed: #1c1a18;
+    in property <color> accent-hover: #d9a02a;
+    in property <color> accent-pressed: #dca026;
+    in property <color> stroke: #1e1c1a;
+    in property <color> secondary: #94928f;
+    in property <color> disabled: #545250;
+    in property <color> alarm: #d04040;
+    // The family `shell::icon_font` resolved at startup: Segoe Fluent Icons on Windows 11,
+    // Segoe MDL2 Assets on Windows 10. The codepoints below exist in both.
+    in property <string> icon-font: "Segoe Fluent Icons";
+}
+
+// The overlays' metrics (the old configurator's constants, `CARD_RADIUS` & co.).
+export global Type {
+    out property <length> header: 16px;
+    out property <length> title: 14px;
+    out property <length> control: 13.5px;
+    out property <length> secondary: 12px;
+    out property <length> card-radius: 8px;
+    out property <length> control-radius: 4px;
+    out property <length> control-height: 32px;
+}
+
+// The Fluent glyphs, as the codepoints both icon fonts carry.
+export global Glyph {
+    out property <string> chevron-down: "\u{E70D}";
+    out property <string> chevron-left: "\u{E76B}";
+    out property <string> chevron-right: "\u{E76C}";
+    out property <string> close: "\u{E711}";
+    out property <string> add: "\u{E710}";
+    out property <string> check: "\u{E73E}";
+    out property <string> delete: "\u{E74D}";
+    // A target - the retired Direct2D window's ⌖ (U+2316) is in neither icon font and the fallback
+    // drew nothing (ticket 11, rendered headless).
+    out property <string> capture: "\u{F272}";
+    // A row's drag handle (GripperBarVertical).
+    out property <string> grip: "\u{E76F}";
+    // A rule row with no program picture (Puzzle).
+    out property <string> app: "\u{EA86}";
+}
+
+// Whether the last focus move came from the keyboard: the focus ring shows only then
+// (story 61). Tab traversal raises it, a click lowers it.
+export global Keyboard {
+    in-out property <bool> used;
+}
+
+// The ring a focused control wears after keyboard use. Placed as the last child of the
+// control: it fills the control and draws over its edge.
+export component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    in property <length> radius: Type.control-radius;
+    border-radius: self.radius;
+    border-width: self.shown ? 2px : 0;
+    border-color: Theme.accent;
+}
+
+// The keyboard half every control shares: takes focus on Tab, reports Space / Enter,
+// and keeps `Keyboard.used` honest.
+component Keys inherits FocusScope {
+    // Arrows step a value only on controls that have one; elsewhere they pass on.
+    in property <bool> stepping;
+    // Ctrl+Up / Ctrl+Down say `nudge(-1)` / `nudge(1)` instead of stepping (a reorderable list).
+    in property <bool> nudging;
+    callback activate;
+    callback step(int);
+    callback nudge(int);
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+    focus-gained(reason) => {
+        Keyboard.used = reason == FocusReason.tab-navigation;
+    }
+    key-pressed(e) => {
+        if e.text == Key.Space || e.text == Key.Return {
+            root.activate();
+            return accept;
+        }
+        if root.nudging && e.modifiers.control && (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+            root.nudge(e.text == Key.UpArrow ? -1 : 1);
+            return accept;
+        }
+        if root.stepping && (e.text == Key.RightArrow || e.text == Key.UpArrow) {
+            root.step(1);
+            return accept;
+        }
+        if root.stepping && (e.text == Key.LeftArrow || e.text == Key.DownArrow) {
+            root.step(-1);
+            return accept;
+        }
+        reject
+    }
+}
+
+// A control's pointer half: any press is mouse use, so the focus ring goes (story 61).
+component Touch inherits TouchArea {
+    // The left button went down here, and came up - wherever the pointer is by then: a
+    // press keeps the pointer's events until the release.
+    callback left-down;
+    callback left-up;
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down {
+            Keyboard.used = false;
+        }
+        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+            root.left-down();
+        }
+        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+            root.left-up();
+        }
+    }
+}
+
+// A push button, sized by its text. `accent` makes it the one primary act on a surface.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> accent;
+    // **Press, drag, release** (Pick Window): with the mouse the button says `grabbed` on
+    // the press and `let-go` on the release, wherever that is, with a crosshair between;
+    // `clicked` is then the keyboard's and a screen reader's only.
+    in property <bool> grab;
+    callback clicked;
+    callback grabbed;
+    callback let-go;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.press(); }
+    forward-focus: keys;
+
+    function press() {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    min-width: caption.preferred-width + 32px;
+    height: 36px;
+    border-radius: Type.control-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    background: !root.enabled ? Theme.disabled
+        : root.accent ? (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : (touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-hover : Theme.surface);
+
+    caption := Text {
+        text: root.text;
+        font-size: Type.title;
+        font-weight: 600;
+        color: root.accent && root.enabled ? Theme.background : Theme.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := Touch {
+        // A held press outlives the button going grey (the crosshair is up): disabling a
+        // pressed TouchArea would cancel it, and the release would never be heard.
+        enabled: root.enabled || (root.grab && self.pressed);
+        mouse-cursor: root.grab && self.pressed ? MouseCursor.crosshair : MouseCursor.default;
+        clicked => {
+            if !root.grab {
+                root.press();
+            }
+        }
+        left-down => {
+            if root.grab && root.enabled {
+                root.grabbed();
+            }
+        }
+        left-up => {
+            if root.grab {
+                root.let-go();
+            }
+        }
+    }
+    keys := Keys {
+        enabled: root.enabled;
+        activate => { root.press(); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; }
+}
+
+// A square button showing one glyph. `label` is what it is called, since it shows no word.
+export component IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <length> size: 28px;
+    in property <length> glyph-size: 12px;
+    in property <color> ink: Theme.foreground;
+    // Press, drag, release - as `Button`'s (Capture).
+    in property <bool> grab;
+    callback clicked;
+    callback grabbed;
+    callback let-go;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.press(); }
+    forward-focus: keys;
+
+    function press() {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    width: root.size;
+    height: root.size;
+    border-radius: Type.control-radius;
+    background: root.enabled && touch.pressed ? Theme.surface-pressed
+        : root.enabled && touch.has-hover ? Theme.surface-hover : transparent;
+
+    Text {
+        text: root.glyph;
+        font-family: Theme.icon-font;
+        font-size: root.glyph-size;
+        color: root.enabled ? root.ink : Theme.disabled;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := Touch {
+        // A held press outlives the button going grey (the crosshair is up): disabling a
+        // pressed TouchArea would cancel it, and the release would never be heard.
+        enabled: root.enabled || (root.grab && self.pressed);
+        mouse-cursor: root.grab && self.pressed ? MouseCursor.crosshair : MouseCursor.default;
+        clicked => {
+            if !root.grab {
+                root.press();
+            }
+        }
+        left-down => {
+            if root.grab && root.enabled {
+                root.grabbed();
+            }
+        }
+        left-up => {
+            if root.grab {
+                root.let-go();
+            }
+        }
+    }
+    keys := Keys {
+        enabled: root.enabled;
+        activate => { root.press(); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; }
+}
+
+// An on/off switch. It shows the snapshot's value; a press says the opposite and waits
+// for the next snapshot to move.
+export component Switch inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.flip(); }
+    forward-focus: keys;
+
+    function flip() {
+        if root.enabled {
+            root.toggled(!root.checked);
+        }
+    }
+
+    width: 40px;
+    height: 22px;
+    border-radius: self.height / 2;
+    border-width: root.checked ? 0 : 1px;
+    border-color: Theme.secondary;
+    background: !root.enabled ? Theme.disabled
+        : root.checked ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : (touch.has-hover ? Theme.surface-hover : Theme.surface);
+
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        x: root.checked ? parent.width - self.width - 5px : 5px;
+        y: (parent.height - self.height) / 2;
+        background: root.checked ? Theme.background : Theme.secondary;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+
+    touch := Touch {
+        enabled: root.enabled;
+        clicked => { root.flip(); }
+    }
+    keys := Keys {
+        enabled: root.enabled;
+        activate => { root.flip(); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; radius: root.height / 2; }
+}
+
+// A slider with its value beside it. `decimals` is the grain (0 for pixels, 1 for a
+// ratio); the value moves locally while dragging so the thumb follows the pointer, and
+// every change is reported through `edited`.
+export component Slider inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <float> minimum: 0;
+    in property <float> maximum: 64;
+    in property <int> decimals: 0;
+    in property <string> unit;
+    // Greyed: it shows its value and takes no edit.
+    in property <bool> enabled: true;
+    in-out property <float> value;
+    callback edited(float);
+    // The drag is let go - or, from a keyboard or a screen reader, a step is taken.
+    callback released(float);
+
+    // Scaled by a power of ten and divided back, never multiplied by 0.1, so a shown
+    // value is `1.5`, not `1.5000001`.
+    property <float> scale: pow(10, root.decimals);
+    property <float> shown: round(root.value * root.scale) / root.scale;
+
+    spacing: 12px;
+
+    pure function snap(v: float) -> float {
+        return clamp(round(v * root.scale) / root.scale, root.minimum, root.maximum);
+    }
+
+    function commit(v: float) {
+        let n = root.snap(v);
+        if root.enabled && n != root.value {
+            root.value = n;
+            root.edited(n);
+        }
+    }
+
+    function step(v: float) {
+        root.commit(v);
+        root.released(root.value);
+    }
+
+    track := Rectangle {
+        width: 200px;
+        height: 28px;
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-description: root.note;
+        accessible-value: root.shown;
+        accessible-value-minimum: root.minimum;
+        accessible-value-maximum: root.maximum;
+        accessible-value-step: 1 / root.scale;
+        accessible-enabled: root.enabled;
+        opacity: root.enabled ? 1 : 0.45;
+        accessible-action-set-value(v) => {
+            if v.is-float() {
+                root.step(v.to-float());
+            }
+        }
+        accessible-action-increment => { root.step(root.value + 1 / root.scale); }
+        accessible-action-decrement => { root.step(root.value - 1 / root.scale); }
+        forward-focus: keys;
+
+        pure function at(x: length) -> float {
+            return root.minimum + (root.maximum - root.minimum) * clamp((x - rail.x) / rail.width, 0, 1);
+        }
+
+        rail := Rectangle {
+            x: 8px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 16px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.stroke;
+        }
+
+        Rectangle {
+            x: rail.x;
+            y: rail.y;
+            width: thumb.x + thumb.width / 2 - rail.x;
+            height: rail.height;
+            border-radius: rail.border-radius;
+            background: Theme.accent;
+        }
+
+        thumb := Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            x: rail.x + rail.width * (root.value - root.minimum) / max(1 / root.scale, root.maximum - root.minimum) - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            background: touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent;
+            FocusRing { shown: keys.has-focus && Keyboard.used; radius: 8px; }
+        }
+
+        touch := TouchArea {
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    Keyboard.used = false;
+                }
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    root.commit(track.at(self.mouse-x));
+                }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.enabled {
+                    root.released(root.value);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.commit(track.at(self.mouse-x));
+                }
+            }
+        }
+        keys := Keys {
+            stepping: true;
+            step(d) => { root.step(root.value + d / root.scale); }
+        }
+    }
+
+    Text {
+        text: root.shown + (root.unit == "" ? "" : " " + root.unit);
+        min-width: 52px;
+        font-size: Type.control;
+        color: Theme.secondary;
+        vertical-alignment: center;
+    }
+}
+
+// One word out of a few, all visible at once. Shows the snapshot's choice; a press
+// reports the index.
+export component Segmented inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <[string]> options;
+    in property <int> current;
+    callback chosen(int);
+    // A choice named by its word (a screen reader's set-value); the glue finds its index.
+    callback named(string);
+
+    function name(v: string) {
+        if v != root.accessible-value {
+            root.named(v);
+        }
+    }
+
+    accessible-role: radio-group;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-value: root.current >= 0 && root.current < root.options.length ? root.options[root.current] : "";
+    accessible-action-set-value(v) => { root.name(v); }
+    forward-focus: keys;
+
+    function pick(i: int) {
+        if i >= 0 && i < root.options.length && i != root.current {
+            root.chosen(i);
+        }
+    }
+
+    height: Type.control-height;
+    border-radius: Type.control-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    clip: true;
+
+    HorizontalLayout {
+        for option[i] in root.options: Rectangle {
+            property <bool> on: i == root.current;
+            min-width: word.preferred-width + 28px;
+            background: self.on ? Theme.accent
+                : hit.pressed ? Theme.surface-pressed : hit.has-hover ? Theme.surface-hover : transparent;
+            accessible-role: radio-button;
+            accessible-label: option;
+            accessible-checkable: true;
+            accessible-checked: self.on;
+            accessible-action-default => { root.pick(i); }
+
+            word := Text {
+                text: option;
+                font-size: Type.control;
+                color: parent.on ? Theme.background : Theme.foreground;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            hit := Touch {
+                clicked => { root.pick(i); }
+            }
+        }
+    }
+    keys := Keys {
+        stepping: true;
+        step(d) => { root.pick(root.current + d); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; }
+}
+
+// A condition field's mark (canvas variant A), keyed by kind: 0 Executable, a blue square with a
+// window glyph; 1 Class, a violet diamond with `#`; 2 Title, an amber "T" pill. The one place
+// that draws them: rows, the field list and later any-of entries all take a kind.
+export global FieldKind {
+    pure function colour(kind: int) -> color {
+        return kind == 0 ? #3b82f6 : kind == 1 ? #8b5cf6 : #f59e0b;
+    }
+}
+
+export component FieldBadge inherits Rectangle {
+    in property <int> kind;
+    in property <string> label;
+    width: self.kind == 2 ? 24px : 18px;
+    height: 18px;
+    background: FieldKind.colour(self.kind);
+    border-radius: self.kind == 2 ? 9px : self.kind == 0 ? 3px : 2px;
+    transform-rotation: self.kind == 1 ? 45deg : 0deg;
+    accessible-role: text;
+    accessible-label: root.label;
+    accessible-description: self.kind == 0 ? "exe" : self.kind == 1 ? "class" : "title";
+    Text {
+        text: root.kind == 0 ? "\u{E737}" : root.kind == 1 ? "#" : "T";
+        font-family: root.kind == 0 ? Theme.icon-font : "";
+        font-size: 11px;
+        font-weight: 700;
+        color: #ffffff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        transform-rotation: root.kind == 1 ? -45deg : 0deg;
+        accessible-role: none;
+    }
+}
+
+// The coral branch mark of an exception (canvas variant A): a trunk with two nodes branching off it.
+export component BranchIcon inherits Rectangle {
+    in property <color> ink: #e8735a;
+    width: 14px;
+    height: 14px;
+    accessible-role: none;
+    Rectangle { x: 2px; y: 3px; width: 2px; height: 8px; background: root.ink; }
+    Rectangle { x: 3px; y: 5px; width: 6px; height: 2px; background: root.ink; }
+    Rectangle { x: 0px; y: 0px; width: 6px; height: 6px; border-radius: 3px; background: root.ink; }
+    Rectangle { x: 0px; y: 8px; width: 6px; height: 6px; border-radius: 3px; background: root.ink; }
+    Rectangle { x: 8px; y: 2px; width: 6px; height: 6px; border-radius: 3px; background: root.ink; }
+}
+
+// One word out of a list, shown closed. Opens a list on click; arrows step through it.
+export component Dropdown inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <[string]> options;
+    // A badge kind per option (`FieldBadge`), when the options are condition fields.
+    in property <[int]> badges;
+    in property <int> current;
+    // The shown word is one the program does not recognise, kept rather than replaced.
+    in property <bool> alarm;
+    // A locked choice stays visible, greyed, and says nothing (its reason is shown beside it).
+    in property <bool> enabled: true;
+    // A width to hold whatever the words: the closed box elides, the open list keeps them whole.
+    in property <length> fixed-width: 0px;
+    callback chosen(int);
+    // A choice named by its word (a screen reader's set-value); the glue finds its index.
+    callback named(string);
+
+    function name(v: string) {
+        if root.enabled && v != root.shown {
+            root.named(v);
+        }
+    }
+
+    property <string> shown: root.current >= 0 && root.current < root.options.length ? root.options[root.current] : "";
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-value: root.shown;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-action-set-value(v) => { root.name(v); }
+    accessible-action-increment => { root.pick(root.current + 1); }
+    accessible-action-decrement => { root.pick(root.current - 1); }
+    accessible-action-expand => {
+        if root.enabled {
+            list.show();
+        }
+    }
+    forward-focus: keys;
+
+    function pick(i: int) {
+        if root.enabled && i >= 0 && i < root.options.length && i != root.current {
+            root.chosen(i);
+        }
+    }
+
+    // As wide as its widest word, plus the chevron - or the width it is given.
+    min-width: root.fixed-width > 0px ? root.fixed-width : widest.preferred-width + 56px;
+    max-width: root.fixed-width > 0px ? root.fixed-width : 4000px;
+    height: Type.control-height;
+    border-radius: Type.control-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    background: !root.enabled ? Theme.background
+        : touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-hover : Theme.surface;
+
+    // Measures the options without drawing them.
+    widest := VerticalLayout {
+        opacity: 0;
+        height: 0;
+        for option in root.options: Text {
+            text: option;
+            font-size: Type.control;
+            height: 0;
+            accessible-role: none;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            text: root.shown;
+            font-size: Type.control;
+            color: !root.enabled ? Theme.disabled : root.alarm ? Theme.alarm : Theme.foreground;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        Text {
+            text: Glyph.chevron-down;
+            font-family: Theme.icon-font;
+            font-size: 10px;
+            color: root.enabled ? Theme.secondary : Theme.disabled;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := Touch {
+        enabled: root.enabled;
+        clicked => {
+            keys.focus();
+            list.show();
+        }
+    }
+    keys := Keys {
+        enabled: root.enabled;
+        stepping: true;
+        activate => { list.show(); }
+        step(d) => { root.pick(root.current - d); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; }
+
+    list := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: max(root.width, widest.preferred-width + 24px);
+        // An open list holds the keyboard (Slint moves the focus into a popup): Up / Down
+        // choose, Enter / Space close on the choice; `Esc` is Slint's own and closes it
+        // before the window hears anything (story 8).
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if e.text == Key.UpArrow || e.text == Key.DownArrow {
+                    root.pick(root.current + (e.text == Key.DownArrow ? 1 : -1));
+                    return accept;
+                }
+                if e.text == Key.Return || e.text == Key.Space {
+                    list.close();
+                    return accept;
+                }
+                reject
+            }
+        }
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Type.control-radius;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            VerticalLayout {
+                padding: 4px;
+                for option[i] in root.options: Rectangle {
+                    height: 28px;
+                    border-radius: Type.control-radius;
+                    // No hover tone: the retired window gave one to whole buttons only.
+                    background: i == root.current ? Theme.surface-pressed : transparent;
+                    accessible-role: list-item;
+                    accessible-label: option;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: i == root.current;
+                    accessible-action-default => { root.pick(i); }
+                    if i < root.badges.length: FieldBadge {
+                        x: 8px;
+                        kind: root.badges[i];
+                    }
+                    Text {
+                        x: i < root.badges.length ? 40px : 8px;
+                        text: option;
+                        font-size: Type.control;
+                        color: i == root.current ? Theme.accent : Theme.foreground;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    pick := Touch {
+                        clicked => { root.pick(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A short typed value - a number of pixels, a name. It reports once, when the person
+// is done (Enter, or focus leaving), never per keystroke. Outside an edit it shows the
+// snapshot's value itself, so a refused entry falls back by itself when the edit ends.
+// `typing` is the one exception, for a field that is a view and not a value (the Bindings
+// filter): every keystroke's text.
+export component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <string> value;
+    in property <string> unit;
+    in property <length> field-width: 96px;
+    // Fill the row instead: `field-width` is then the least it takes.
+    in property <bool> fill;
+    // A locked field stays visible, greyed, and takes no text.
+    in property <bool> enabled: true;
+    callback committed(string);
+    callback typing(string);
+
+    // From the first keystroke to Enter / focus leaving.
+    property <bool> editing;
+    property <bool> active: root.editing || input.has-focus;
+
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-value: root.editing ? input.text : root.value;
+    accessible-enabled: root.enabled;
+    accessible-action-set-value(v) => {
+        if root.enabled {
+            input.text = v;
+            root.editing = true;
+            root.typing(v);
+            root.commit();
+        }
+    }
+    forward-focus: input;
+
+    function commit() {
+        if root.editing {
+            root.editing = false;
+            if input.text != root.value {
+                root.committed(input.text);
+            }
+        }
+    }
+
+    height: Type.control-height;
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            // Fixed at `field-width`, or - `fill` - as wide as the space it is given (never less).
+            min-width: root.field-width;
+            preferred-width: root.field-width;
+            max-width: root.fill ? 4000px : root.field-width;
+            horizontal-stretch: root.fill ? 1 : 0;
+            border-radius: Type.control-radius;
+            border-width: 1px;
+            border-color: input.has-focus ? Theme.accent : Theme.stroke;
+            background: root.enabled ? Theme.surface : Theme.background;
+            Text {
+                x: 10px;
+                width: parent.width - 20px;
+                visible: !root.active;
+                text: root.value;
+                font-size: Type.control;
+                color: root.enabled ? Theme.foreground : Theme.disabled;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            input := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                enabled: root.enabled;
+                opacity: root.active ? 1 : 0;
+                font-size: Type.control;
+                color: Theme.foreground;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.background;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-role: none;
+                // `Esc` leaves an edit before it leaves the window (story 8): the draft
+                // goes and the snapshot's value is back. Outside an edit it passes on.
+                key-pressed(e) => {
+                    if e.text == Key.Escape && root.editing {
+                        root.editing = false;
+                        self.text = root.value;
+                        return accept;
+                    }
+                    reject
+                }
+                edited => {
+                    root.editing = true;
+                    root.typing(self.text);
+                }
+                accepted => { root.commit(); }
+                changed has-focus => {
+                    if self.has-focus && !root.editing {
+                        // Start from what the snapshot says, not from a stale draft.
+                        self.text = root.value;
+                    } else if !self.has-focus {
+                        root.commit();
+                    }
+                }
+            }
+        }
+        if root.unit != "": Text {
+            text: root.unit;
+            font-size: Type.control;
+            color: Theme.secondary;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+// One chip of a reorderable list: its word, and which of its buttons are live.
+export struct ChipData {
+    word: string,
+    left: bool,
+    right: bool,
+    remove: bool,
+}
+
+export enum ChipPress { move-left, move-right, remove, add }
+
+// A reorderable list of short words, with add and remove. Each press is reported with the
+// chip's index; the list itself changes only when the next snapshot says so.
+export component Chips inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <[ChipData]> chips;
+    in property <bool> can-add;
+    in property <string> add-label: "Add";
+    callback pressed(ChipPress, int);
+
+    spacing: 6px;
+    alignment: end;
+    accessible-role: list;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-item-count: root.chips.length;
+
+    for chip[i] in root.chips: Rectangle {
+        height: 28px;
+        border-radius: self.height / 2;
+        border-width: 1px;
+        border-color: Theme.stroke;
+        background: Theme.surface;
+        accessible-role: list-item;
+        accessible-label: chip.word;
+        accessible-item-index: i;
+
+        HorizontalLayout {
+            padding: 2px;
+            IconButton {
+                glyph: Glyph.chevron-left;
+                glyph-size: 9px;
+                size: 24px;
+                label: "Move " + chip.word + " earlier";
+                enabled: chip.left;
+                ink: Theme.secondary;
+                clicked => { root.pressed(ChipPress.move-left, i); }
+            }
+            Text {
+                text: chip.word;
+                min-width: 32px;
+                font-size: Type.secondary;
+                color: Theme.foreground;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            IconButton {
+                glyph: Glyph.chevron-right;
+                glyph-size: 9px;
+                size: 24px;
+                label: "Move " + chip.word + " later";
+                enabled: chip.right;
+                ink: Theme.secondary;
+                clicked => { root.pressed(ChipPress.move-right, i); }
+            }
+            IconButton {
+                glyph: Glyph.close;
+                glyph-size: 9px;
+                size: 24px;
+                label: "Remove " + chip.word;
+                enabled: chip.remove;
+                ink: Theme.secondary;
+                clicked => { root.pressed(ChipPress.remove, i); }
+            }
+        }
+    }
+    if root.can-add: IconButton {
+        glyph: Glyph.add;
+        label: root.add-label;
+        ink: Theme.accent;
+        clicked => { root.pressed(ChipPress.add, 0); }
+    }
+}
+
+// A setting's words: its label, and the note under it.
+export component RowLabel inherits VerticalLayout {
+    in property <string> label;
+    in property <string> note;
+    alignment: center;
+    spacing: 2px;
+    min-width: 180px;
+    horizontal-stretch: 1;
+    Text {
+        text: root.label;
+        font-size: Type.title;
+        color: Theme.foreground;
+        wrap: word-wrap;
+    }
+    if root.note != "": Text {
+        text: root.note;
+        font-size: Type.secondary;
+        color: Theme.secondary;
+        wrap: word-wrap;
+    }
+}
+
+// ------------------------------------------------------------------ presets (ticket 05)
+
+// One preset as a tile shows it. `swatches` is empty on the axes that have none; `path` is
+// what the Motion demo plays for a motion preset - the model's spring, one sample per
+// frame (`settings::motion_demo`) - and empty on the other axes.
+export struct PresetData {
+    name: string,
+    swatches: [color],
+    path: [float],
+    // What a screen reader hears the demo is playing; empty on the other axes.
+    caption: string,
+}
+
+// One preset: a word, and for a palette its five colours. Lit when the snapshot says the
+// live config is this preset. A press applies; hovering is reported, never acted on here.
+export component PresetTile inherits Rectangle {
+    in property <PresetData> preset;
+    // What a screen reader calls it: the axis and the name ("Density: Normal").
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    callback hovered(bool);
+
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: keys;
+
+    min-width: max(word.min-width, root.preset.swatches.length * 17px) + 16px;
+    height: root.preset.swatches.length > 0 ? 60px : 36px;
+    border-radius: Type.control-radius;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.stroke;
+    background: root.on ? Theme.accent
+        : touch.pressed ? Theme.surface-pressed : touch.has-hover ? Theme.surface-hover : Theme.background;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        alignment: center;
+        word := Text {
+            text: root.preset.name;
+            font-size: root.preset.swatches.length > 0 ? Type.secondary : Type.control;
+            color: root.on ? Theme.background : Theme.foreground;
+            horizontal-alignment: root.preset.swatches.length > 0 ? left : center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        if root.preset.swatches.length > 0: HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+            for c in root.preset.swatches: Rectangle {
+                width: 12px;
+                height: 12px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: Theme.stroke;
+                background: c;
+            }
+        }
+    }
+
+    touch := Touch {
+        clicked => { root.clicked(); }
+        changed has-hover => { root.hovered(self.has-hover); }
+    }
+    keys := Keys {
+        activate => { root.clicked(); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; }
+}
+
+// One preset axis: its words, a Revert while the snapshot offers one, and its tiles in a
+// row - "Custom" after them when the live config matches none. `hovered` says which tile
+// the pointer is on, `-1` for none, and says it once however the pointer crosses tiles.
+export component PresetRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <[PresetData]> presets;
+    in property <int> current: -1;
+    in property <bool> can-revert;
+    // A second button beside Revert, shown when it has words (Palette's "From wallpaper").
+    in property <string> extra;
+    callback pressed(int);
+    callback hovered(int);
+    callback revert();
+    callback extra-pressed();
+
+    // The tile under the pointer, as this row last reported it.
+    property <int> hovering: -1;
+
+    spacing: 10px;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-value: root.current >= 0 && root.current < root.presets.length ? root.presets[root.current].name : "Custom";
+
+    HorizontalLayout {
+        spacing: 16px;
+        RowLabel {
+            label: root.label;
+            note: root.note;
+        }
+        if root.extra != "": VerticalLayout {
+            alignment: center;
+            Button {
+                text: root.extra;
+                clicked => { root.extra-pressed(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Revert";
+                accessible-label: "Revert " + root.label;
+                enabled: root.can-revert;
+                clicked => { root.revert(); }
+            }
+        }
+    }
+    // Tiles in one row; a long axis (the six palette tiles, ~650 px) takes two, so it fits the
+    // canvas at the window's 720 px minimum. By count, not width, so no layout loop.
+    property <bool> wrapped: root.presets.length > 4;
+    property <int> per-row: root.wrapped ? ceil(root.presets.length / 2) : root.presets.length;
+    for row in root.wrapped ? 2 : 1: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        for col in row == 0 ? root.per-row : root.presets.length - root.per-row: PresetTile {
+            property <int> i: row * root.per-row + col;
+            preset: root.presets[self.i];
+            label: root.label + ": " + root.presets[self.i].name;
+            on: self.i == root.current;
+            horizontal-stretch: 1;
+            clicked => { root.pressed(self.i); }
+            hovered(over) => {
+                if over {
+                    root.hovering = self.i;
+                    root.hovered(self.i);
+                } else if root.hovering == self.i {
+                    root.hovering = -1;
+                    root.hovered(-1);
+                }
+            }
+        }
+        if row == (root.wrapped ? 1 : 0) && root.current < 0: Text {
+            text: "Custom";
+            font-size: Type.control;
+            color: Theme.secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The Motion axis's demonstration: three blocks that shift one slot each time a motion
+// preset is pressed (the retired window: on click only), travelling on the program's own
+// spring - the preset's `path`, one sample per frame. Under a preset that does not move,
+// the path is one step: they jump - the honest demonstration.
+export component MotionDemo inherits Rectangle {
+    // Where the blocks stand: 0 is the left slot, 1 the right one.
+    out property <float> offset;
+    property <float> from;
+    property <float> to;
+    property <[float]> path;
+    property <int> frame;
+    // Played once per call; read by the tests as how many times it moved.
+    out property <int> plays;
+
+    // The system asked for reduced motion: nothing here moves.
+    in property <bool> still;
+    // False while its section is hidden: the timer stops, and a play in flight is cut short.
+    in property <bool> shown: true;
+    // What the last play was: "speed 1.2, bounce 0.6".
+    property <string> caption;
+
+    public function play(path: [float], caption: string) {
+        if root.still {
+            return;
+        }
+        root.from = root.offset;
+        root.to = root.to > 0.5 ? 0 : 1;
+        root.path = path;
+        root.caption = caption;
+        root.frame = 0;
+        root.plays += 1;
+        root.advance();
+    }
+
+    function advance() {
+        if root.frame < root.path.length {
+            root.offset = root.from + (root.to - root.from) * root.path[root.frame];
+            root.frame += 1;
+        }
+    }
+
+    // One frame of the path per tick (`settings::DEMO_FRAME`), until it is played out.
+    Timer {
+        interval: 16ms;
+        running: root.shown && !root.still && root.frame < root.path.length;
+        triggered => { root.advance(); }
+    }
+
+    changed shown => { if !root.shown { root.frame = root.path.length; root.offset = root.to; } }
+
+    height: 28px;
+    min-width: 160px;
+    border-radius: Type.control-radius;
+    background: Theme.background;
+    accessible-role: text;
+    accessible-label: "Motion demo";
+    accessible-value: root.caption;
+
+    property <length> slot: (root.width - 16px) / 4;
+
+    for n in 3: Rectangle {
+        y: 6px;
+        width: root.slot - 6px;
+        height: parent.height - 12px;
+        x: 8px + (n + root.offset) * root.slot;
+        border-radius: 3px;
+        background: n == 1 ? Theme.accent : Theme.secondary;
+    }
+}
+
+// A titled group of settings. Rows go inside as children, on a grid.
+export component Card inherits Rectangle {
+    in property <string> title;
+    background: Theme.surface;
+    border-radius: Type.card-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 16px;
+        padding-bottom: 16px;
+        spacing: 16px;
+        Text {
+            text: root.title;
+            font-size: Type.header;
+            font-weight: 600;
+            color: Theme.foreground;
+        }
+        @children
+    }
+}
+
+// ------------------------------------------------------------ records (ticket 06)
+
+// One named workspace as its row shows it (`model::settings::WorkspaceRecord`).
+export struct WorkspaceData {
+    name: string,
+    slots: [string],
+    slot: int,
+    outputs: [string],
+    output: int,
+    unfamiliar: bool,
+}
+
+export struct ColumnData {
+    name: string,
+    tabbed: bool,
+}
+
+// What a press on a record row asks for; the glue turns it into the model's `RecordOp`.
+export enum RecordPress { add, remove, rename, slot, output, tabbed }
+
+// One record: its name field, the record's own controls (as children), and a remove
+// button. `label` names the record for a screen reader ("Workspace 2"); each part is
+// called by it ("Workspace 2 name", "Remove Workspace 2").
+export component RecordRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> name;
+    callback renamed(string);
+    callback removed();
+
+    spacing: 8px;
+    alignment: start;
+    accessible-role: list-item;
+    accessible-label: root.label;
+
+    Field {
+        label: root.label + " name";
+        value: root.name;
+        field-width: 200px;
+        committed(t) => { root.renamed(t); }
+    }
+    @children
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            glyph: Glyph.close;
+            label: "Remove " + root.label;
+            ink: Theme.secondary;
+            clicked => { root.removed(); }
+        }
+    }
+}
+
+// One section of the side menu. `group` is the heading drawn above it (empty: none); a
+// `hidden` section has no page yet (or no place now) and is passed over; `sub` hangs it
+// under the section above. A `dim` section is greyed but still opens, and `note` says why.
+export struct MenuEntry {
+    name: string,
+    glyph: string,
+    group: string,
+    sub: bool,
+    hidden: bool,
+    dim: bool,
+    note: string,
+}
+
+// The side menu: a column of 200 px, a thin heading per group, an icon and a name per
+// section. Entry `i` is section `i`. One Tab stop for the column, as Windows has it: Up / Down
+// choose the section beside, Home / End the ends (story 4).
+export component SideMenu inherits Rectangle {
+    in property <[MenuEntry]> entries;
+    in-out property <int> current;
+
+    width: 200px;
+    accessible-role: tab-list;
+    accessible-label: "Sections";
+    accessible-value: root.current >= 0 && root.current < root.entries.length ? root.entries[root.current].name : "";
+    forward-focus: keys;
+
+    function present(i: int) -> bool {
+        i >= 0 && i < root.entries.length && !root.entries[i].hidden
+    }
+    // The next section in direction `d`, over the hidden ones (never more than two in a row).
+    function step(d: int) {
+        if root.present(root.current + d) {
+            root.current = root.current + d;
+        } else if root.present(root.current + 2 * d) {
+            root.current = root.current + 2 * d;
+        } else if root.present(root.current + 3 * d) {
+            root.current = root.current + 3 * d;
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.stroke;
+    }
+
+    VerticalLayout {
+        padding: 8px;
+        alignment: start;
+
+        for e[i] in root.entries: VerticalLayout {
+            if e.group != "": Rectangle {
+                height: i == 0 ? 20px : 24px;
+                Text {
+                    x: 10px;
+                    y: parent.height - self.height - 6px;
+                    text: e.group;
+                    font-size: Type.secondary;
+                    font-weight: 600;
+                    color: Theme.secondary;
+                }
+            }
+            if !e.hidden: item := Rectangle {
+                property <bool> on: i == root.current;
+                // A greyed item says why on a second line.
+                height: e.note != "" ? 40px : 28px;
+                border-radius: Type.control-radius;
+                background: self.on || hit.has-hover ? Theme.surface-hover : transparent;
+                accessible-role: tab;
+                accessible-label: e.name;
+                accessible-description: e.note;
+                accessible-enabled: !e.dim;
+                opacity: e.dim ? 0.5 : 1;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.on;
+                accessible-action-default => { root.current = i; }
+
+                if item.on: Rectangle {
+                    x: 0;
+                    y: 7px;
+                    width: 3px;
+                    height: 14px;
+                    border-radius: 1.5px;
+                    background: Theme.accent;
+                }
+                if e.sub: Rectangle {
+                    x: 17px;
+                    y: -6px;
+                    width: 1px;
+                    height: 20px;
+                    background: Theme.stroke;
+                }
+                if e.sub: Rectangle {
+                    x: 17px;
+                    y: 13px;
+                    width: 12px;
+                    height: 1px;
+                    background: Theme.stroke;
+                }
+                Text {
+                    x: e.sub ? 36px : 10px;
+                    width: 16px;
+                    height: 28px;
+                    text: e.glyph;
+                    font-family: Theme.icon-font;
+                    font-size: 16px;
+                    color: parent.on ? Theme.accent : Theme.secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                Text {
+                    x: (e.sub ? 36px : 10px) + 26px;
+                    width: parent.width - self.x - 10px;
+                    height: 28px;
+                    text: e.name;
+                    font-size: Type.control;
+                    font-weight: parent.on ? 600 : 400;
+                    color: Theme.foreground;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+                if e.note != "": Text {
+                    x: (e.sub ? 36px : 10px) + 26px;
+                    y: 22px;
+                    width: parent.width - self.x - 10px;
+                    text: e.note;
+                    font-size: Type.secondary;
+                    color: Theme.secondary;
+                    overflow: elide;
+                }
+                hit := Touch {
+                    clicked => { root.current = i; }
+                }
+                FocusRing { shown: parent.on && keys.has-focus && Keyboard.used; }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-gained(reason) => {
+            Keyboard.used = reason == FocusReason.tab-navigation;
+        }
+        key-pressed(e) => {
+            if e.text == Key.DownArrow {
+                root.step(1);
+                return accept;
+            }
+            if e.text == Key.UpArrow {
+                root.step(-1);
+                return accept;
+            }
+            if e.text == Key.Home {
+                root.current = 0;
+                return accept;
+            }
+            if e.text == Key.End {
+                root.current = root.entries.length - 1;
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// A thin vertical scrollbar for a `Flickable` (`value` is its `content-y`, so <= 0).
+export component ScrollBar inherits Rectangle {
+    in property <length> maximum;
+    in property <length> page;
+    in-out property <length> value;
+
+    width: 10px;
+    visible: root.maximum > 0;
+
+    thumb := Rectangle {
+        x: 2px;
+        width: parent.width - 4px;
+        height: root.maximum <= 0 ? 0 : max(32px, root.height * root.page / (root.maximum + root.page));
+        y: root.maximum <= 0 ? 0 : (root.height - self.height) * (-root.value / root.maximum);
+        border-radius: self.width / 2;
+        background: drag.pressed ? Theme.secondary : Theme.stroke;
+    }
+
+    drag := TouchArea {
+        property <length> from-value;
+        property <length> from-y;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                Keyboard.used = false;
+            }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.from-value = -root.value;
+                self.from-y = self.mouse-y;
+            }
+        }
+        moved => {
+            if self.pressed && root.height > thumb.height {
+                root.value = -clamp(self.from-value + (self.mouse-y - self.from-y) * root.maximum / (root.height - thumb.height), 0, root.maximum);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------- rail list (ticket 09)
+
+// One row of a rail. `title` is what it is called (an action, a rule's name); `detail` a
+// second line under it (a rule's executable), `tag` a short word at its end (a chord, a
+// rule's action), `icon` a picture before it (a rule's app), `rank` its 1-based place in a
+// priority list (0: unnumbered). Every part but the title may be left empty.
+export struct RailItem {
+    title: string,
+    detail: string,
+    tag: string,
+    icon: image,
+    rank: int,
+    // A conflict with an earlier rule: a warning mark at the row's end.
+    warn: bool,
+    // The rule has exceptions: the coral branch icon at the row's end.
+    branch: bool,
+}
+
+// A scrolling list of rows with one chosen - the left half of a rail-and-panel tab
+// (Bindings; Rules, ticket 10). `current` is the chosen row (-1: none); a click, a screen
+// reader's default action or Up/Down chooses a row, and `selected` says which. What the
+// panel beside it shows is the window's business. A `reorderable` list numbers its rows and
+// says `reordered(from, to)` when a row's handle is dragged onto another row or Ctrl+Up /
+// Ctrl+Down move the chosen one.
+export component RailList inherits Rectangle {
+    in property <string> label;
+    in property <[RailItem]> items;
+    in-out property <int> current: -1;
+    // Two-line rows (a detail) want more.
+    in property <length> row-height: 36px;
+    callback selected(int);
+    // A row clicked or activated - the chosen one too, which `selected` does not say.
+    callback pressed(int);
+    callback reordered(int, int);
+    in property <bool> reorderable;
+    // The row being dragged by its handle, and the row it would land on (-1: no drag).
+    property <int> drag-from: -1;
+    property <int> drag-to: -1;
+
+    accessible-role: list;
+    accessible-label: root.label;
+    accessible-item-count: root.items.length;
+    forward-focus: keys;
+
+    function choose(i: int) {
+        if i >= 0 && i < root.items.length && i != root.current {
+            root.current = i;
+            root.reveal(i);
+            root.selected(i);
+        }
+    }
+
+    // Scrolls the least that brings row `i` into view.
+    function reveal(i: int) {
+        if i * root.row-height + flick.content-y < 0 {
+            flick.content-y = -i * root.row-height;
+        } else if (i + 1) * root.row-height + flick.content-y > flick.height {
+            flick.content-y = flick.height - (i + 1) * root.row-height;
+        }
+    }
+
+    background: Theme.surface;
+    border-radius: Type.card-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    clip: true;
+
+    // Up and Down choose the row above and below; Enter / Space press the chosen row, as a
+    // click on it does. First in the markup, so Tab reaches the list before its rows' handles.
+    keys := Keys {
+        stepping: true;
+        nudging: root.reorderable;
+        step(d) => { root.choose(root.current - d); }
+        nudge(d) => {
+            if root.current >= 0 && root.current + d >= 0 && root.current + d < root.items.length {
+                root.reordered(root.current, root.current + d);
+            }
+        }
+        activate => {
+            if root.current >= 0 {
+                root.pressed(root.current);
+            }
+        }
+    }
+
+    flick := Flickable {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        mouse-drag-pan-enabled: false;
+        content-height: root.items.length * root.row-height;
+
+        for item[i] in root.items: Rectangle {
+            property <bool> on: i == root.current;
+            y: i * root.row-height;
+            width: flick.width;
+            height: root.row-height;
+            // No hover tone: the retired window gave one to whole buttons only.
+            background: self.on ? Theme.surface-pressed : (i == root.drag-to && i != root.drag-from) ? Theme.surface-hover : transparent;
+            accessible-role: list-item;
+            accessible-label: item.title;
+            accessible-description: item.warn ? item.detail + " (conflicts with an earlier rule)" : item.detail;
+            accessible-value: item.tag;
+            accessible-item-index: i;
+            accessible-item-selectable: true;
+            accessible-item-selected: self.on;
+            accessible-action-default => {
+                root.choose(i);
+                root.pressed(i);
+            }
+
+            // Under the row's handle, so a handle press is the handle's alone.
+            hit := Touch {
+                clicked => {
+                    keys.focus();
+                    root.choose(i);
+                    root.pressed(i);
+                }
+            }
+            Rectangle {
+                x: 0;
+                width: 3px;
+                height: parent.on ? parent.height - 12px : 0;
+                y: (parent.height - self.height) / 2;
+                border-radius: 1.5px;
+                background: Theme.accent;
+            }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                if root.reorderable: VerticalLayout {
+                    alignment: center;
+                    width: 16px;
+                    Text {
+                        text: item.rank;
+                        font-size: Type.secondary;
+                        color: Theme.secondary;
+                        horizontal-alignment: right;
+                        accessible-role: none;
+                    }
+                }
+                if item.icon.width > 0: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: item.icon;
+                        width: 20px;
+                        height: 20px;
+                        accessible-role: none;
+                    }
+                }
+                // A reorderable list is the Rules rail: a row whose program has no picture
+                // (closed, or only a bare file name) wears a neutral mark, not a gap.
+                if item.icon.width <= 0 && root.reorderable: VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: Glyph.app;
+                        font-family: Theme.icon-font;
+                        font-size: 16px;
+                        color: Theme.secondary;
+                        horizontal-alignment: center;
+                        width: 20px;
+                        accessible-role: image;
+                        accessible-label: "No program icon";
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: item.title;
+                        font-size: Type.control;
+                        color: Theme.foreground;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    if item.detail != "": Text {
+                        text: item.detail;
+                        font-size: Type.secondary;
+                        color: Theme.secondary;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+                if item.tag != "": Text {
+                    text: item.tag;
+                    font-size: Type.secondary;
+                    color: i == root.current ? Theme.accent : Theme.secondary;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if item.branch: VerticalLayout {
+                    alignment: center;
+                    BranchIcon {}
+                }
+                if item.warn: Text {
+                    text: "⚠";
+                    font-size: Type.control;
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if root.reorderable: VerticalLayout {
+                    alignment: center;
+                    // Press, drag over another row, let go: the row lands there.
+                    handle := Touch {
+                        width: 20px;
+                        height: 32px;
+                        accessible-role: button;
+                        accessible-label: "Move " + item.title;
+                        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                        left-down => {
+                            keys.focus();
+                            root.choose(i);
+                            root.pressed(i);
+                            root.drag-from = i;
+                            root.drag-to = i;
+                        }
+                        moved => {
+                            if self.pressed {
+                                root.drag-to = clamp(i + round((self.mouse-y - self.pressed-y) / root.row-height), 0, root.items.length - 1);
+                            }
+                        }
+                        left-up => {
+                            if root.drag-from >= 0 && root.drag-to != root.drag-from {
+                                root.reordered(root.drag-from, root.drag-to);
+                            }
+                            root.drag-from = -1;
+                            root.drag-to = -1;
+                        }
+                        Text {
+                            text: Glyph.grip;
+                            font-family: Theme.icon-font;
+                            font-size: 14px;
+                            color: Theme.secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ScrollBar {
+        x: parent.width - self.width - 1px;
+        y: 1px;
+        height: parent.height - 2px;
+        maximum: flick.content-height - flick.height;
+        page: flick.height;
+        value <=> flick.content-y;
+    }
+    FocusRing {
+        shown: keys.has-focus && Keyboard.used;
+        radius: Type.card-radius;
+    }
+}
+
+// ---------------------------------------------- colours, knobs, collapsing (tickets 07, 08)
+
+// One colour a swatch offers, and its words ("#0078D4") - what a press reports.
+export struct SwatchData {
+    color: color,
+    hex: string,
+}
+
+// One colour role as its row shows it (`model::settings::role_swatches`): the table's words,
+// the live value's hex, the role's swatches, and for the accent the Windows accent.
+export struct ColourData {
+    key: string,
+    label: string,
+    note: string,
+    current: string,
+    swatches: [SwatchData],
+    has-system: bool,
+    system: SwatchData,
+}
+
+// One colour to press. `word` is written beside the colour ("System"); lit when it is the
+// live value.
+component Swatch inherits Rectangle {
+    in property <color> fill;
+    in property <string> word;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: keys;
+
+    min-width: root.word == "" ? 24px : worded.preferred-width;
+    height: 24px;
+    border-radius: Type.control-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    background: root.word == "" ? root.fill : (touch.has-hover ? Theme.surface-hover : Theme.background);
+
+    worded := HorizontalLayout {
+        visible: root.word != "";
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 3px;
+                background: root.fill;
+            }
+        }
+        word-text := Text {
+            text: root.word;
+            font-size: Type.secondary;
+            color: Theme.foreground;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    // The lit ring: the foreground outside, the background inside, so it shows on any colour.
+    if root.on: Rectangle {
+        border-radius: Type.control-radius;
+        border-width: 2px;
+        border-color: Theme.foreground;
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: Type.control-radius - 2px;
+            border-width: 1px;
+            border-color: Theme.background;
+        }
+    }
+    touch := Touch {
+        clicked => { root.clicked(); }
+    }
+    keys := Keys {
+        activate => { root.clicked(); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; }
+}
+
+// A colour role: its words, the Windows accent when it has one, its swatches, and "More..."
+// into the system colour picker. A swatch reports its hex; "More..." reports only that it
+// was pressed - the picker is the shell's.
+export component SwatchRow inherits HorizontalLayout {
+    in property <ColourData> colour;
+    // A bar colour: "As the palette" and "Wallpaper" come before the swatches.
+    in property <bool> tint;
+    callback picked(string);
+    callback more();
+
+    spacing: 16px;
+
+    RowLabel {
+        label: root.colour.label;
+        note: root.colour.note;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: end;
+        accessible-role: radio-group;
+        accessible-label: root.colour.label;
+        accessible-description: root.colour.note;
+        accessible-value: root.colour.current;
+
+        if root.tint: VerticalLayout {
+            alignment: center;
+            Swatch {
+                fill: transparent;
+                word: "As the palette";
+                label: root.colour.label + ": As the palette";
+                on: root.colour.current == "palette";
+                clicked => { root.picked("palette"); }
+            }
+        }
+        if root.tint: VerticalLayout {
+            alignment: center;
+            Swatch {
+                fill: transparent;
+                word: "Wallpaper";
+                label: root.colour.label + ": Wallpaper";
+                on: root.colour.current == "wallpaper";
+                clicked => { root.picked("wallpaper"); }
+            }
+        }
+        if root.colour.has-system: VerticalLayout {
+            alignment: center;
+            Swatch {
+                fill: root.colour.system.color;
+                word: "System";
+                label: root.colour.label + ": System";
+                on: root.colour.system.hex == root.colour.current;
+                clicked => { root.picked(root.colour.system.hex); }
+            }
+        }
+        for s in root.colour.swatches: VerticalLayout {
+            alignment: center;
+            Swatch {
+                fill: s.color;
+                label: root.colour.label + ": " + s.hex;
+                on: s.hex == root.colour.current;
+                clicked => { root.picked(s.hex); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "More…";
+                height: 28px;
+                accessible-label: root.colour.label + ": More…";
+                clicked => { root.more(); }
+            }
+        }
+    }
+}
+
+// One plain setting from the table - a switch or a slider - with its words. Rows made from
+// the table (`model::settings::entries`) rather than written out: the label and note come
+// with the data, so they cannot drift.
+export struct KnobData {
+    key: string,
+    label: string,
+    note: string,
+    switch: bool,
+    checked: bool,
+    value: float,
+    minimum: float,
+    maximum: float,
+    decimals: int,
+    unit: string,
+    // A greyed switch: its note says why.
+    enabled: bool,
+    // The widget kind a greyed row waits for ("" none) and its index in the kind list.
+    needs: string,
+    needs-kind: int,
+}
+
+export component KnobRow inherits HorizontalLayout {
+    in-out property <KnobData> knob;
+    callback add(int);
+    callback slid(string, float);
+    callback released(string, float);
+    callback switched(string, bool);
+
+    spacing: 24px;
+
+    RowLabel {
+        label: root.knob.label;
+        note: root.knob.note;
+    }
+    if root.knob.switch: VerticalLayout {
+        alignment: center;
+        Switch {
+            label: root.knob.label;
+            note: root.knob.note;
+            checked: root.knob.checked;
+            enabled: root.knob.enabled;
+            toggled(on) => { root.switched(root.knob.key, on); }
+        }
+    }
+    if root.knob.needs != "": Button {
+        text: "add " + root.knob.needs;
+        clicked => { root.add(root.knob.needs-kind); }
+    }
+    if !root.knob.switch: Slider {
+        label: root.knob.label;
+        note: root.knob.note;
+        enabled: root.knob.enabled;
+        minimum: root.knob.minimum;
+        maximum: root.knob.maximum;
+        decimals: root.knob.decimals;
+        unit: root.knob.unit;
+        value <=> root.knob.value;
+        edited(v) => { root.slid(root.knob.key, v); }
+        released(v) => { root.released(root.knob.key, v); }
+    }
+}
+
+// A card that folds away. The header is its button; the body opens and closes with an
+// animation. `open` is the window's to reset (Advanced is folded on every show).
+export component CollapsibleCard inherits Rectangle {
+    in property <string> title;
+    in-out property <bool> open;
+
+    background: Theme.surface;
+    border-radius: Type.card-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    function flip() {
+        root.open = !root.open;
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 0;
+
+        header := Rectangle {
+            height: 28px;
+            accessible-role: button;
+            accessible-label: root.title;
+            accessible-expandable: true;
+            accessible-expanded: root.open;
+            accessible-action-default => { root.flip(); }
+            accessible-action-expand => { root.flip(); }
+            forward-focus: keys;
+            border-radius: Type.control-radius;
+            background: touch.has-hover ? Theme.surface-hover : transparent;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.open ? Glyph.chevron-down : Glyph.chevron-right;
+                    font-family: Theme.icon-font;
+                    font-size: 12px;
+                    color: Theme.secondary;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.title;
+                    font-size: Type.header;
+                    font-weight: 600;
+                    color: Theme.foreground;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+            }
+            touch := Touch {
+                clicked => { root.flip(); }
+            }
+            keys := Keys {
+                activate => { root.flip(); }
+            }
+            FocusRing { shown: keys.has-focus && Keyboard.used; }
+        }
+        Rectangle {
+            clip: true;
+            height: root.open ? body.preferred-height + 16px : 0;
+            animate height { duration: 150ms; easing: ease-out; }
+            body := VerticalLayout {
+                y: 16px;
+                height: self.preferred-height;
+                visible: root.open;
+                spacing: 16px;
+                @children
+            }
+        }
+    }
+}
+
+// The bottom strip: where the person stands, and the three ways out.
+export component BottomStrip inherits VerticalLayout {
+    in property <string> status;
+    in property <bool> dirty;
+    callback apply();
+    callback save-and-close();
+    callback cancel();
+
+    Rectangle {
+        height: 1px;
+        background: Theme.stroke;
+    }
+    HorizontalLayout {
+        height: 64px;
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 8px;
+
+        Text {
+            text: root.status;
+            font-size: Type.control;
+            color: Theme.secondary;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Apply";
+                enabled: root.dirty;
+                clicked => { root.apply(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Save & Close";
+                accent: true;
+                enabled: root.dirty;
+                clicked => { root.save-and-close(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+        }
+    }
+}
+
+// A tick box: on and off, for a choice of several at once (a switch is one setting alone).
+export component CheckBox inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> checked;
+    out property <bool> focused: keys.has-focus;
+    callback toggled(bool);
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+    forward-focus: keys;
+
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border-width: root.checked ? 0 : 1.5px;
+    border-color: Theme.secondary;
+    background: root.checked ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : (touch.has-hover ? Theme.surface-hover : Theme.background);
+
+    if root.checked: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: Theme.background;
+        stroke-width: 2px;
+        fill: transparent;
+        MoveTo { x: 2; y: 6.5; }
+        LineTo { x: 5; y: 9.5; }
+        LineTo { x: 10; y: 3; }
+    }
+
+    touch := Touch {
+        clicked => { root.toggled(!root.checked); }
+    }
+    keys := Keys {
+        activate => { root.toggled(!root.checked); }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; radius: 4px; }
+}
+
+// **A hot-corner effect as a tile** (`hot-corner-effects`): a little desktop whose top-left
+// corner plays the effect - on a press, or when the pointer reaches that corner - with a
+// tick box and the effect's words under it. The drawing follows `shell::corner_flash`'s
+// six effects in Slint's own shapes; `effect` is the bit, in the same order.
+export component CornerEffectTile inherits Rectangle {
+    in property <KnobData> knob;
+    in property <int> effect;
+    // The tile's own name, without the row's "Corner effect:" lead.
+    in property <string> name;
+    callback switched(string, bool);
+
+    // Milliseconds into the preview; past `length` is at rest.
+    property <float> ms: 100000;
+    property <[float]> lengths: [1100, 900, 800, 700, 900, 900];
+    property <float> length: root.lengths[root.effect];
+    property <bool> playing: root.ms < root.length;
+    property <float> t: Math.min(1, root.ms / root.length);
+    property <color> pale: Theme.accent.mix(#ffffff, 0.4);
+
+    function play() { root.ms = 0; }
+    property <bool> tick-focused: tick.focused;
+    changed tick-focused => { if root.tick-focused && Keyboard.used { root.play(); } }
+    function ease(k: float) -> float {
+        let c = Math.clamp(k, 0, 1);
+        1 - (1 - c) * (1 - c) * (1 - c)
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.playing;
+        triggered => { root.ms += 16; }
+    }
+
+    border-radius: Type.card-radius;
+    border-width: 1px;
+    border-color: root.knob.checked ? Theme.accent : Theme.stroke;
+    background: Theme.background;
+    clip: true;
+    // Fixed, so a narrow window shrinks the tiles instead of pushing them off the card,
+    // and the words are cut rather than spilling over the rows below.
+    min-width: 96px;
+    // Equal, so the three of a row share the width evenly whatever their words.
+    preferred-width: 200px;
+    height: 200px;
+
+    VerticalLayout {
+        preview := Rectangle {
+            height: 112px;
+            clip: true;
+            // Two stops: the software renderer seams a third one along the diagonal.
+            background: @linear-gradient(135deg, #283048 0%, #2d2240 100%);
+            // A picture, not a stop of its own: Tab goes down the page through the tick
+            // boxes, and a tick box taking the focus plays its picture.
+            accessible-role: image;
+            accessible-label: "Preview: " + root.knob.label;
+            accessible-value: root.playing ? "playing" : "still";
+
+            property <length> w: self.width;
+            property <length> h: self.height;
+            property <float> scale: self.width / 300px;
+
+            // The desktop: two windows.
+            Rectangle { x: parent.w * 0.12; y: parent.h * 0.18; width: parent.w * 0.42; height: parent.h * 0.62; background: #ffffff10; }
+            Rectangle { x: parent.w * 0.58; y: parent.h * 0.18; width: parent.w * 0.3; height: parent.h * 0.62; background: #ffffff10; }
+
+            // 0 ripple: three rings, each with a fainter, wider ring under it for bloom.
+            if root.effect == 0 && root.playing: Rectangle {
+                for i in 3: Rectangle {
+                    property <float> k: Math.clamp((root.t - i * 0.15) / 0.7, 0, 1);
+                    property <length> r: root.ease(self.k) * preview.w * 0.55;
+                    property <length> line: (6 * (1 - self.k) + 1) * 1px;
+                    visible: self.k > 0 && self.k < 1;
+                    Rectangle {
+                        x: -parent.r; y: -parent.r; width: parent.r * 2; height: parent.r * 2;
+                        border-radius: parent.r;
+                        border-width: parent.line * 3;
+                        border-color: Theme.accent.with-alpha((1 - parent.k) * 0.2);
+                    }
+                    Rectangle {
+                        x: -parent.r; y: -parent.r; width: parent.r * 2; height: parent.r * 2;
+                        border-radius: parent.r;
+                        border-width: parent.line;
+                        border-color: Theme.accent.with-alpha((1 - parent.k) * 0.85);
+                    }
+                }
+            }
+            // 1 glow: a bloom swells in the corner and melts.
+            if root.effect == 1 && root.playing: Rectangle {
+                property <float> a: Math.sin(root.t * 180deg);
+                property <length> r: preview.w * 0.35 * (0.6 + 0.4 * root.ease(root.t));
+                x: -self.r; y: -self.r; width: self.r * 2; height: self.r * 2;
+                // A circle gradient reaches the farthest corner: its 70 % is the box's edge.
+                background: @radial-gradient(circle, root.pale.with-alpha(0.9 * self.a) 0%, Theme.accent.with-alpha(0.5 * self.a) 21%, Theme.accent.with-alpha(0) 70%);
+            }
+            // 2 sweep: light runs along the top and the left edge.
+            if root.effect == 2 && root.playing: sweep-fx := Rectangle {
+                property <float> a: 1 - root.t * root.t;
+                property <float> k: root.ease(root.t);
+                for thick[n] in [10px, 3px]: Rectangle {
+                    property <float> fade: n == 0 ? 0.25 : 1;
+                    Rectangle {
+                        x: Math.max(0, preview.w * (sweep-fx.k - 0.25)); y: 0;
+                        width: preview.w * sweep-fx.k - self.x; height: thick;
+                        background: @linear-gradient(90deg, Theme.accent.with-alpha(0) 0%, root.pale.with-alpha(sweep-fx.a * parent.fade) 100%);
+                    }
+                    Rectangle {
+                        x: 0; y: Math.max(0, preview.h * (sweep-fx.k - 0.25));
+                        width: thick; height: preview.h * sweep-fx.k - self.y;
+                        background: @linear-gradient(180deg, Theme.accent.with-alpha(0) 0%, root.pale.with-alpha(sweep-fx.a * parent.fade) 100%);
+                    }
+                }
+            }
+            // 3 arc: a quarter ring fills at the corner, then flashes outwards.
+            if root.effect == 3 && root.playing: arc-fx := Rectangle {
+                property <angle> sweep: 90deg * Math.min(1, root.t / 0.75);
+                Path {
+                    x: 0; y: 0; width: 40px; height: 40px;
+                    viewbox-width: 40; viewbox-height: 40;
+                    stroke: Theme.accent.with-alpha(0.25); stroke-width: 4px; fill: transparent;
+                    MoveTo { x: 34; y: 0; }
+                    ArcTo { x: 0; y: 34; radius-x: 34; radius-y: 34; sweep: true; }
+                }
+                if arc-fx.sweep > 1deg: Path {
+                    x: 0; y: 0; width: 40px; height: 40px;
+                    viewbox-width: 40; viewbox-height: 40;
+                    stroke: Theme.accent; stroke-width: 4px; fill: transparent;
+                    MoveTo { x: 34; y: 0; }
+                    ArcTo {
+                        x: 34 * Math.cos(arc-fx.sweep); y: 34 * Math.sin(arc-fx.sweep);
+                        radius-x: 34; radius-y: 34; sweep: true;
+                    }
+                }
+                if root.t > 0.75: Rectangle {
+                    property <float> f: (root.t - 0.75) / 0.25;
+                    property <length> r: (34 + self.f * 40) * 1px;
+                    x: -self.r; y: -self.r; width: self.r * 2; height: self.r * 2;
+                    border-radius: self.r;
+                    border-width: 2px;
+                    border-color: Theme.accent.with-alpha(1 - self.f);
+                }
+            }
+            // 4 sparks: a fan out of the corner.
+            if root.effect == 4 && root.playing: Rectangle {
+                for i in 26: Rectangle {
+                    property <angle> ang: Math.mod(i * 37, 90) * 1deg;
+                    // Steps unrelated to the angle's, or the fan lines up into a curve.
+                    property <length> d: root.ease(root.t) * (90 + Math.mod(i * i * 29 + 7, 130)) * 1px * preview.scale;
+                    property <length> size: (1 + Math.mod(i * 7, 3)) * (1 - root.t * 0.5) * 2px;
+                    x: Math.cos(self.ang) * self.d - self.size / 2;
+                    y: Math.sin(self.ang) * self.d - self.size / 2;
+                    width: self.size; height: self.size;
+                    border-radius: self.size / 2;
+                    background: root.pale.with-alpha(1 - root.t);
+                }
+            }
+            // 5 wash: an accent tint spreads over the screen from the corner.
+            if root.effect == 5 && root.playing: Rectangle {
+                property <float> a: 0.28 * (1 - root.t);
+                property <length> r: root.ease(root.t) * Math.sqrt(preview.w * preview.w / 1px / 1px + preview.h * preview.h / 1px / 1px) * 1px;
+                x: -self.r; y: -self.r; width: self.r * 2; height: self.r * 2;
+                background: @radial-gradient(circle, Theme.accent.with-alpha(self.a * 0.4) 0%, Theme.accent.with-alpha(self.a * 0.4) 42%, Theme.accent.with-alpha(self.a) 63%, Theme.accent.with-alpha(0) 70%);
+            }
+            // Overview opening, as a hint of white.
+            Rectangle {
+                property <float> o: (root.ms - 135) / 405;
+                visible: root.playing && self.o > 0 && self.o < 1;
+                background: #ffffff.with-alpha(Math.sin(self.o * 180deg) * 0.12);
+            }
+
+            // The prototype's gesture: the pointer reaching the corner plays it.
+            corner := TouchArea {
+                property <bool> in-corner: self.has-hover && self.mouse-x < 10px && self.mouse-y < 10px;
+                clicked => { root.play(); }
+                changed in-corner => {
+                    if self.in-corner && !root.playing { root.play(); }
+                }
+            }
+
+        }
+        HorizontalLayout {
+            padding: 10px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 1px;
+                tick := CheckBox {
+                    label: root.knob.label;
+                    note: root.knob.note;
+                    checked: root.knob.checked;
+                    toggled(on) => { root.switched(root.knob.key, on); }
+                }
+            }
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: root.name;
+                    font-size: Type.control;
+                    font-weight: 600;
+                    color: Theme.foreground;
+                    overflow: elide;
+                    min-width: 0;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.knob.note;
+                    font-size: Type.secondary;
+                    color: Theme.secondary;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    min-width: 0;
+                    vertical-stretch: 1;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}

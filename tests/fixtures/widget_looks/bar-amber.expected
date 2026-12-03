@@ -1,0 +1,39 @@
+preset amber
+edge top Band thickness None
+  Left: Workspaces
+  Center: 
+  Right: Floats Deaf Layer Shelf Clock
+edge left Off thickness None
+  Left: 
+  Center: 
+  Right: 
+edge right Off thickness None
+  Left: 
+  Center: 
+  Right: 
+edge bottom Off thickness None
+  Left: 
+  Center: 
+  Right: 
+token shape = "plank"
+token material = "solid"
+token opacity = 100
+token theme = "dark"
+token radius = 0
+token pill-radius = 8
+token inset = 0
+token padding = 0
+token gap = 0
+token font = "ui"
+token font-size = 0
+token icons = "glyph"
+token shadow = false
+token active = "fill"
+token inactive-fill = true
+token hairline = true
+token lowercase = false
+token background = "palette"
+token foreground = "palette"
+token accent = "palette"
+token muted = "palette"
+token surface = "palette"

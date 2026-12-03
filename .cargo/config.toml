@@ -1,0 +1,7 @@
+# Static CRT: proven in issue 06 to drop VCRUNTIME140.dll and the api-ms-win-crt-*
+# forwarders from the import table for +98 KB of exe.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+# LLVM's lld-link, shipped with the toolchain: same MSVC libraries (from `LIB`), same .pdb,
+# links several times faster than `link.exe` - every test binary and every release build.
+linker = "rust-lld.exe"

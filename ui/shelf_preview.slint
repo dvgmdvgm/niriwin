@@ -1,0 +1,153 @@
+// The Shelf section's live preview, as the accepted canvas draws it: a mini bar (workspaces,
+// clock, tray) whose Shelf button sits in one of three places, and the shelf sliding out under
+// it with three cards; with Open on hold a ring fills beside the button first. Loops while its
+// section is shown (the timer runs only then), replays when the button or the hold changes and on
+// a click. Reduced motion shows the open shelf; without the bar it is greyed and shut.
+
+import { Theme } from "components.slint";
+
+component BarChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: root.active ? #ffffff14 : transparent;
+    Text { text: root.text; font-size: 11px; color: Theme.foreground; opacity: root.active ? 1 : 0.7; }
+}
+
+component ShelfCard inherits Rectangle {
+    in property <string> title;
+    in property <string> kind;
+    height: 24px;
+    background: Theme.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    Rectangle { x: 6px; width: 14px; height: 14px; border-radius: 3px; background: Theme.surface-hover; }
+    Text { x: 26px; width: parent.width - 90px; text: root.title; font-size: 11px; color: Theme.foreground; overflow: elide; vertical-alignment: center; }
+    Text { x: parent.width - 62px; width: 56px; text: root.kind; font-size: 11px; color: Theme.secondary; horizontal-alignment: right; vertical-alignment: center; }
+}
+
+export component ShelfPreview inherits Rectangle {
+    // 0 by the workspaces, 1 by the clock, 2 by the tray.
+    in property <int> button;
+    in property <bool> hold;
+    in property <bool> shown;
+    in property <bool> still;
+
+    property <int> tick;
+    property <string> place: root.button == 0 ? "workspaces" : root.button == 1 ? "centre" : "right";
+    // The frame being drawn: the open shelf under reduced motion.
+    property <int> t: root.still ? 149 : root.tick;
+    property <int> slide-at: root.hold ? 40 : 0;
+    property <float> slide: max(0, min(1, (root.t - root.slide-at) / 30.0));
+    property <float> fill: root.hold ? max(0, min(0.999, root.t / 40.0)) : 0;
+    property <length> button-x: root.button == 0 ? 130px : root.button == 1 ? root.width / 2 - 56px : root.width - 124px;
+    property <length> shelf-x: max(4px, min(root.width - 204px, root.button-x - 100px));
+    // The ring is an arc from twelve o'clock, clockwise, `fill` of the way round.
+    property <float> angle: root.fill * 6.2831853;
+    property <string> arc: "M 14 1.5 A 12.5 12.5 0 " + (root.fill > 0.5 ? "1" : "0") + " 1 "
+        + (14 + 12.5 * sin(root.angle * 1rad)) + " " + (14 - 12.5 * cos(root.angle * 1rad));
+
+    changed button => { root.tick = 0; }
+    changed hold => { root.tick = 0; }
+
+    height: 150px;
+    background: Theme.background;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    clip: true;
+    accessible-role: image;
+    accessible-label: "Shelf preview";
+    accessible-value: "button " + root.place + (root.hold ? ", opens on hold" : ", opens on a click");
+
+    Timer {
+        interval: 16ms;
+        running: root.shown && !root.still;
+        triggered => { root.tick = root.tick >= 149 ? 0 : root.tick + 1; }
+    }
+
+    Rectangle {
+        opacity: 1;
+
+        // The shelf, under the bar: three cards, the bottom edge sliding down.
+        Rectangle {
+            x: root.shelf-x;
+            y: 28px;
+            width: 200px;
+            height: 100px * root.slide;
+            clip: true;
+            background: Theme.background;
+            border-radius: 0px;
+            Rectangle {
+                y: 0;
+                height: 100px;
+                VerticalLayout {
+                    padding: 8px;
+                    padding-top: 12px;
+                    spacing: 4px;
+                    ShelfCard { title: "Quarterly report.pdf"; kind: "PDF"; }
+                    ShelfCard { title: "niri-wm/niri"; kind: "github.com"; }
+                    ShelfCard { title: "let gap = 8.0;"; kind: "13 chars"; }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 28px;
+            background: Theme.surface;
+            HorizontalLayout {
+                padding-left: 6px;
+                spacing: 6px;
+                alignment: start;
+                BarChip { text: "1"; y: 4px; }
+                BarChip { text: "2"; active: true; y: 4px; }
+                BarChip { text: "3"; y: 4px; }
+                BarChip { text: "4"; y: 4px; }
+                BarChip { text: "5"; y: 4px; }
+            }
+            Text { x: parent.width / 2 - 38px; text: "Thu 19 Nov  14:32"; font-size: 11px; color: Theme.foreground; vertical-alignment: center; height: 28px; }
+            Text { x: parent.width - 36px; text: "ES 87%"; font-size: 11px; color: Theme.foreground; vertical-alignment: center; height: 28px; }
+            // The Shelf button, in the accent.
+            Rectangle {
+                x: root.button-x - 7px;
+                y: 7px;
+                width: 14px;
+                height: 14px;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+        }
+
+        // The held load's ring, filling beside the button until the shelf opens.
+        if root.hold && root.slide == 0: Rectangle {
+            x: root.button-x - 14px;
+            y: 46px;
+            width: 28px;
+            height: 28px;
+            Path {
+                width: 28px;
+                height: 28px;
+                viewbox-width: 28;
+                viewbox-height: 28;
+                commands: "M 14 1.5 A 12.5 12.5 0 1 1 13.99 1.5";
+                stroke: Theme.stroke;
+                stroke-width: 3px;
+            }
+            Path {
+                width: 28px;
+                height: 28px;
+                viewbox-width: 28;
+                viewbox-height: 28;
+                commands: root.arc;
+                stroke: Theme.accent;
+                stroke-width: 3px;
+            }
+            Rectangle { x: 8px; y: 8px; width: 12px; height: 12px; border-radius: 2px; background: Theme.foreground; opacity: 0.85; }
+        }
+    }
+
+    TouchArea { clicked => { root.tick = 0; } }
+}
