@@ -64,7 +64,7 @@ More clips on the wiki pages for each feature.
 ## Status
 
 NiriWin is in active development and used daily on its author's machine.
-The version is 0.1.1. There is no installer: download the zip, unzip it, run `niriwin.exe`.
+The version is 0.2.0. There is no installer: download the zip, unzip it, run `niriwin.exe`.
 
 Windows 11 is the tested platform.
 Code paths for Windows 10 (version 2004 or later) exist but have not been tried on a real Windows 10 machine.
