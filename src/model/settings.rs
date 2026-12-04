@@ -518,6 +518,16 @@ const KEYS: &[Key] = &[
         set: |c, v| flag(v, &mut c.stay_on_empty_workspace),
     },
     Key {
+        id: "layout.open-on-pointer-monitor",
+        card: WORKSPACES,
+        label: "Open new windows under the pointer",
+        note: "A new window opens on the monitor the pointer is on, so a program started from a menu on the second screen appears there. A rule's workspace slot with no monitor of its own follows the pointer too. Off: focus decides, and such a slot is the primary's.",
+        kind: Kind::Switch,
+        scale: UNSCALED,
+        get: |c| Val::Flag(c.open_on_pointer_monitor),
+        set: |c, v| flag(v, &mut c.open_on_pointer_monitor),
+    },
+    Key {
         id: "window.default-width",
         card: COLUMNS,
         label: "Default window width",

@@ -1528,6 +1528,32 @@ fn the_birth_order_is_seat_then_rule_then_active_monitor_then_physical_position(
     assert_eq!(b.seat(3).monitor, MON2);
 }
 
+/// `open-on-pointer-monitor`: a slot that names no monitor is the slot of the screen the
+/// pointer is on, not the primary's. A named output still wins. Off, the primary as before.
+#[test]
+fn with_open_on_pointer_monitor_a_slot_without_an_output_follows_the_pointer() {
+    for (on, expect) in [(true, MON2), (false, MON)] {
+        let mut b = Bench::pair();
+        b.outputs(vec![
+            Output { name: r"\\.\DISPLAY1".into(), id: MON, primary: true, key: None, label: None },
+            Output { name: r"\\.\DISPLAY2".into(), id: MON2, primary: false, key: None, label: None },
+        ]);
+        b.configure(&format!(
+            "[layout]\nopen-on-pointer-monitor = {on}\n\n[[window-rule]]\nopen-on-workspace-slot = 7\nmatch = {{ exe-ends-with = \"chrome.exe\" }}\n"
+        ));
+        b.observe(1, editor());
+        b.tick();
+        b.activate(1, MON);
+        b.layout.note_pointer_monitor(MON2);
+        b.observe_on(2, chrome(), MON);
+        assert_eq!((b.seat(2).monitor, b.seat(2).workspace), (expect, 6), "option {on}");
+        // The title arrives late (Notepad++ names the file a moment after it is born) and
+        // the rules are asked again: the slot stays the one of the screen it opened on.
+        b.observe_on(2, identity("Chrome_WidgetWin_1", r"C:\Chrome\chrome.exe", "notes.txt"), MON);
+        assert_eq!((b.seat(2).monitor, b.seat(2).workspace), (expect, 6), "option {on}, re-asked");
+    }
+}
+
 // ---------------------------------------------------------- the named column (23)
 
 const TERM: &str = r"C:\Windows\System32\term.exe";

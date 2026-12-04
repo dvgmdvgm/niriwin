@@ -573,6 +573,38 @@ fn after_the_gate_a_newborn_lands_on_the_active_monitor() {
     );
 }
 
+/// `[layout] open-on-pointer-monitor`: a menu clicked on the second screen while focus
+/// sits on the first opens its program where the pointer is. Off, focus decides as before.
+#[test]
+fn with_open_on_pointer_monitor_a_newborn_lands_under_the_pointer() {
+    for (on, expect_two) in [(true, true), (false, false)] {
+        let mut b = Bench::two_monitors();
+        let cfg = niriwin::model::config::Config {
+            open_on_pointer_monitor: on,
+            ..Default::default()
+        };
+        b.layout.configure(&cfg, &[]);
+        b.born(1, 0.0, MON);
+        b.born(2, 2560.0, MON2);
+        b.first_pass_over();
+        b.lands(1);
+        b.lands(2);
+        b.activate(1, MON);
+        b.layout.note_pointer_monitor(MON2);
+
+        let out = b.born(3, 100.0, MON);
+        b.lands(3);
+        let Target::MoveAndSize(r) = b.target(3) else {
+            panic!("a newborn is placed, not parked");
+        };
+        assert_eq!(r.x >= TWO.x, expect_two, "option {on}: newborn at {r:?}");
+        // Windows does not always hand a newborn the foreground; one carried to the
+        // pointer's screen is focused by us, or the keyboard stays on the first screen.
+        let focused = out.iter().any(|i| matches!(i, PlacementIntent::Focus { id } if *id == WindowId(3)));
+        assert_eq!(focused, on, "option {on}: the newborn is asked for the foreground");
+    }
+}
+
 #[test]
 fn with_focus_off_the_strip_the_column_is_the_active_workspaces_own_remembered_focus() {
     let mut b = Bench::new();

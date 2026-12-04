@@ -658,3 +658,15 @@ fn a_lone_column_narrowed_under_full_width_when_alone_is_centred_by_always() {
     b.press(chord(WIN | SHIFT, VK_T));
     assert_eq!(b.at(1), Some((200.0, 800.0)), "centred, not left at the edge");
 }
+
+#[test]
+fn center_column_centres_a_narrowed_lone_column_under_full_width_when_alone() {
+    // Monitor A is 1200 wide; `never` leaves the narrowed lone column at the left edge,
+    // and center-column is the user asking for it in the middle anyway.
+    let toml = "[layout]\ngap = 0\nmargin = 0\ncenter-focused-column = \"never\"\n[window]\nfull-width-when-alone = true\n";
+    let mut b = Bench::configured(1, toml);
+    b.press(chord(WIN | SHIFT, VK_T));
+    assert_eq!(b.at(1), Some((0.0, 800.0)));
+    b.press(chord(WIN, VK_C));
+    assert_eq!(b.at(1), Some((200.0, 800.0)), "centred, and the lone-column rule kept it there");
+}

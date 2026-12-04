@@ -14,6 +14,7 @@ center-focused-column = "never"
 floating-width = 1280
 floating-height = 800
 stay-on-empty-workspace = true
+open-on-pointer-monitor = false
 overview-zoom = 50
 overview-left-drag = "ours"
 overview-shift-wheel = "focus"
@@ -81,6 +82,10 @@ The size a resizable window takes when it is floated, in logical pixels. Fixed-s
 ### `stay-on-empty-workspace`
 
 When `true`, closing the last window of a workspace leaves you on it, as in niri. When `false`, you follow Windows to the window it activates next, which may be on another workspace.
+
+### `open-on-pointer-monitor`
+
+When `true`, a new window opens on the monitor the pointer is on - a program started from a menu on the second screen appears on the second screen. The window takes the foreground there. A window rule's `open-on-workspace-slot` without `open-on-output` also uses the pointer's monitor instead of the primary. When `false` (the default), it opens on the monitor that holds focus.
 
 ### `overview-zoom`
 

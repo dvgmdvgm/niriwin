@@ -226,6 +226,7 @@ pub fn show(ui: &ConfigWindow, snap: &Snapshot) {
     ui.set_overview_load_hold(choice_index("layout.overview-load-hold", cfg));
     ui.set_center_focused_column(choice_index("layout.center-focused-column", cfg));
     ui.set_stay_on_empty_workspace(cfg.stay_on_empty_workspace);
+    ui.set_open_on_pointer_monitor(cfg.open_on_pointer_monitor);
 
     preview_at(ui);
     ui.set_status(snap.status.as_str().into());

@@ -182,7 +182,7 @@ fn each_key_sits_on_the_card_of_the_section_map_under_its_old_id() {
         ),
         (COLUMNS, vec!["window.default-width", "window.width-cycle", "window.full-width-when-alone"]),
         (FLOATING, vec!["layout.floating-width", "layout.floating-height"]),
-        (WORKSPACES, vec!["layout.stay-on-empty-workspace"]),
+        (WORKSPACES, vec!["layout.stay-on-empty-workspace", "layout.open-on-pointer-monitor"]),
         (NAMED_WORKSPACES, vec!["workspace"]),
         (NAMED_COLUMNS, vec!["column"]),
         (MOTION, vec!["presets.motion"]),

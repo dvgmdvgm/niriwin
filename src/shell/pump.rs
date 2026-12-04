@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowRect, EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND,
@@ -1038,6 +1038,8 @@ impl Pump {
         if self.held.holds(id) {
             return Some((monitor, has_owner, outranks_us, open));
         }
+        // Where the pointer is as the window is born: `open-on-pointer-monitor` reads it.
+        self.layout.note_pointer_monitor(pointer_monitor());
         self.dispatch(DomainEvent::WindowObserved {
             attrs,
             frame,
@@ -1717,6 +1719,12 @@ fn now_ms() -> u64 {
 
 fn monitor_of(hwnd: HWND) -> MonitorId {
     MonitorId(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as usize as u64)
+}
+
+fn pointer_monitor() -> MonitorId {
+    let (x, y) = cursor();
+    let p = POINT { x: x as i32, y: y as i32 };
+    MonitorId(unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) }.0 as usize as u64)
 }
 
 /// Where the pointer let go. The cursor is clipped to the desktop by the OS, so a drop

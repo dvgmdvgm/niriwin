@@ -350,6 +350,10 @@ pub struct Layout {
     full_width_when_alone: bool,
     /// `[layout] stay-on-empty-workspace` - read by [`Layout::stays_on_emptied`].
     stay_on_empty: bool,
+    /// `[layout] open-on-pointer-monitor`, and the monitor the shell last saw the pointer
+    /// on - told just before each observation, so it is the pointer at the window's birth.
+    open_on_pointer: bool,
+    pointer_monitor: Option<MonitorId>,
     /// `[layout] center-focused-column`, and the window [`Layout::follow`] last followed:
     /// its column is where focus came from, which `on-overflow` measures against.
     center_focused: config::CenterFocusedColumn,
@@ -644,6 +648,8 @@ impl Layout {
             width_cycle: width::CYCLE.to_vec(),
             full_width_when_alone: false,
             stay_on_empty: true,
+            open_on_pointer: false,
+            pointer_monitor: None,
             center_focused: config::CenterFocusedColumn::Never,
             thumb_scale: 0.4,
             followed: None,
@@ -722,6 +728,11 @@ impl Layout {
         }
     }
 
+    /// The monitor under the pointer, as the shell reads it before reporting a window.
+    pub fn note_pointer_monitor(&mut self, monitor: MonitorId) {
+        self.pointer_monitor = Some(monitor);
+    }
+
     /// **Everything config changes inside the model, in one call** (ticket 33). The
     /// shell reads the file and hands the parsed answer over; nothing about paths,
     /// I/O or the file's grammar reaches this far.
@@ -741,6 +752,7 @@ impl Layout {
         self.width_cycle.clone_from(&cfg.width_cycle);
         self.full_width_when_alone = cfg.full_width_when_alone;
         self.stay_on_empty = cfg.stay_on_empty_workspace;
+        self.open_on_pointer = cfg.open_on_pointer_monitor;
         self.center_focused = cfg.center_focused_column;
         self.thumb_scale = cfg.drag_thumbnail_scale;
         self.corners = cfg.corners;
@@ -2793,10 +2805,21 @@ impl Layout {
                 // itself already happened, inside the one call; a seat is the one thing
                 // that silences it - including the diagnostic it owed - and silencing it
                 // is the caller's, because only the caller knows there is a seat.
+                // `open-on-pointer-monitor`: a bare slot (no output, no name) is the slot of
+                // the screen the pointer is on, not the primary's.
+                let bare_slot = seen.caught.slot.is_some()
+                    && seen.caught.output.is_none()
+                    && seen.caught.workspace.is_none();
+                let pointer = self
+                    .pointer_monitor
+                    .filter(|m| self.open_on_pointer && self.fully_observed && self.monitor(*m).is_some());
                 let (seeded, named, mut said) = match seat {
                     Some(_) => (None, None, Vec::new()),
                     None => (
-                        seen.workspace,
+                        seen.workspace.map(|(m, ws)| match pointer {
+                            Some(p) if bare_slot => (p, ws),
+                            _ => (m, ws),
+                        }),
                         seen.column.clone(),
                         seen.said
                             .iter()
@@ -2816,12 +2839,18 @@ impl Layout {
                 let mon = match (seat.as_ref(), seeded) {
                     (Some(s), _) => s.monitor,
                     (None, Some((m, _))) => m,
-                    (None, None) if self.fully_observed => self
-                        .active_monitor
+                    (None, None) if self.fully_observed => pointer
+                        .or(self.active_monitor)
                         .filter(|m| self.monitor(*m).is_some())
                         .unwrap_or(monitor),
                     (None, None) => monitor,
                 };
+                // Carried to the pointer's screen, away from focus: a launch from a menu
+                // there, which Windows often leaves without the foreground.
+                let to_pointer = seat.is_none()
+                    && (seeded.is_none() || bare_slot)
+                    && pointer == Some(mon)
+                    && self.active_monitor.is_some_and(|a| a != mon);
                 self.managed.insert(
                     id,
                     Managed {
@@ -2916,6 +2945,12 @@ impl Layout {
                     rec.seeded = put_down;
                 }
                 said.push(PlacementIntent::Adopt { id });
+                if to_pointer {
+                    // Heard as activated: the observation replays it as a real activation
+                    // once the window is held (see `WindowObserved`), then the foreground.
+                    self.activation = Some(id);
+                    said.push(PlacementIntent::Focus { id });
+                }
                 said
             }
             IntakeChange::Replaced { to, .. } => {
@@ -3076,8 +3111,14 @@ impl Layout {
         } else {
             let want_width = seen.caught.width.map(|w| self.column_width(mon, w));
             let free_width = now.width.is_some() && now.width == was.width;
+            // A bare slot under `open-on-pointer-monitor` is the slot of the screen the
+            // window was born on - asked again, it does not pull it back to the primary.
+            let bare_slot = self.open_on_pointer
+                && seen.caught.slot.is_some()
+                && seen.caught.output.is_none()
+                && seen.caught.workspace.is_none();
             let want_place = (
-                seen.workspace.unwrap_or((mon, ws)),
+                seen.workspace.map_or((mon, ws), |(m, s)| (if bare_slot { mon } else { m }, s)),
                 seen.column
                     .as_ref()
                     .map(|c| c.name.clone())
@@ -5561,7 +5602,7 @@ impl Layout {
         if !rule {
             return;
         }
-        // **The lone column is placed as focus is followed, from offset 0**: the scroll that
+        // **The lone column is placed as focus is followed**: the scroll that
         // showed it at its old width would push the full width half off the screen, and a
         // lone column narrowed by hand (or capped by its window) is centred under `always`
         // rather than pinned to the left edge.
@@ -5581,7 +5622,9 @@ impl Layout {
                     if shown.next().is_some() {
                         return None;
                     }
-                    Some((i, follow_offset(mode, &positions(&widths, gap), &widths, idx, None, view, 0.0)))
+                    // From the workspace's own offset: a lone column already wholly on screen
+                    // (center-column put it there) stays, one cut off by the old scroll snaps in.
+                    Some((i, follow_offset(mode, &positions(&widths, gap), &widths, idx, None, view, ws.offset)))
                 })
                 .collect();
             for (i, offset) in placed {

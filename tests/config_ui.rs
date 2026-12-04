@@ -1001,7 +1001,7 @@ fn each_regrouped_key_is_found_on_its_section_and_nowhere_else() {
             "presets.density", "layout.gap", "layout.center-focused-column", "window.default-width",
             "window.full-width-when-alone", "layout.floating-width",
         ]),
-        (2, &["layout.stay-on-empty-workspace"]),
+        (2, &["layout.stay-on-empty-workspace", "layout.open-on-pointer-monitor"]),
         (3, &[
             "presets.motion", "animations.strip.speed", "animations.workspace.enabled", "animations.overview.bounce",
             "animations.respect-system-animation-setting", "animations.scale",

@@ -553,10 +553,10 @@ fn every_writable_key_is_drawn_edited_saved_and_read_back() {
     // are the movement-by-knob product, and both come out of one enumeration.
     let shipped = Config::default();
     let keys = configurator::saved_keys();
-    // 57, the bar's preset, widget list and twenty-two style tokens (ADR 0008), and the
+    // 58, the bar's preset, widget list and twenty-two style tokens (ADR 0008), and the
     // twenty-one `[frame]` keys (the pill's count and the tray's mode are
     // settings of a widget now), and the six hot-corner effects.
-    assert_eq!(keys.len(), 105, "the writable schema");
+    assert_eq!(keys.len(), 106, "the writable schema");
     let mut seen: Vec<&str> = Vec::new();
     for id in &keys {
         assert!(!seen.contains(&&**id), "{id} is declared twice");

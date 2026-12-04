@@ -102,6 +102,7 @@
 //! floating-width  = 1280              # the size the float toggle gives a resizable
 //! floating-height = 800               # window, logical pixels; fixed-size keep theirs
 //! stay-on-empty-workspace = true    # closing the last window keeps you on its workspace (niri)
+//! open-on-pointer-monitor = false   # a new window opens on the monitor under the pointer, not focus's
 //! drag-thumbnail-scale = 0.4          # a dragged window's live thumbnail, a fraction in (0, 1]
 //!
 //! [[window-rule]]                     # a standing instruction about a window
@@ -820,6 +821,9 @@ pub struct Config {
     /// viewport on it, as niri does, instead of following Windows' pick of the next
     /// foreground onto a hidden workspace.
     pub stay_on_empty_workspace: bool,
+    /// `[layout] open-on-pointer-monitor`: a new window opens on the monitor under the
+    /// pointer instead of the one holding focus. Off is shipped - the niri rule.
+    pub open_on_pointer_monitor: bool,
     /// `[layout] drag-thumbnail-scale`: a lifted window's thumbnail is its size times this,
     /// a fraction in (0, 1]. Config file only.
     pub drag_thumbnail_scale: f64,
@@ -933,6 +937,7 @@ impl Default for Config {
             overview_load_hold: LoadHold::default(),
             center_focused_column: CenterFocusedColumn::Never,
             stay_on_empty_workspace: true,
+            open_on_pointer_monitor: false,
             drag_thumbnail_scale: 0.4,
             native_resize: false,
             default_width: DefaultWidth::default(),
@@ -1521,6 +1526,10 @@ impl Config {
                 },
                 ("stay-on-empty-workspace", _) => match value.as_bool() {
                     Some(b) => self.stay_on_empty_workspace = b,
+                    None => self.ignore(format!("{at}.{key}")),
+                },
+                ("open-on-pointer-monitor", _) => match value.as_bool() {
+                    Some(b) => self.open_on_pointer_monitor = b,
                     None => self.ignore(format!("{at}.{key}")),
                 },
                 _ => self.ignore(format!("{at}.{key}")),
