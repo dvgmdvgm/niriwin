@@ -47,14 +47,21 @@ pub const RULE_CORNERS: &str = "rule.corners";
 pub const RULE_ANCHOR: &str = "rule.relative-to";
 
 /// The four words [`RULE_ACTION`] holds. Index 0 is Tile, 1 is Float, 2 is Exclude and
-/// 3 is Sticky (a float with `sticky = true`); [`rule_action`] and [`edit`] address them
-/// by index. A rule saying nothing about its window's layer has none.
-pub const ACTIONS: [&str; 4] = ["Tile", "Float", "Exclude", "Sticky"];
+/// 3 is Sticky (a float with `sticky = true`), 4 is Fullscreen (a column with
+/// `open-fullscreen = true`); [`rule_action`] and [`edit`] address them by index. A rule
+/// saying nothing about its window's layer has none.
+pub const ACTIONS: [&str; 5] = ["Tile", "Float", "Exclude", "Sticky", "Fullscreen"];
 
 /// **The Layer control's segments** and the [`RULE_ACTION`] word each one writes (empty
 /// clears): `Default` is a rule saying nothing, `Don't manage` is Exclude.
-pub const LAYERS: [(&str, &str); 5] =
-    [("Default", ""), ("Tile", "Tile"), ("Float", "Float"), ("Sticky", "Sticky"), ("Don't manage", "Exclude")];
+pub const LAYERS: [(&str, &str); 6] = [
+    ("Default", ""),
+    ("Tile", "Tile"),
+    ("Float", "Float"),
+    ("Sticky", "Sticky"),
+    ("Fullscreen", "Fullscreen"),
+    ("Don't manage", "Exclude"),
+];
 
 /// The "at birth" properties, in the panel's order.
 pub const AT_BIRTH: [&str; 3] = ["rule.open-on-workspace", "rule.default-width", "rule.open-in-column"];
@@ -399,7 +406,7 @@ impl RuleEffect {
     fn inherit(self, to: &mut Properties, from: &Properties) {
         let from = from.clone();
         match self {
-            RuleEffect::Layer => (to.exclude, to.floating, to.sticky) = (from.exclude, from.floating, from.sticky),
+            RuleEffect::Layer => (to.exclude, to.floating, to.sticky, to.fullscreen) = (from.exclude, from.floating, from.sticky, from.fullscreen),
             RuleEffect::Workspace => (to.workspace, to.slot) = (from.workspace, from.slot),
             RuleEffect::Monitor => to.output = from.output,
             RuleEffect::Column => to.column = from.column,
@@ -527,6 +534,7 @@ pub fn rule_action(p: &Properties) -> Option<&'static str> {
     // `sticky` asks for the layer where `floating` said nothing, and is inert under Tile.
     match (p.exclude, p.floating, p.sticky) {
         (true, ..) => Some(ACTIONS[2]),
+        _ if p.fullscreen => Some(ACTIONS[4]),
         (false, Some(true) | None, true) => Some(ACTIONS[3]),
         (false, Some(true), false) => Some(ACTIONS[1]),
         (false, Some(false), _) => Some(ACTIONS[0]),
@@ -803,6 +811,9 @@ fn rule_table(rule: &Rule) -> toml_edit::Table {
     }
     if p.hold_focus {
         t["hold-focus"] = toml_edit::value(true);
+    }
+    if p.fullscreen {
+        t["open-fullscreen"] = toml_edit::value(true);
     }
     if let Some(w) = &p.workspace {
         t["open-on-workspace"] = toml_edit::value(w.as_str());
@@ -1129,14 +1140,17 @@ pub fn edit(cfg: &mut Config, id: &str, value: &Value) -> bool {
         (RULE_ACTION, Value::Text(word)) => match ACTIONS.iter().position(|a| a == word) {
             Some(at) => {
                 rule.properties.exclude = at == 2;
-                rule.properties.floating = (at != 2).then_some(at != 0);
+                // Fullscreen is a column's state: the strip, not the layer.
+                rule.properties.floating = (at != 2).then_some(at == 1 || at == 3);
                 rule.properties.sticky = at == 3;
+                rule.properties.fullscreen = at == 4;
                 true
             }
             None if word.trim().is_empty() => {
                 rule.properties.exclude = false;
                 rule.properties.floating = None;
                 rule.properties.sticky = false;
+                rule.properties.fullscreen = false;
                 true
             }
             None => false,

@@ -599,6 +599,9 @@ pub struct Layout {
     /// the monitor-sized frame, a frame covering the monitor is our own pending move, not
     /// the application going fullscreen.
     verb_left: BTreeSet<WindowId>,
+    /// Windows that opened covering their monitor and were tiled for it: their own
+    /// fullscreen is not taken while they live, unless a rule says `open-fullscreen`.
+    born_full: BTreeSet<WindowId>,
 }
 
 /// Where a column stood when the predicate took its window away: the workspace, the
@@ -715,6 +718,7 @@ impl Layout {
             departures: BTreeMap::new(),
             float_before: BTreeMap::new(),
             verb_left: BTreeSet::new(),
+            born_full: BTreeSet::new(),
         }
     }
 
@@ -2009,6 +2013,14 @@ impl Layout {
                 }
                 self.intake.set_fullscreen(attrs.id, fullscreen);
                 let seen = self.classify(attrs, at);
+                // **Opening fullscreen is not asking for it**: a game or a player that
+                // starts covering its monitor is tiled like any window (it still passes the
+                // frameless tier above as a column), and stays tiled; the verb or an
+                // `open-fullscreen` rule is how it gets the whole monitor.
+                if fullscreen && !held && !seen.caught.fullscreen {
+                    self.born_full.insert(attrs.id);
+                }
+                let fullscreen = fullscreen && (seen.caught.fullscreen || !self.born_full.contains(&attrs.id));
                 match seen.caught.corners {
                     Some(c) => self.rule_corners.insert(attrs.id, c),
                     None => self.rule_corners.remove(&attrs.id),
@@ -2022,7 +2034,9 @@ impl Layout {
                 // (a float, a refused one) has nothing to carry it.
                 // Only the window the column names can leave it: a parked peer observed at
                 // its own size says nothing about the fullscreen one.
-                let state = fullscreen.then_some(Fullscreen::App(attrs.id));
+                // A rule's window that opened framed goes fullscreen by the verb, once.
+                let by_rule = !held && !fullscreen && seen.caught.fullscreen;
+                let state = fullscreen.then_some(Fullscreen::App(attrs.id)).or(by_rule.then_some(Fullscreen::Verb(attrs.id)));
                 let mut entered = false;
                 for strip in self.workspaces.all_strips_mut() {
                     for c in strip.iter_mut().filter(|c| c.windows.contains(&attrs.id)) {
@@ -3865,6 +3879,7 @@ impl Layout {
         self.departures.remove(&id);
         self.float_before.remove(&id);
         self.verb_left.remove(&id);
+        self.born_full.remove(&id);
         if self.focused == Some(id) {
             self.focused = None;
         }

@@ -376,7 +376,7 @@ pub fn repaint_all() {
 }
 
 /// The groups of readings a widget list shows.
-fn data_groups(widgets: &[Widget]) -> u32 {
+pub(crate) fn data_groups(widgets: &[Widget]) -> u32 {
     use crate::shell::bar_data::Group as G;
     widgets
         .iter()
@@ -386,6 +386,8 @@ fn data_groups(widgets: &[Widget]) -> u32 {
             WKind::Sysmon => G::System as u32,
             WKind::Keyboard => G::Keyboard as u32,
             WKind::QuickSettings => G::Audio as u32 | G::Radios as u32 | G::System as u32,
+            // Wi-Fi, Bluetooth and the battery.
+            WKind::Status => G::Radios as u32 | G::System as u32,
             _ => 0,
         })
         .fold(0, |a, b| a | b)

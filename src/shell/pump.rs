@@ -246,11 +246,16 @@ impl Pump {
 
     /// **Fullscreen in front**, per monitor: the foreground window's rectangle covers the
     /// whole monitor, taskbar included - a game, a video, an F11 browser. Our own windows
-    /// (overview) never count, or the corner could not close the picture it opened.
+    /// (overview) never count, or the corner could not close the picture it opened; nor does
+    /// the desktop, which covers the monitor too and holds the foreground on an empty workspace.
     fn fullscreen_monitors(&self) -> Vec<MonitorId> {
         let fg = unsafe { GetForegroundWindow() };
         let mut r = RECT::default();
-        if fg.0.is_null() || keyboard::ours_foreground() || unsafe { GetWindowRect(fg, &mut r) }.is_err() {
+        if fg.0.is_null()
+            || keyboard::ours_foreground()
+            || crate::shell::frame::desktop_or_ours(fg)
+            || unsafe { GetWindowRect(fg, &mut r) }.is_err()
+        {
             return Vec::new();
         }
         let r = rect_of(r);

@@ -553,6 +553,7 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
             Some(P::TasksMore { shown, .. }) => Some(shown),
             _ => None,
         };
+        let at = anchored(&at, part.as_ref());
         w.map(|w| (w, lands, at, window, panel, task, hidden))
     };
     let Some((w, lands, slot, window, panel, task, hidden)) = found else { return false };
@@ -602,6 +603,19 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
         return true;
     }
     press_widget(id, &w, &slot, lands, window, button, x, y, panel)
+}
+
+/// **The slot as the panel hangs from it**: a press on the tray's chevron or one of its icons
+/// opens beside that part, not centred on the whole widget.
+fn anchored(slot: &crate::model::shell_slots::Slot, part: Option<&crate::shell::widgets::preset::Spot>) -> crate::model::shell_slots::Slot {
+    use crate::shell::widgets::preset::Spot;
+    match part {
+        Some(p @ (Spot::Curtain { .. } | Spot::Tray { .. })) => {
+            let r = p.at();
+            crate::model::shell_slots::Slot { at: Box2::new(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32), ..slot.clone() }
+        }
+        _ => slot.clone(),
+    }
 }
 
 /// A task menu's «move to workspace»: the model moves that window on this monitor.
@@ -843,9 +857,37 @@ pub fn configure(cfg: &Config) {
     }
     sync_hooks(cfg);
     apply_services(crate::model::services::wanted(&cfg.shell_settings(), cfg.frame.win_opens_launcher));
-    crate::shell::bar_data::want_frame(0);
+    crate::shell::bar_data::want_frame(frame_groups(cfg));
     // The pair comes and goes with the edges that are on.
     sync(&crate::shell::monitors::enumerate());
+}
+
+/// **What the Frame shell shows, as reading groups**: every widget on an edge that is on, and
+/// the drawers that are on - read from the start, so nothing waits for a first click to fill.
+pub fn frame_groups(cfg: &Config) -> u32 {
+    use crate::model::shell_config::{DRAWERS_KINDS, SIDES};
+    use crate::shell::bar_data::Group as G;
+    let s = cfg.shell_settings();
+    let mut groups = 0;
+    for side in SIDES {
+        let e = s.edge(side);
+        if e.state.is_on() {
+            groups |= crate::shell::bar::data_groups(&e.widgets);
+        }
+    }
+    if groups == 0 && !SIDES.iter().any(|d| s.edge(*d).state.is_on()) {
+        return 0;
+    }
+    for (k, d) in DRAWERS_KINDS.iter().zip(s.drawers.iter()) {
+        if d.on {
+            groups |= match k {
+                Kind::Osd => G::Audio as u32 | G::Brightness as u32,
+                Kind::Dashboard => G::Media as u32 | G::System as u32,
+                _ => 0,
+            };
+        }
+    }
+    groups
 }
 
 static OSD_HOOK: AtomicBool = AtomicBool::new(false);
@@ -861,7 +903,14 @@ fn sync_hooks(cfg: &Config) {
     let osd = layout_on && drawer_on(Kind::Osd);
     if OSD_HOOK.swap(osd, Ordering::Relaxed) != osd {
         if osd {
-            crate::shell::osd_hook::start(|_| osd_event());
+            crate::shell::osd_hook::start(|e| {
+                // The level the system just reported is the reading: no poll to wait for.
+                crate::shell::bar_data::update(|d| match e {
+                    crate::shell::osd_hook::OsdEvent::Volume { level, muted } => d.volume = Some(((level * 100.0).round() as u32, muted)),
+                    crate::shell::osd_hook::OsdEvent::Brightness(p) => d.brightness = Some(Some(u32::from(p))),
+                });
+                osd_event();
+            });
             crate::shell::osd_hook::suppress_system_osd(true);
         } else {
             crate::shell::osd_hook::suppress_system_osd(false);
@@ -1446,7 +1495,7 @@ fn step_aside() {
 
 /// The desktop (it covers the whole monitor too) and NiriWin's own windows (the overview, the
 /// key tips) are never a full-screen program the frame steps aside for.
-fn desktop_or_ours(h: HWND) -> bool {
+pub(crate) fn desktop_or_ours(h: HWND) -> bool {
     ours(h) || matches!(class_of(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
@@ -1699,12 +1748,12 @@ fn hover_panel(m: &mut Mon, at: Option<(f32, f32)>, now: f64) -> bool {
             if (slots[n].side, slots[n].index) != (w_side, w_index) || panel.popout_item().is_none() || panel.popout_item() == w_item {
                 return false;
             }
-            open_panel(m, &slots[n], panel, true, now);
+            open_panel(m, &anchored(&slots[n], part), panel, true, now);
         }
         PanelMove::Close => m.close_widget(now),
         PanelMove::Open(n) => {
             let Some(panel) = wanted(m, n) else { return false };
-            open_panel(m, &slots[n], panel, true, now);
+            open_panel(m, &anchored(&slots[n], part), panel, true, now);
         }
     }
     m.dirty = true;

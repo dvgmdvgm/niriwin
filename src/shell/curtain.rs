@@ -1252,8 +1252,6 @@ fn apply(
         }
         Command::Lower { monitor } => {
             if let Some(l) = live.get_mut(&monitor) {
-                release_thumbnails(l);
-                uncover(l);
                 l.up = false;
                 l.reported = false;
                 l.focused = None;
@@ -1269,6 +1267,10 @@ fn apply(
                     let _ = ShowWindow(l.curtain, SW_HIDE);
                     let _ = ShowWindow(l.flight, SW_HIDE);
                 }
+                // Thumbnails go only after the curtain is hidden: released first, DWM
+                // composed one frame of a bare black curtain - the switch's flicker.
+                release_thumbnails(l);
+                uncover(l);
             }
             // **The strip's ride ends here, not on a settled spring** (`spec.md` §8):
             // exactly the ring's own timing, one column over. It snaps back to the

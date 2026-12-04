@@ -1162,6 +1162,10 @@ impl Config {
                     Some(b) => properties.hold_focus = b,
                     None => self.ignore(format!("{at}.{key}")),
                 },
+                "open-fullscreen" => match value.as_bool() {
+                    Some(b) => properties.fullscreen = b,
+                    None => self.ignore(format!("{at}.{key}")),
+                },
                 // **The seeding properties that name a target.** Neither is resolved
                 // here: this module knows no workspace and no monitor, and a name
                 // that answers to nothing is a question only the layout can be asked.

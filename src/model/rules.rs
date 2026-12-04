@@ -384,6 +384,10 @@ pub struct Properties {
     /// See [`Properties::float_size`] for the rest of the sentence - independence,
     /// funnel and inertness are shared word for word.
     pub float_pos: Option<(i32, i32)>,
+    /// **Live**: `open-fullscreen` - a window that covers its monitor is taken as
+    /// application fullscreen, and one that does not opens fullscreen by the verb. Without
+    /// it a window that opens covering its monitor is tiled as an ordinary column.
+    pub fullscreen: bool,
     /// **Live**: the corner shape DWM draws this window with, over `[window] corners`.
     /// Re-read on every observation (a title may feed it) and not seeded: no hand on a
     /// window can author its corners, so there is nothing for a rule to leave alone.
@@ -581,6 +585,8 @@ pub struct Applied {
     pub float_pos: Option<(i32, i32)>,
     pub corners: Option<CornerShape>,
     pub float_anchor: Option<Anchor>,
+    /// [`Properties::fullscreen`], or-ed over every rule that caught the window.
+    pub fullscreen: bool,
     /// The criteria of every rule that caught the window, in file order.
     pub matched: Vec<String>,
     /// The predicate properties the rules that read a **title** set, kept apart from the
@@ -684,6 +690,9 @@ impl Applied {
         if self.corners.is_some() {
             applied.push("corners");
         }
+        if self.fullscreen {
+            applied.push("open-fullscreen");
+        }
         if applied.is_empty() {
             applied.push("nothing");
         }
@@ -729,6 +738,7 @@ pub fn evaluate(id: &Identity, rules: &[Rule]) -> Applied {
         out.float_pos = out.float_pos.or(rule.properties.float_pos);
         out.corners = out.corners.or(rule.properties.corners);
         out.float_anchor = out.float_anchor.or(rule.properties.float_anchor);
+        out.fullscreen |= rule.properties.fullscreen;
         out.matched.push(rule.describe());
     }
     out

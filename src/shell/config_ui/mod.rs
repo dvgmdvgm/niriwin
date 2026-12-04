@@ -710,6 +710,9 @@ pub fn wire(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
     ui.on_set_autostart(move |on| s(Intent::SetAutostart(on)));
     let s = send.clone();
     ui.on_open_log(move || s(Intent::OpenLog));
+    ui.on_donate(|| {
+        crate::shell::sources::open(crate::shell::tray::SUPPORT_URL);
+    });
     let s = send.clone();
     ui.on_dump_refusals(move || s(Intent::DumpRefusals));
     let s = send.clone();

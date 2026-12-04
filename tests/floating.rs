@@ -1329,17 +1329,6 @@ fn in_strip(b: &Bench, id: u64) -> bool {
 }
 
 #[test]
-fn a_window_born_fullscreen_is_a_monitor_sized_column_and_leaves_at_the_new_column_width() {
-    let mut b = Bench::new();
-    b.observe_frame(attrs(9, 0, 0), ONE, MON, 1);
-    assert!(covers_monitor(b.target(9)), "{:?}", b.target(9));
-    assert!(in_strip(&b, 9));
-    leave_fullscreen(&mut b, 9, SETTLED);
-    let Target::MoveAndSize(r) = b.target(9) else { panic!() };
-    assert!(r.w < 2560.0 && r.h < 1440.0, "{r:?}");
-}
-
-#[test]
 fn a_floating_rule_keeps_a_fullscreen_window_in_the_layer() {
     let mut b = ruled("floating = true");
     b.observe_frame(game(9), ONE, MON, SETTLED + 1);
@@ -1486,4 +1475,44 @@ fn a_part_scrolled_fullscreen_column_is_drawn_without_a_focus_ring() {
     b.lands(2, SETTLED + 2);
     let out = b.press(Action::CenterColumn, SETTLED + 3);
     assert!(!has_ring(&out), "{out:?} {:?}", b.target(2));
+}
+
+/// A window that *opens* covering its monitor (a game, a player started fullscreen) is a
+/// column like any other: fullscreen is the person's to ask for, by the verb or a rule.
+#[test]
+fn a_window_born_fullscreen_is_tiled_as_an_ordinary_column() {
+    let mut b = Bench::new();
+    b.three_columns();
+    b.feed(DomainEvent::Tick { at_ms: SETTLED - 1 });
+    go_fullscreen(&mut b, 7, SETTLED);
+    assert!(b.layout.seats().iter().any(|s| s.window == WindowId(7)), "it joins the strip");
+    assert!(!monitor_sized(b.target(7)), "{:?}", b.target(7));
+    // The application insisting on the whole monitor does not make it fullscreen either.
+    b.lands(7, SETTLED + 1);
+    go_fullscreen(&mut b, 7, SETTLED + 2);
+    assert!(!monitor_sized(b.target(7)), "{:?}", b.target(7));
+}
+
+/// `open-fullscreen = true` keeps the old behaviour for the programs that want it.
+#[test]
+fn a_rule_with_open_fullscreen_lets_a_window_born_fullscreen_cover_its_monitor() {
+    let mut b = ruled("open-fullscreen = true");
+    b.observe_frame(game(9), ONE, MON, SETTLED + 1);
+    assert!(monitor_sized(b.target(9)), "{:?}", b.target(9));
+    assert!(in_strip(&b, 9));
+}
+
+/// And a window under that rule that opens framed goes fullscreen all the same.
+#[test]
+fn a_rule_with_open_fullscreen_takes_a_framed_window_fullscreen() {
+    let mut b = ruled("open-fullscreen = true");
+    let mut a = game(9);
+    a.style = WS_THICKFRAME | WS_CAPTION;
+    b.observe_frame(a, Rect::new(100.0, 100.0, 800.0, 600.0), MON, SETTLED + 1);
+    assert!(monitor_sized(b.target(9)), "{:?}", b.target(9));
+}
+
+/// Monitor-sized wherever the viewport has it: a column not in focus sits beside the view.
+fn monitor_sized(t: Target) -> bool {
+    matches!(t, Target::MoveAndSize(r) if (r.w, r.h) == (ONE.w, ONE.h))
 }

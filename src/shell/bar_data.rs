@@ -164,10 +164,33 @@ pub fn want_refresh() {
 static BRIGHTNESS: AtomicU32 = AtomicU32::new(NOTHING);
 const NOTHING: u32 = u32::MAX;
 
+/// The volume and microphone levels asked for last and not yet written, as [`BRIGHTNESS`].
+static VOLUME: AtomicU32 = AtomicU32::new(NOTHING);
+static MIC: AtomicU32 = AtomicU32::new(NOTHING);
+
 pub fn command(c: Command) {
     start();
-    if let Command::Brightness(p) = c {
-        BRIGHTNESS.store(p, Ordering::Release);
+    // The hand's value is shown at once; the system's read-back follows it.
+    match c {
+        Command::Brightness(p) => {
+            BRIGHTNESS.store(p, Ordering::Release);
+            update(|d| {
+                if let Some(Some(_)) = d.brightness {
+                    d.brightness = Some(Some(p));
+                }
+            });
+        }
+        Command::Volume(v) => {
+            VOLUME.store(v, Ordering::Release);
+            update(|d| d.volume = Some((v, d.volume.is_some_and(|x| x.1))));
+        }
+        Command::Mic(v) => {
+            MIC.store(v, Ordering::Release);
+            update(|d| d.mic = Some((v, d.mic.is_some_and(|x| x.1))));
+        }
+        Command::Mute(m) => update(|d| d.volume = d.volume.map(|(v, _)| (v, m))),
+        Command::MicMute(m) => update(|d| d.mic = d.mic.map(|(v, _)| (v, m))),
+        _ => {}
     }
     if let Some(tx) = COLLECTOR.get() {
         let _ = tx.lock().map(|t| t.send(Job::Command(c)));
@@ -324,6 +347,14 @@ fn collect(rx: Receiver<Job>) {
                         Command::Brightness(_) => match BRIGHTNESS.swap(NOTHING, Ordering::AcqRel) {
                             NOTHING => {}
                             p => s::perform(Command::Brightness(p)),
+                        },
+                        Command::Volume(_) => match VOLUME.swap(NOTHING, Ordering::AcqRel) {
+                            NOTHING => {}
+                            v => s::perform(Command::Volume(v)),
+                        },
+                        Command::Mic(_) => match MIC.swap(NOTHING, Ordering::AcqRel) {
+                            NOTHING => {}
+                            v => s::perform(Command::Mic(v)),
                         },
                         c => s::perform(c),
                     }));

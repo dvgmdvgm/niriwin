@@ -1430,8 +1430,11 @@ component ShellMock inherits Rectangle {
             if root.edges.length > 3: EdgePx { title: root.edges[3].title; px: root.edges[3].px; thickness(n) => { root.thickness(root.edges[3].side, n); } }
         }
         // The palettes: a widget kind or a drawer dragged onto an edge zone of the mock.
-        Rectangle {
-            height: 220px;
+        palette := Rectangle {
+            // As many 98 px columns as the card holds, the rows following.
+            property <int> cols: max(1, floor((self.width + 6px) / 98px));
+            property <int> kind-rows: ceil(root.kinds.length / self.cols);
+            height: 18px + self.kind-rows * 30px + 22px + ceil(root.drawers.length / self.cols) * 30px + 8px;
             Text {
                 x: 0px;
                 y: 0px;
@@ -1441,8 +1444,8 @@ component ShellMock inherits Rectangle {
                 accessible-role: none;
             }
             for k[i] in root.kinds: pchip := Rectangle {
-                x: Math.mod(i, 6) * 98px;
-                y: 18px + floor(i / 6) * 30px;
+                x: Math.mod(i, palette.cols) * 98px;
+                y: 18px + floor(i / palette.cols) * 30px;
                 width: 92px;
                 height: 26px;
                 border-radius: Type.control-radius;
@@ -1478,15 +1481,15 @@ component ShellMock inherits Rectangle {
             }
             Text {
                 x: 0px;
-                y: 18px + 3 * 30px + 4px;
+                y: 18px + palette.kind-rows * 30px + 4px;
                 text: "Drawers";
                 font-size: Type.secondary;
                 color: Theme.secondary;
                 accessible-role: none;
             }
             for d[i] in root.drawers: dpchip := Rectangle {
-                x: Math.mod(i, 6) * 98px;
-                y: 18px + 3 * 30px + 22px + floor(i / 6) * 30px;
+                x: Math.mod(i, palette.cols) * 98px;
+                y: 18px + palette.kind-rows * 30px + 22px + floor(i / palette.cols) * 30px;
                 width: 92px;
                 height: 26px;
                 border-radius: Type.control-radius;
@@ -1951,6 +1954,7 @@ export component ConfigWindow inherits Window {
     // Program and Advanced: acts the shell carries out.
     callback set-autostart(bool);
     callback open-log();
+    callback donate();
     callback dump-refusals();
     callback capture-mask();
     // Bindings: Record for an action, a chord typed for an action, and the view changed
@@ -2018,7 +2022,7 @@ export component ConfigWindow inherits Window {
     icon: @image-url("../assets/niriwin.png");
     preferred-width: 880px;
     preferred-height: 620px;
-    min-width: 720px;
+    min-width: 820px;
     min-height: 520px;
     background: Theme.background;
     default-font-family: "Segoe UI Variable Text";
@@ -2383,7 +2387,11 @@ export component ConfigWindow inherits Window {
                                     label: "Width cycle";
                                     note: "The widths a repeated width-cycle key steps through.";
                                 }
+                            }
+                            // Under its label, across the card: the chips are too wide to share a row.
+                            Row {
                                 Chips {
+                                    colspan: 2;
                                     label: "Width cycle";
                                     note: "The widths a repeated width-cycle key steps through.";
                                     chips: root.width-cycle;
@@ -2941,14 +2949,21 @@ export component ConfigWindow inherits Window {
                         padding: 24px;
                         spacing: 16px;
 
-                        VerticalLayout {
-                            width: 340px;
+                        rail := VerticalLayout {
+                            // Narrower with the window, so the chosen action's card keeps its room.
+                            // Stretch, not a width from root.width: that loops the window's layout.
+                            min-width: 180px;
+                            preferred-width: 180px;
+                            max-width: 340px;
+                            horizontal-stretch: 0.4;
                             spacing: 8px;
                             Field {
                                 label: "Filter";
                                 note: "Narrows the list by action name.";
                                 value: root.binding-filter;
-                                field-width: 340px;
+                                // Fill the rail; tying field-width to rail.width loops the layout.
+                                fill: true;
+                                field-width: 160px;
                                 typing(t) => {
                                     root.binding-filter = t;
                                     root.bindings-view();
@@ -2984,7 +2999,7 @@ export component ConfigWindow inherits Window {
                                                 label: "Chord";
                                                 note: "Type one, such as Win+Shift+H - or none.";
                                                 value: root.binding-chord;
-                                                field-width: 180px;
+                                                field-width: 140px;
                                                 committed(t) => { root.bind-chord(root.binding-action, t); }
                                             }
                                         }
@@ -3753,6 +3768,21 @@ export component ConfigWindow inherits Window {
                             }
                         }
                         HorizontalLayout {
+                            spacing: 24px;
+                            RowLabel {
+                                label: "Support NiriWin";
+                                note: "Donate through PayPal; opens in your browser.";
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Donate with PayPal";
+                                    accessible-description: "Donate through PayPal; opens in your browser.";
+                                    clicked => { root.donate(); }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
                             alignment: start;
                             AboutSlint {
                                 max-width: 280px;
@@ -3764,11 +3794,13 @@ export component ConfigWindow inherits Window {
                 shell-page := SettingsPage {
                     visible: root.tab == 6;
                     name: "Shell";
-                    content-max: 1600px;
 
                     Card {
                         title: "Shell";
-                        Button { text: "Reset"; clicked => { root.bar-button("shell.reset"); } }
+                        HorizontalLayout {
+                            alignment: end;
+                            Button { text: "Reset"; clicked => { root.bar-button("shell.reset"); } }
+                        }
                         HorizontalLayout {
                             spacing: 24px;
                             RowLabel { label: "Hover delay"; note: "How long the pointer rests, in ms, before a hover drawer or panel opens."; }
@@ -3904,7 +3936,7 @@ export component ConfigWindow inherits Window {
                                 RowLabel { label: r.label; note: r.note; }
                                 Dropdown {
                                     label: "Zone " + r.label.to-lowercase(); note: r.note;
-                                    options: root.zone-action-options; current: r.current; fixed-width: 260px;
+                                    options: root.zone-action-options; current: r.current; fixed-width: 200px;
                                     chosen(n) => { root.zone-field(i, n == 0 ? "" : root.zone-action-options[n]); }
                                 }
                                 VerticalLayout {
@@ -4036,7 +4068,7 @@ export component ConfigWindow inherits Window {
                                     RowLabel { label: b.label; note: "An action, or the widget's own behaviour."; }
                                     Dropdown {
                                         label: b.label; note: "An action, or the widget's own behaviour.";
-                                        options: root.widget-action-options; current: root.widget-actions[i]; fixed-width: 260px;
+                                        options: root.widget-action-options; current: root.widget-actions[i]; fixed-width: 200px;
                                         chosen(n) => { root.widget-field(root.widget-selected, b.field, n == 0 ? "" : root.widget-action-options[n]); }
                                     }
                                 }

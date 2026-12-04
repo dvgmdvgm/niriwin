@@ -354,6 +354,33 @@ pub fn media() -> Option<Option<Media>> {
 
 thread_local! {
     static LAST_SOUNDING: std::cell::Cell<Option<(u32, Instant)>> = const { std::cell::Cell::new(None) };
+    /// When each process's render session was first seen active, in ms since [`EPOCH`].
+    static ACTIVE_SINCE: std::cell::RefCell<std::collections::BTreeMap<u32, u64>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static EPOCH: Instant = Instant::now();
+}
+
+/// One active render session, as [`pick_player`] weighs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sounding {
+    pub pid: u32,
+    pub peak: f32,
+    /// When the session was first seen active (any monotonic ms).
+    pub active_since: u64,
+    /// The session carries a display name - players set one, loopback captures do not.
+    pub named: bool,
+}
+
+/// **Which sounding session is the player.** Not the loudest: a loopback capture (OBS's
+/// desktop audio, a visualiser) is a render session too, and its peak is the whole mix - it
+/// ties the real player, or beats it. A recorder keeps its stream open from its own start,
+/// while a player opens one when the sound starts, so the newest stream wins; first seen
+/// together, the named one; then the louder. `None` when nothing sounds.
+pub fn pick_player(sessions: &[Sounding]) -> Option<u32> {
+    sessions
+        .iter()
+        .filter(|s| s.peak > 1e-4)
+        .max_by(|a, b| (a.active_since, a.named).cmp(&(b.active_since, b.named)).then(a.peak.total_cmp(&b.peak)))
+        .map(|s| s.pid)
 }
 
 /// What is sounding now, when there is no media session service to ask: the loudest active
@@ -365,6 +392,7 @@ fn sounding() -> Option<Media> {
     use windows::Win32::Media::Audio::{AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2};
     let own = std::process::id();
     let mut active: Vec<(f32, u32)> = Vec::new();
+    let mut named: Vec<u32> = Vec::new();
     unsafe {
         let manager: IAudioSessionManager2 = endpoint(false)?.Activate(CLSCTX_ALL, None).ok()?;
         let list = manager.GetSessionEnumerator().ok()?;
@@ -377,13 +405,26 @@ fn sounding() -> Option<Media> {
                 continue;
             }
             let peak = c.cast::<IAudioMeterInformation>().ok().and_then(|m| m.GetPeakValue().ok()).unwrap_or(0.0);
+            if c.GetDisplayName().is_ok_and(|n| !n.is_null() && !n.to_string().unwrap_or_default().is_empty()) {
+                named.push(pid);
+            }
             active.push((peak, pid));
         }
     }
+    let now = EPOCH.with(|e| e.elapsed().as_millis() as u64);
+    let sessions: Vec<Sounding> = ACTIVE_SINCE.with(|m| {
+        let mut m = m.borrow_mut();
+        // A stream that closed and opens again is a new start.
+        m.retain(|pid, _| active.iter().any(|a| a.1 == *pid));
+        active
+            .iter()
+            .map(|&(peak, pid)| Sounding { pid, peak, active_since: *m.entry(pid).or_insert(now), named: named.contains(&pid) })
+            .collect()
+    });
     // A silent open stream (OBS, a call app) is not media; the last one that sounded is
     // held "paused" a while, so a quiet passage or a pause does not empty the card.
     const HOLD: std::time::Duration = std::time::Duration::from_secs(30);
-    let loud = active.iter().filter(|a| a.0 > 1e-4).fold(None, |b: Option<(f32, u32)>, a| if b.is_none_or(|b| a.0 > b.0) { Some(*a) } else { b });
+    let loud = pick_player(&sessions).and_then(|pid| active.iter().find(|a| a.1 == pid).copied());
     let (peak, pid) = match loud {
         Some(a) => {
             LAST_SOUNDING.with(|l| l.set(Some((a.1, Instant::now()))));

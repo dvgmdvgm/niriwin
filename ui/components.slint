@@ -371,7 +371,7 @@ export component Slider inherits HorizontalLayout {
     }
 
     track := Rectangle {
-        width: 200px;
+        width: 160px;
         height: 28px;
         accessible-role: slider;
         accessible-label: root.label;
@@ -449,7 +449,9 @@ export component Slider inherits HorizontalLayout {
 
     Text {
         text: root.shown + (root.unit == "" ? "" : " " + root.unit);
-        min-width: 52px;
+        // Right-aligned in a fixed column, so every slider row ends where the other controls do.
+        width: 56px;
+        horizontal-alignment: right;
         font-size: Type.control;
         color: Theme.secondary;
         vertical-alignment: center;
@@ -528,7 +530,7 @@ export component Segmented inherits Rectangle {
 // window glyph; 1 Class, a violet diamond with `#`; 2 Title, an amber "T" pill. The one place
 // that draws them: rows, the field list and later any-of entries all take a kind.
 export global FieldKind {
-    pure function colour(kind: int) -> color {
+    public pure function colour(kind: int) -> color {
         return kind == 0 ? #3b82f6 : kind == 1 ? #8b5cf6 : #f59e0b;
     }
 }
@@ -538,22 +540,25 @@ export component FieldBadge inherits Rectangle {
     in property <string> label;
     width: self.kind == 2 ? 24px : 18px;
     height: 18px;
-    background: FieldKind.colour(self.kind);
-    border-radius: self.kind == 2 ? 9px : self.kind == 0 ? 3px : 2px;
-    transform-rotation: self.kind == 1 ? 45deg : 0deg;
     accessible-role: text;
     accessible-label: root.label;
     accessible-description: self.kind == 0 ? "exe" : self.kind == 1 ? "class" : "title";
-    Text {
-        text: root.kind == 0 ? "\u{E737}" : root.kind == 1 ? "#" : "T";
-        font-family: root.kind == 0 ? Theme.icon-font : "";
-        font-size: 11px;
-        font-weight: 700;
-        color: #ffffff;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        transform-rotation: root.kind == 1 ? -45deg : 0deg;
-        accessible-role: none;
+    // Slint ignores transform-rotation on a component's root, so the diamond turns a child.
+    Rectangle {
+        background: FieldKind.colour(root.kind);
+        border-radius: root.kind == 2 ? 9px : root.kind == 0 ? 3px : 2px;
+        transform-rotation: root.kind == 1 ? 45deg : 0deg;
+        Text {
+            text: root.kind == 0 ? "\u{E737}" : root.kind == 1 ? "#" : "T";
+            font-family: root.kind == 0 ? Theme.icon-font : "";
+            font-size: 11px;
+            font-weight: 700;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            transform-rotation: root.kind == 1 ? -45deg : 0deg;
+            accessible-role: none;
+        }
     }
 }
 
@@ -568,6 +573,44 @@ export component BranchIcon inherits Rectangle {
     Rectangle { x: 0px; y: 0px; width: 6px; height: 6px; border-radius: 3px; background: root.ink; }
     Rectangle { x: 0px; y: 8px; width: 6px; height: 6px; border-radius: 3px; background: root.ink; }
     Rectangle { x: 8px; y: 2px; width: 6px; height: 6px; border-radius: 3px; background: root.ink; }
+}
+
+// A thin vertical scrollbar for a `Flickable` (`value` is its `content-y`, so <= 0).
+export component ScrollBar inherits Rectangle {
+    in property <length> maximum;
+    in property <length> page;
+    in-out property <length> value;
+
+    width: 10px;
+    visible: root.maximum > 0;
+
+    thumb := Rectangle {
+        x: 2px;
+        width: parent.width - 4px;
+        height: root.maximum <= 0 ? 0 : max(32px, root.height * root.page / (root.maximum + root.page));
+        y: root.maximum <= 0 ? 0 : (root.height - self.height) * (-root.value / root.maximum);
+        border-radius: self.width / 2;
+        background: drag.pressed ? Theme.secondary : Theme.stroke;
+    }
+
+    drag := TouchArea {
+        property <length> from-value;
+        property <length> from-y;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                Keyboard.used = false;
+            }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.from-value = -root.value;
+                self.from-y = self.mouse-y;
+            }
+        }
+        moved => {
+            if self.pressed && root.height > thumb.height {
+                root.value = -clamp(self.from-value + (self.mouse-y - self.from-y) * root.maximum / (root.height - thumb.height), 0, root.maximum);
+            }
+        }
+    }
 }
 
 // One word out of a list, shown closed. Opens a list on click; arrows step through it.
@@ -700,12 +743,21 @@ export component Dropdown inherits Rectangle {
             }
         }
         Rectangle {
+            // At most twelve rows tall; a longer list scrolls, opened at the current choice.
+            height: min(root.options.length * 28px + 8px, 12 * 28px + 8px);
             background: Theme.surface;
             border-radius: Type.control-radius;
             border-width: 1px;
             border-color: Theme.stroke;
+            clip: true;
+            rows := Flickable {
+                content-height: root.options.length * 28px + 8px;
+                init => {
+                    self.content-y = -clamp(root.current * 28px - self.height / 2 + 14px, 0, max(0, self.content-height - self.height));
+                }
             VerticalLayout {
                 padding: 4px;
+                padding-right: rows.content-height > rows.height ? 14px : 4px;
                 for option[i] in root.options: Rectangle {
                     height: 28px;
                     border-radius: Type.control-radius;
@@ -732,6 +784,15 @@ export component Dropdown inherits Rectangle {
                         clicked => { root.pick(i); }
                     }
                 }
+            }
+            }
+            ScrollBar {
+                x: parent.width - self.width - 2px;
+                y: 0;
+                height: parent.height;
+                maximum: rows.content-height - rows.height;
+                page: rows.height;
+                value <=> rows.content-y;
             }
         }
     }
@@ -829,6 +890,16 @@ export component Field inherits Rectangle {
                         root.editing = false;
                         self.text = root.value;
                         return accept;
+                    }
+                    // Slint matches its clipboard shortcuts on the typed letter, so a Cyrillic
+                    // layout (Ф С М Ч Я Н sit on A C V X Z Y) would lose them all.
+                    if e.modifiers.control && !e.modifiers.alt {
+                        if e.text == "ф" || e.text == "Ф" { self.select-all(); return accept; }
+                        if e.text == "с" || e.text == "С" { self.copy(); return accept; }
+                        if e.text == "м" || e.text == "М" { self.paste(); return accept; }
+                        if e.text == "ч" || e.text == "Ч" { self.cut(); return accept; }
+                        if (e.text == "я" || e.text == "Я") && !e.modifiers.shift { self.undo(); return accept; }
+                        if e.text == "н" || e.text == "Н" || e.text == "Я" { self.redo(); return accept; }
                     }
                     if root.stepping && (e.text == Key.UpArrow || e.text == Key.DownArrow) {
                         root.step((e.text == Key.UpArrow ? 1 : -1) * (e.modifiers.shift ? 10 : 1));
@@ -951,7 +1022,7 @@ export component RowLabel inherits VerticalLayout {
     in property <string> note;
     alignment: center;
     spacing: 2px;
-    min-width: 180px;
+    min-width: 140px;
     horizontal-stretch: 1;
     Text {
         text: root.label;
@@ -1441,44 +1512,6 @@ export component SideMenu inherits Rectangle {
     }
 }
 
-// A thin vertical scrollbar for a `Flickable` (`value` is its `content-y`, so <= 0).
-export component ScrollBar inherits Rectangle {
-    in property <length> maximum;
-    in property <length> page;
-    in-out property <length> value;
-
-    width: 10px;
-    visible: root.maximum > 0;
-
-    thumb := Rectangle {
-        x: 2px;
-        width: parent.width - 4px;
-        height: root.maximum <= 0 ? 0 : max(32px, root.height * root.page / (root.maximum + root.page));
-        y: root.maximum <= 0 ? 0 : (root.height - self.height) * (-root.value / root.maximum);
-        border-radius: self.width / 2;
-        background: drag.pressed ? Theme.secondary : Theme.stroke;
-    }
-
-    drag := TouchArea {
-        property <length> from-value;
-        property <length> from-y;
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.down {
-                Keyboard.used = false;
-            }
-            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                self.from-value = -root.value;
-                self.from-y = self.mouse-y;
-            }
-        }
-        moved => {
-            if self.pressed && root.height > thumb.height {
-                root.value = -clamp(self.from-value + (self.mouse-y - self.from-y) * root.maximum / (root.height - thumb.height), 0, root.maximum);
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------- rail list (ticket 09)
 
 // One row of a rail. `title` is what it is called (an action, a rule's name); `detail` a
@@ -1831,75 +1864,97 @@ component Swatch inherits Rectangle {
 // A colour role: its words, the Windows accent when it has one, its swatches, and "More..."
 // into the system colour picker. A swatch reports its hex; "More..." reports only that it
 // was pressed - the picker is the shell's.
-export component SwatchRow inherits HorizontalLayout {
+// The swatches of one colour row, with the words that come before them and "More...".
+component SwatchSet inherits HorizontalLayout {
     in property <ColourData> colour;
-    // A bar colour: "As the palette" and "Wallpaper" come before the swatches.
+    in property <bool> tint;
+    callback picked(string);
+    callback more();
+    spacing: 6px;
+    alignment: end;
+    accessible-role: radio-group;
+    accessible-label: root.colour.label;
+    accessible-description: root.colour.note;
+    accessible-value: root.colour.current;
+
+    if root.tint: VerticalLayout {
+        alignment: center;
+        Swatch {
+            fill: transparent;
+            word: "As the palette";
+            label: root.colour.label + ": As the palette";
+            on: root.colour.current == "palette";
+            clicked => { root.picked("palette"); }
+        }
+    }
+    if root.tint: VerticalLayout {
+        alignment: center;
+        Swatch {
+            fill: transparent;
+            word: "Wallpaper";
+            label: root.colour.label + ": Wallpaper";
+            on: root.colour.current == "wallpaper";
+            clicked => { root.picked("wallpaper"); }
+        }
+    }
+    if root.colour.has-system: VerticalLayout {
+        alignment: center;
+        Swatch {
+            fill: root.colour.system.color;
+            word: "System";
+            label: root.colour.label + ": System";
+            on: root.colour.system.hex == root.colour.current;
+            clicked => { root.picked(root.colour.system.hex); }
+        }
+    }
+    for s in root.colour.swatches: VerticalLayout {
+        alignment: center;
+        Swatch {
+            fill: s.color;
+            label: root.colour.label + ": " + s.hex;
+            on: s.hex == root.colour.current;
+            clicked => { root.picked(s.hex); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Button {
+            text: "More…";
+            height: 28px;
+            accessible-label: root.colour.label + ": More…";
+            clicked => { root.more(); }
+        }
+    }
+}
+
+export component SwatchRow inherits VerticalLayout {
+    in property <ColourData> colour;
+    // A bar colour: "As the palette" and "Wallpaper" come before the swatches - too many to
+    // share the label's line, so they go under it.
     in property <bool> tint;
     callback picked(string);
     callback more();
 
-    spacing: 16px;
+    spacing: 8px;
 
-    RowLabel {
-        label: root.colour.label;
-        note: root.colour.note;
-    }
     HorizontalLayout {
-        spacing: 6px;
-        alignment: end;
-        accessible-role: radio-group;
-        accessible-label: root.colour.label;
-        accessible-description: root.colour.note;
-        accessible-value: root.colour.current;
-
-        if root.tint: VerticalLayout {
-            alignment: center;
-            Swatch {
-                fill: transparent;
-                word: "As the palette";
-                label: root.colour.label + ": As the palette";
-                on: root.colour.current == "palette";
-                clicked => { root.picked("palette"); }
-            }
+        spacing: 24px;
+        RowLabel {
+            label: root.colour.label;
+            note: root.colour.note;
         }
-        if root.tint: VerticalLayout {
-            alignment: center;
-            Swatch {
-                fill: transparent;
-                word: "Wallpaper";
-                label: root.colour.label + ": Wallpaper";
-                on: root.colour.current == "wallpaper";
-                clicked => { root.picked("wallpaper"); }
-            }
+        if !root.tint: SwatchSet {
+            colour: root.colour;
+            tint: false;
+            picked(h) => { root.picked(h); }
+            more => { root.more(); }
         }
-        if root.colour.has-system: VerticalLayout {
-            alignment: center;
-            Swatch {
-                fill: root.colour.system.color;
-                word: "System";
-                label: root.colour.label + ": System";
-                on: root.colour.system.hex == root.colour.current;
-                clicked => { root.picked(root.colour.system.hex); }
-            }
-        }
-        for s in root.colour.swatches: VerticalLayout {
-            alignment: center;
-            Swatch {
-                fill: s.color;
-                label: root.colour.label + ": " + s.hex;
-                on: s.hex == root.colour.current;
-                clicked => { root.picked(s.hex); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                text: "More…";
-                height: 28px;
-                accessible-label: root.colour.label + ": More…";
-                clicked => { root.more(); }
-            }
-        }
+    }
+    if root.tint: SwatchSet {
+        colour: root.colour;
+        tint: true;
+        picked(h) => { root.picked(h); }
+        more => { root.more(); }
     }
 }
 
@@ -1936,9 +1991,29 @@ export component KnobRow inherits HorizontalLayout {
 
     spacing: 24px;
 
-    RowLabel {
-        label: root.knob.label;
-        note: root.knob.note;
+    // The warning and its button go under the words: beside them they would not fit the card.
+    VerticalLayout {
+        spacing: 6px;
+        alignment: center;
+        horizontal-stretch: 1;
+        RowLabel {
+            label: root.knob.label;
+            note: root.knob.note;
+        }
+        if root.knob.warn != "": Text {
+            text: root.knob.warn;
+            color: Theme.alarm;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: root.knob.warn;
+        }
+        if root.knob.warn != "": HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Add Tasks widget";
+                clicked => { root.add-tasks(); }
+            }
+        }
     }
     if root.knob.switch: VerticalLayout {
         alignment: center;
@@ -1953,17 +2028,6 @@ export component KnobRow inherits HorizontalLayout {
     if root.knob.needs != "": Button {
         text: "add " + root.knob.needs;
         clicked => { root.add(root.knob.needs-kind); }
-    }
-    if root.knob.warn != "": Text {
-        text: root.knob.warn;
-        color: Theme.alarm;
-        vertical-alignment: center;
-        accessible-role: text;
-        accessible-label: root.knob.warn;
-    }
-    if root.knob.warn != "": Button {
-        text: "Add Tasks widget";
-        clicked => { root.add-tasks(); }
     }
     if !root.knob.switch: Slider {
         label: root.knob.label;

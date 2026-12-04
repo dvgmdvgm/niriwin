@@ -206,8 +206,11 @@ fn a_drawer_is_placed_by_its_edge_zone_and_anchor_flush_and_inside_the_hole() {
     use niriwin::model::shell_layout::drawer_place;
     let l = frame(); // hole (60, 32, 1990, 990)
     let (w, h) = (300.0, 200.0);
-    // The right-hand clock: the end zone aligns the drawer's end with the clock's end.
-    assert_eq!(drawer_place(&l.hole, Top, End, (1900.0, 1980.0), w, h), (b(1680.0, 32.0, 1980.0, 232.0), Edge::Top));
+    // The right-hand clock: the end zone aligns the drawer's end with the clock's end...
+    assert_eq!(drawer_place(&l.hole, Top, End, (1600.0, 1680.0), w, h), (b(1380.0, 32.0, 1680.0, 232.0), Edge::Top));
+    // ...and a clock pressed against the end of the edge opens flush with it, no gap.
+    assert_eq!(drawer_place(&l.hole, Top, End, (1900.0, 1980.0), w, h), (b(1690.0, 32.0, 1990.0, 232.0), Edge::Top));
+    assert_eq!(drawer_place(&l.hole, Top, Start, (70.0, 150.0), w, h).0, b(60.0, 32.0, 360.0, 232.0));
     // Start aligns starts; centre centres.
     assert_eq!(drawer_place(&l.hole, Top, Start, (200.0, 280.0), w, h).0, b(200.0, 32.0, 500.0, 232.0));
     assert_eq!(drawer_place(&l.hole, Top, Center, (900.0, 1100.0), w, h).0, b(850.0, 32.0, 1150.0, 232.0));

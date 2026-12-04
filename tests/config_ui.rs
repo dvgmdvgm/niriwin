@@ -1431,3 +1431,39 @@ fn the_corner_effects_are_tiles_with_a_tick_box_and_a_preview_that_plays() {
     }
     assert_eq!(preview.accessible_value().as_deref(), Some("still"), "it comes to rest");
 }
+
+/// Every control of every tab sits inside its page, at the narrowest window and a common one:
+/// nothing runs off under the right edge.
+#[test]
+fn every_tab_fits_its_page_at_the_narrowest_window() {
+    let (ui, _said) = window_sized(820.0, 6000.0);
+    show(&ui, &snapshot(8.0, 0));
+    for width in [820.0, 900.0] {
+        ui.window().set_size(slint::LogicalSize::new(width, 6000.0));
+        let mut over = Vec::new();
+        for tab in 0..TABS {
+            ui.set_tab(tab);
+            let pages: Vec<_> = i_slint_backend_testing::ElementQuery::from_root(&ui)
+                .match_descendants()
+                .match_accessible_role(AccessibleRole::TabPanel)
+                .find_all()
+                .into_iter()
+                .filter(|p| p.size().width > 0.0 && p.computed_opacity() > 0.0)
+                .collect();
+            for page in pages {
+                let right = page.absolute_position().x + page.size().width + 1.0;
+                for e in page.query_descendants().match_predicate(|e| e.accessible_role().is_some_and(|r| r != AccessibleRole::None)).find_all() {
+                    let at = e.absolute_position().x + e.size().width;
+                    if e.size().width > 0.0 && at > right {
+                        let line = format!("{width} tab {tab}: {:?} {:?} ends at {at}, page at {right}", e.accessible_role(), e.accessible_label());
+                        if over.contains(&line) {
+                            continue;
+                        }
+                        over.push(format!("{width} tab {tab}: {:?} {:?} ends at {at}, page at {right}", e.accessible_role(), e.accessible_label()));
+                    }
+                }
+            }
+        }
+        assert!(over.is_empty(), "{} controls overflow:\n{}", over.len(), over.join("\n"));
+    }
+}

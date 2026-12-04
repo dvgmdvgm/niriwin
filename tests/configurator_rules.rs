@@ -1381,3 +1381,15 @@ fn an_exception_may_add_an_effect_its_parent_does_not_set_but_not_one_it_already
     assert!(!offered.contains(&RuleEffect::Layer), "its own");
     assert!(!offered.contains(&RuleEffect::Workspace), "inherited: it already has a value to pick");
 }
+
+/// The Layer's Fullscreen segment writes `open-fullscreen` on a column, and reads back as itself.
+#[test]
+fn the_fullscreen_layer_writes_open_fullscreen_and_reads_back() {
+    use niriwin::model::rule_editor::{rule_action, ACTIONS, LAYERS};
+    use niriwin::model::rules::Properties;
+    assert!(LAYERS.iter().any(|(label, word)| *label == "Fullscreen" && *word == "Fullscreen"));
+    let p = Properties { fullscreen: true, floating: Some(false), ..Properties::default() };
+    assert_eq!(rule_action(&p), Some(ACTIONS[4]));
+    let cfg = niriwin::model::config::Config::parse("[[window-rule]]\nopen-fullscreen = true\nmatch = { exe-ends-with = \"game.exe\" }\n");
+    assert!(cfg.rules[0].properties.fullscreen);
+}

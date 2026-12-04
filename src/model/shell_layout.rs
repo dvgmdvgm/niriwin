@@ -195,7 +195,13 @@ pub fn drawer_rest(l: &Layout, side: Side, w: f32, h: f32, along: f32) -> Box2 {
 /// the band is painted in). Start aligns the drawer's start with the anchor's start, end aligns
 /// ends, centre centres; always clamped inside the hole and flush with the band's inner side.
 pub fn drawer_place(hole: &Box2, side: Side, zone: Zone, anchor: (f32, f32), w: f32, h: f32) -> (Box2, frame::Edge) {
-    let len = if matches!(side, Side::Top | Side::Bottom) { w } else { h };
+    let horizontal = matches!(side, Side::Top | Side::Bottom);
+    let len = if horizontal { w } else { h };
+    // A widget pressed against an end of the edge (only its pill's margin between) opens its
+    // drawer flush with that end, not a margin short of it.
+    const FLUSH: f32 = 32.0;
+    let (lo, hi) = if horizontal { (hole.l, hole.r) } else { (hole.t, hole.b) };
+    let anchor = (if anchor.0 - lo < FLUSH { lo.min(anchor.0) } else { anchor.0 }, if hi - anchor.1 < FLUSH { hi.max(anchor.1) } else { anchor.1 });
     let start = match zone {
         Zone::Left => anchor.0,
         Zone::Center => (anchor.0 + anchor.1 - len) / 2.0,

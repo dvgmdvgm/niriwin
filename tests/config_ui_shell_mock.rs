@@ -228,7 +228,7 @@ fn shown_size(ui: &ConfigWindow) -> (f32, f32) {
 }
 
 #[test]
-fn the_preview_grows_with_the_window_in_the_monitors_aspect_and_is_drawn_at_its_shown_size() {
+fn the_preview_fills_the_page_column_in_the_monitors_aspect_and_is_drawn_at_its_shown_size() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (ui, _) = window();
     blank();
@@ -237,7 +237,8 @@ fn the_preview_grows_with_the_window_in_the_monitors_aspect_and_is_drawn_at_its_
     ui.window().set_size(slint::LogicalSize::new(1500.0, 9000.0));
     showing(&ui, &Config::default());
     let wide = shown_size(&ui);
-    assert!(wide.0 > narrow.0 + 300.0, "{narrow:?} {wide:?}");
+    // The Shell page keeps every tab's column width: the preview grows up to it, no further.
+    assert!(wide.0 >= narrow.0 && wide.0 > 500.0, "{narrow:?} {wide:?}");
     assert!((wide.0 / wide.1 - 16.0 / 9.0).abs() < 0.02, "{wide:?}");
     // No stretching: the picture is the displayed size (scale factor 1 here).
     let image = ui.get_shell_mock().size();

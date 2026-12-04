@@ -36,6 +36,14 @@ pub struct Item {
 static MENUS: Mutex<Option<HashMap<u64, Vec<Item>>>> = Mutex::new(None);
 /// The icon whose menu a worker is busy with: one at a time, a program has one menu open.
 static BUSY: Mutex<Option<u64>> = Mutex::new(None);
+/// Icons whose menu is not a native one (Qt draws its own): never asked again. The ask is a
+/// right click, and theirs would pop up for real - or, caught and moved off screen, swallow
+/// the person's own right click that follows.
+static FOREIGN: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
+
+fn foreign(key: u64) -> bool {
+    lock(&FOREIGN).as_ref().is_some_and(|f| f.contains(&key))
+}
 
 const MN_GETHMENU: u32 = 0x01E1;
 const MN_SELECTITEM: u32 = 0x01E5;
@@ -94,6 +102,9 @@ unsafe extern "system" fn on_menu(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, 
 /// On a worker: right-click `key`, catch its menu, run `f`; `f` returns whether it chose an
 /// entry (else the menu is closed with Escape).
 fn spawn(key: u64, f: impl FnOnce(Menu) -> bool + Send + 'static) {
+    if foreign(key) {
+        return;
+    }
     {
         let mut busy = lock(&BUSY);
         if busy.is_some() {
@@ -132,6 +143,20 @@ fn catch(key: u64, f: impl FnOnce(Menu) -> bool) {
     };
     unsafe {
         let _ = UnhookWinEvent(hook);
+    }
+    let native = window.is_some_and(|w| {
+        let mut buf = [0u16; 16];
+        let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(w, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "#32768"
+    });
+    if !native {
+        // Not a menu we can read: put away whatever the ask opened, and never ask it again.
+        lock(&FOREIGN).get_or_insert_with(Default::default).insert(key);
+        // Escape, not WM_CLOSE: the window the event named is not known to be only a popup.
+        if let Some(w) = window {
+            let _ = unsafe { PostMessageW(Some(w), WM_KEYDOWN, WPARAM(VK_ESCAPE), LPARAM(0)) };
+        }
+        return;
     }
     let Some(window) = window else { return };
     let mut h = 0usize;

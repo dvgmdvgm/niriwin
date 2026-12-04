@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
     WindowFromPoint, GA_ROOT, HC_ACTION, HHOOK, HTCAPTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
     WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
+    WM_CANCELMODE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
 };
 
 use crate::model::events::{MouseButton, PointerInput};
@@ -420,15 +420,6 @@ fn classify(msg: u32, m: &MSLLHOOKSTRUCT) -> Option<PointerInput> {
 /// Posted, never sent: a send from this callback would block on the target's message
 /// loop, and the callback has a ~300 ms budget before Windows removes the hook.
 ///
-/// ponytail: **measured ceiling.** The OS move loop this message starts tracks a
-/// physically held button, and a button-down swallowed by this hook never reaches the
-/// system's key-state table - `GetAsyncKeyState(VK_LBUTTON)` reads 0 while an injected
-/// down is being swallowed, measured on this machine. Injected input therefore cannot
-/// exercise this path at all, and whether a *physical* press updates the state table
-/// ahead of the hook is the one thing only a real hand on a real mouse can answer.
-/// If it turns out it does not, the two candidate repairs are letting the down through
-/// (the application then sees one click) or moving the window ourselves - and the
-/// second is the second move path issue 12 forbade, so it is the last resort.
 fn caption_drag(pt: POINT) {
     let hwnd = unsafe { WindowFromPoint(pt) };
     if hwnd.is_invalid() {
@@ -440,6 +431,11 @@ fn caption_drag(pt: POINT) {
         return;
     }
     let lparam = LPARAM((((pt.y as u16 as u32) << 16) | pt.x as u16 as u32) as i32 as isize);
+    // The press passed through, and most applications (Chromium, WinForms, ...) took the
+    // mouse capture on it: the move loop then never starts. `WM_CANCELMODE` makes the
+    // target's own thread release it ahead of the caption click - measured: without it a
+    // capturing window stays put, with it the window follows the hand.
+    let _ = unsafe { PostMessageW(Some(top), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
     let _ = unsafe {
         PostMessageW(
             Some(top),

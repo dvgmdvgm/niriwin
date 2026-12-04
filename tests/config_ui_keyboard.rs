@@ -531,6 +531,27 @@ fn select_all_copy_and_paste_carry_a_name_from_one_field_to_another() {
     assert_eq!(element(&ui, "Column 1 name", AccessibleRole::TextInput).accessible_value().as_deref(), Some("Mail"));
 }
 
+/// On a Cyrillic layout the keys under A, C and V type "ф", "с" and "м", and Slint matches its
+/// shortcuts on the typed text: the field must still copy and paste by the key's place.
+#[test]
+fn clipboard_shortcuts_work_on_a_cyrillic_layout() {
+    let mut pump = Pump::new();
+    let (ui, said) = window(&pump);
+    ui.set_tab(2);
+
+    tab_to(&ui, "Workspace 1 name", AccessibleRole::TextInput);
+    ctrl(&ui, "ф");
+    ctrl(&ui, "с");
+    tab_to(&ui, "Column 1 name", AccessibleRole::TextInput);
+    ctrl(&ui, "ф");
+    ctrl(&ui, "м");
+    press(&ui, Key::Return);
+
+    let expected = vec![NamedColumn { name: "Mail".into(), tabbed: false }];
+    assert_eq!(*said.borrow(), vec![Intent::Edit("column", Value::Columns(expected))], "copying said nothing");
+    pump.answer(&ui, &said);
+}
+
 /// `rule-exceptions/04`: Tab runs the parent's controls, then exception 1, exception 2, then
 /// "+ Exception" - the sub-cards in reading order.
 #[test]
