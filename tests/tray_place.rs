@@ -128,6 +128,15 @@ fn icons_stand_in_the_remembered_order_and_new_ones_after_in_the_hosts() {
 }
 
 #[test]
+fn an_icon_whose_id_changed_with_the_run_keeps_its_programs_place() {
+    // Some programs give a fresh uID every run (a pointer): the program's remembered place holds.
+    let order = own(&["b#1", "fscapture.exe#60233792", "a#1"]);
+    let mut items = own(&["a#1", "fscapture.exe#71100416", "c#1", "b#1"]);
+    items.sort_by_key(|e| tray_place::rank(&order, e));
+    assert_eq!(items, own(&["b#1", "fscapture.exe#71100416", "a#1", "c#1"]));
+}
+
+#[test]
 fn a_move_writes_the_shown_order_and_keeps_the_absent_ones_remembered() {
     let order = own(&["gone#1", "a#1"]);
     let present = own(&["a#1", "b#1", "c#1"]);

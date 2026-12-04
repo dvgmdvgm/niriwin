@@ -942,6 +942,23 @@ impl Layout {
         self.monitors.iter().find(|m| m.id == id)
     }
 
+    /// `m` when the model knows it; else the known monitor `frame` stands on most, else the
+    /// primary. Windows renames monitors before the `Topology` saying so lands, and a window
+    /// seen on the new handle meanwhile must not give that handle a list of its own: the
+    /// rename would then miss it and exile the old monitor's workspaces into a tail.
+    fn known_monitor(&self, m: MonitorId, frame: Rect) -> MonitorId {
+        if self.monitors.is_empty() || self.monitor(m).is_some() {
+            return m;
+        }
+        self.monitors
+            .iter()
+            .filter_map(|d| d.bounds.intersection(&frame).map(|r| (d.id, r.w * r.h)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+            .or_else(|| self.monitors.iter().find(|d| d.primary).map(|d| d.id))
+            .unwrap_or(self.monitors[0].id)
+    }
+
     /// What a *new* column is born at when no rule spoke: the global default-width hook.
     fn new_column_width(&self, monitor: MonitorId) -> ColumnWidth {
         self.column_width(monitor, self.default_width)
@@ -2004,6 +2021,7 @@ impl Layout {
                 monitor,
                 ..
             } => {
+                let monitor = &self.known_monitor(*monitor, *frame);
                 let mut out = Vec::new();
                 let held = self.managed.contains_key(&attrs.id);
                 // Reality's always-on-top bit, read afresh like every other style bit.

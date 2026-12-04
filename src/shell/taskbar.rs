@@ -21,7 +21,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClassNameW,
-    GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, KillTimer,
+    GetMessageW, GetShellWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, KillTimer,
     PostThreadMessageW, RegisterClassW, RegisterWindowMessageW, SendNotifyMessageW, SetTimer,
     SetWindowPos, SystemParametersInfoW, TranslateMessage, EVENT_OBJECT_SHOW, HWND_BOTTOM,
     HWND_BROADCAST, HWND_TOPMOST, MSG, OBJID_WINDOW, SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -126,6 +126,11 @@ pub(crate) fn set_work(work: RECT) {
         // area stands; the manager reads it on its own resync, and windows maximised from
         // now on use it.
         let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut w as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        // The desktop alone is told, or its icons stay under the bands (live check, 2026-12-04:
+        // only a *sent* message to Progman re-lays them; a posted one, or one to its DefView,
+        // does nothing). One window of another process, abandoned if hung: no wait on our own.
+        let mut r = 0usize;
+        let _ = SendMessageTimeoutW(GetShellWindow(), WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 1000, Some(&mut r));
     }
 }
 

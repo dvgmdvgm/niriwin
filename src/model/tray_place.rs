@@ -150,10 +150,15 @@ pub fn split(text: &str) -> Vec<String> {
     out
 }
 
-/// Where `entry` stands by `order`: its place there, or after every listed one. A stable sort
-/// by it keeps the host's order among the unlisted.
+/// Where `entry` stands by `order`: its place there, else its program's first place (a program
+/// whose icon id is new every run), or after every listed one. A stable sort by it keeps the
+/// host's order among the unlisted.
 pub fn rank(order: &[String], entry: &str) -> usize {
-    order.iter().position(|n| n == entry).unwrap_or(usize::MAX)
+    order
+        .iter()
+        .position(|n| n == entry)
+        .or_else(|| order.iter().position(|n| program(n) == program(entry)))
+        .unwrap_or(usize::MAX)
 }
 
 /// The order after the icon at `from` among `present` (as shown now) is moved to `to`:

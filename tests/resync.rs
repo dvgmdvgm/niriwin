@@ -1199,3 +1199,32 @@ fn a_named_workspace_moves_to_its_monitor_when_that_monitor_arrives() {
     assert!(named_on(&b, M2), "KEY-B arrived: `web` is on it");
     assert!(!named_on(&b, M1), "and no longer on the primary");
 }
+
+/// Live log, 2026-12-04 boot: both monitors got new handles five seconds in, and a window
+/// was observed on the new handle before the `Topology` that named it. With all ten slots
+/// named on both monitors that left an unnamed "11" on the bar.
+#[test]
+fn a_window_seen_on_a_handle_before_its_topology_grows_no_tail() {
+    use niriwin::model::config::{Config, Output};
+    const A1: MonitorId = MonitorId(101);
+    const A2: MonitorId = MonitorId(102);
+    let out = |id: MonitorId, key: &str, primary: bool| Output { name: format!("DISPLAY{}", id.0), id, primary, key: Some(key.into()), label: None };
+    let mut toml = String::new();
+    for key in ["KEY-A", "KEY-B"] {
+        for s in 1..=10 {
+            toml.push_str(&format!("[[workspace]]\nname = \"w{s}\"\nslot = {s}\nopen-on-output = \"{key}\"\n"));
+        }
+    }
+    let mut b = Bench::new(vec![keyed(mon(M1, B1, W1, 1.0, true), "KEY-A"), keyed(mon(M2, B2, W2, 1.0, false), "KEY-B")], TWO);
+    b.layout.configure(&Config::parse(&toml), &[out(M1, "KEY-A", true), out(M2, "KEY-B", false)]);
+    b.born(1, 2100.0, A2);
+    b.layout.set_outputs(&[out(A1, "KEY-A", true), out(A2, "KEY-B", false)]);
+    b.resync(vec![keyed(mon(A1, B1, W1, 1.0, true), "KEY-A"), keyed(mon(A2, B2, W2, 1.0, false), "KEY-B")], TWO);
+    b.land_all(&[1]);
+    for m in [A1, A2] {
+        let rows = b.layout.overview_rows().iter().filter(|r| r.monitor == m).count();
+        assert_eq!(rows, 10, "{m} has exactly its ten, no tail");
+    }
+    let seat = b.seat(1).expect("the window is on a strip");
+    assert!(seat.1 < 10, "the window is within the ten: {seat:?}");
+}
