@@ -108,6 +108,13 @@ pub struct Participant {
     /// shrunk about its centre and the renderer fades the picture in as it grows. The
     /// real window is already in the column, hidden under the desk like every other.
     pub opening: bool,
+    /// **A window becoming a hidden tab** (the launch video's "stack into tabs"): `to` is
+    /// its column's rectangle, and the renderer draws it under the strip's other pictures,
+    /// fading it out as it slides under the visible tab instead of blinking it away.
+    pub tucking: bool,
+    /// The window's effective opacity in percent (`window-opacity` spec): the renderer draws
+    /// the stand-in at it, times the opening fade, so a flying window never flashes opaque.
+    pub opacity: u8,
 }
 
 /// **Which movement this episode is.** One value per raise, because the two knobs are
@@ -197,10 +204,10 @@ pub enum OverlayHint {
         /// The window's resolved corner shape: the ring's radius comes from it.
         corners: CornerShape,
     },
-    /// **The tab strip**: the row of icons standing above the focused column, present
-    /// exactly when that column's display mode is tabbed. Like the ring it is a property
-    /// of **focus** and not of a column, so there is at most one of these in the whole
-    /// program however many tabbed columns are on the desktop.
+    /// **The tab strip**: the row of icons standing above a column, present exactly when
+    /// that column is stacked and tabbed (ADR 0017). It is a property of its column, one per
+    /// such column shown; `focused` says which holds the focus. A column peeking over an
+    /// inner monitor seam has its strip cut to the visible part, as the ring is.
     ///
     /// `rect` sits **above** the layout area - the top edge is floored at this height,
     /// which is why the strip costs the windows underneath it not one pixel - and
@@ -211,6 +218,13 @@ pub enum OverlayHint {
         rect: Rect,
         tabs: Vec<WindowId>,
         active: usize,
+        /// The column holds the focus (the ring's own "focus here" test, a focused hidden
+        /// tab included); an unfocused strip marks its visible tab in the stroke colour.
+        focused: bool,
+        /// The column's identity: its first window, the model having no column id.
+        /// shortcut: a reorder of the column's tabs changes it, so the shell re-creates that
+        /// strip's window once; upgrade with a model column id if that flicker is ever seen.
+        column: WindowId,
         /// Parallel to `tabs`: that window is minimized, off the desktop, and its tab is
         /// drawn dimmed (ADR 0014). Reality's flag, read and never guessed.
         minimized: Vec<bool>,
@@ -335,6 +349,10 @@ pub enum PlacementIntent {
     /// (*hidden*: a thumbnail stands in for it), on a flip, on every drop (*normal*), and when a
     /// hidden window dies (the shell forgets it in its ledger and leaves the dead window alone).
     DragOpacity { id: WindowId, level: DragLevel },
+    /// **The window's effective opacity**, whole percent (20..=100), said when it changes: on a
+    /// focus change, a reload, entering or leaving whole-monitor cover, an adoption off 100.
+    /// 100 means "leave it as it would be without the feature". Never said on release.
+    Opacity { id: WindowId, percent: u8 },
     /// Read this window's extended frame bounds now and report them back as
     /// `WindowMoved`. The load-bearing half of the placement episode check (issue 10):
     /// an ack only brings this read forward, so the model asks for it itself rather

@@ -1,6 +1,6 @@
 //! Several windows in one column, at the seam: **chords in, placement intents out**.
 //!
-//! Note: `examples/` are built only by the full suite, not by `--test column` (widget-looks ticket 16).
+//! Note: `examples/` are built only by the full suite, not by `--test it column::` (widget-looks ticket 16).
 //!
 //! Consume and expel, focus walking the column, heights splitting themselves, a fixed
 //! share that dies with column membership, and an over-tall column that stays legal.
@@ -17,7 +17,7 @@ use niriwin::model::geom::Rect;
 use niriwin::model::height::{distribute, AssignedHeight, HeightInput};
 use niriwin::model::ids::{MonitorId, WindowId};
 use niriwin::model::input::{
-    chord, Bindings, Gate, Verdict, SHIFT, VK_LEFT, VK_NEXT, VK_OEM_PERIOD, VK_PRIOR, VK_RIGHT, WIN,
+    chord, Bindings, Gate, Verdict, SHIFT, VK_LEFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_PERIOD, VK_PRIOR, VK_RIGHT, WIN,
 };
 use niriwin::model::intents::{Diagnostic, PlacementIntent, Target};
 use niriwin::model::layout::Layout;
@@ -41,6 +41,18 @@ const CONSUME: Chord = Chord {
 const EXPEL: Chord = Chord {
     vk: VK_OEM_PERIOD,
     modifiers: WIN | SHIFT,
+};
+/// `Win+,` / `Win+.`: niri's `consume-or-expel-window-left/right`. `CONSUME` above is the
+/// right-hand one under its old name, for the chord-table and no-op tests.
+const SEND_LEFT: Chord = Chord {
+    vk: VK_OEM_COMMA,
+    modifiers: WIN,
+};
+const SEND_RIGHT: Chord = CONSUME;
+/// A spare chord the pull verb is bound to: `consume-window-from-right` ships unbound.
+const PULL: Chord = Chord {
+    vk: 0x7C, // F13
+    modifiers: WIN,
 };
 const UP: Chord = Chord {
     vk: VK_PRIOR,
@@ -197,8 +209,27 @@ impl Bench {
 
     /// Three windows in one column, focused on the last of them.
     fn one_column_of_three(&mut self) {
-        self.press(CONSUME);
-        self.press(CONSUME);
+        self.consume();
+        self.consume();
+    }
+
+    /// **The right-hand neighbour joins the focused column, focused** - the arrangement
+    /// every bench below builds columns with: one step right, then `Win+,` sends that
+    /// window into the column it came from, at the bottom.
+    fn consume(&mut self) -> Vec<PlacementIntent> {
+        self.press(RIGHT);
+        self.press(SEND_LEFT)
+    }
+
+    /// The pull verb, `consume-window-from-right` (niri's `consume-window-into-column`):
+    /// unbound by default, so bound here to a spare chord first - with the bench's own
+    /// airless layout, which a configure would otherwise reset to the shipped gaps.
+    fn pull(&mut self) -> Vec<PlacementIntent> {
+        let cfg = niriwin::model::config::Config::parse(
+            "[layout]\ngap = 0\nmargin = 0\n[bindings]\nconsume-window-from-right = \"Win+F13\"\n",
+        );
+        assert!(self.layout.configure(&cfg, &[]).is_empty());
+        self.press(PULL)
     }
 }
 
@@ -238,7 +269,7 @@ fn focused(out: &[PlacementIntent]) -> Vec<u64> {
 fn the_column_membership_verbs_have_their_own_rows_in_the_flat_table() {
     let b = Bindings::new();
     for (c, action) in [
-        (CONSUME, Action::ConsumeWindowFromRight),
+        (CONSUME, Action::ConsumeOrExpelWindowRight),
         (EXPEL, Action::ExpelWindowToRight),
         (UP, Action::FocusWindowUp),
         (DOWN, Action::FocusWindowDown),
@@ -274,10 +305,10 @@ fn consume_merges_the_neighbour_into_the_column_and_expel_splits_it_back_out() {
     ];
     assert_eq!(b.on_screen(), apart, "two columns of one, as they were born");
 
-    // The neighbour joins the column, shares its width, and takes the focus: what the
-    // user just pulled in is what the user is now looking at.
-    let out = b.press(CONSUME);
-    assert_eq!(focused(&out), vec![2]);
+    // The neighbour joins the column and shares its width; the focus stays on the window
+    // the user was on (niri's `consume-window-into-column`, the owner's call 2026-12-08).
+    let out = b.pull();
+    assert!(focused(&out).is_empty(), "{out:?}");
     assert_eq!(
         b.on_screen(),
         vec![
@@ -288,15 +319,60 @@ fn consume_merges_the_neighbour_into_the_column_and_expel_splits_it_back_out() {
     );
 
     // And back out into its own column, at the default width, in the same place on the
-    // strip it came from.
+    // strip it came from - expelled from the window that came over.
+    b.press(DOWN);
     b.press(EXPEL);
     assert_eq!(b.on_screen(), apart);
+}
+
+/// **niri's `consume-or-expel-window-left`** (`Win+,`): the window the user is on goes into
+/// the column on its left, at the bottom, and keeps the focus; pressed again in a column
+/// of two it is expelled to its own column on the left, still focused.
+#[test]
+fn consume_or_expel_sends_the_users_window_into_the_neighbour_and_focus_follows_it() {
+    let mut b = Bench::with(2);
+    b.press(RIGHT);
+    let out = b.press(SEND_LEFT);
+    assert_eq!(focused(&out), Vec::<u64>::new(), "focus never left window 2: {out:?}");
+    assert_eq!(
+        b.on_screen(),
+        vec![
+            (1, Rect::new(0.0, 0.0, THIRD, VH / 2.0)),
+            (2, Rect::new(0.0, VH / 2.0, THIRD, VH / 2.0)),
+        ],
+        "window 2 joined column 1 at the bottom"
+    );
+    assert_eq!(focused(&b.press(UP)), vec![1], "and it is the column's focused window");
+    b.press(DOWN);
+
+    let out = b.press(SEND_LEFT);
+    assert!(focused(&out).is_empty(), "{out:?}");
+    assert_eq!(
+        b.on_screen(),
+        vec![(1, Rect::new(THIRD, 0.0, THIRD, VH)), (2, Rect::new(0.0, 0.0, THIRD, VH))],
+        "in a column of two it is expelled to the left instead"
+    );
+
+    // The right hand is the mirror.
+    let out = b.press(SEND_RIGHT);
+    assert!(focused(&out).is_empty(), "{out:?}");
+    assert_eq!(b.on_screen()[1].1, Rect::new(0.0, VH / 2.0, THIRD, VH / 2.0), "window 2 under window 1");
+}
+
+/// **Consuming leaves the focus where the user is** (niri's `consume-window-into-column`):
+/// the neighbour's window comes over, the user's own window keeps the focus.
+#[test]
+fn consume_leaves_the_focus_on_the_users_window() {
+    let mut b = Bench::with(2);
+    let out = b.pull();
+    assert!(focused(&out).is_empty(), "focus stays on window 1: {out:?}");
+    assert_eq!(focused(&b.press(DOWN)), vec![2], "the pulled window sits below it");
 }
 
 #[test]
 fn a_minimized_window_gives_its_band_of_the_column_to_the_ones_still_on_the_desktop() {
     let mut b = Bench::with(2);
-    b.press(CONSUME);
+    b.consume();
     let split = vec![
         (1, Rect::new(0.0, 0.0, THIRD, VH / 2.0)),
         (2, Rect::new(0.0, VH / 2.0, THIRD, VH / 2.0)),
@@ -357,7 +433,8 @@ fn the_round_trip_repeats_without_drifting() {
     let apart = b.on_screen();
 
     for _ in 0..3 {
-        b.press(CONSUME);
+        b.pull();
+        b.press(DOWN);
         b.press(EXPEL);
         // Expel left the focus on the window it pushed out, which is the right-hand
         // column; consuming again is counted from wherever the user is.
@@ -385,11 +462,12 @@ fn consume_takes_the_neighbours_focused_window_not_whatever_is_at_its_top() {
     let mut b = Bench::with(3);
     // Build [1] [2,3] with the neighbour focused on window 3, then pull from it.
     b.press(RIGHT);
-    b.press(CONSUME);
+    b.consume();
     b.press(LEFT);
-    let out = b.press(CONSUME);
+    let out = b.pull();
 
-    assert_eq!(focused(&out), vec![3], "the window the user could see came over");
+    assert!(focused(&out).is_empty(), "the focus stays on window 1: {out:?}");
+    assert_eq!(focused(&b.press(DOWN)), vec![3], "the window the user could see came over");
     assert_eq!(
         b.on_screen(),
         vec![
@@ -443,7 +521,7 @@ fn auto_heights_split_equally_and_a_fixed_share_takes_its_own_first() {
 #[test]
 fn a_column_gaining_a_window_disturbs_only_the_auto_ones() {
     let mut b = Bench::with(3);
-    b.press(CONSUME); // [1,2] [3]
+    b.consume(); // [1,2] [3]
     b.clock += 1;
     let at = b.clock;
     b.layout
@@ -452,7 +530,7 @@ fn a_column_gaining_a_window_disturbs_only_the_auto_ones() {
     // A third window arrives in the column. The fixed share holds its own; only the
     // autos give way.
     b.press(LEFT);
-    b.press(CONSUME);
+    b.consume();
     assert_eq!(
         b.on_screen(),
         vec![
@@ -670,7 +748,7 @@ fn a_window_sitting_on_its_own_floor_does_not_make_the_strip_write_forever() {
 #[test]
 fn a_window_taller_than_the_viewport_aligns_with_its_top_edge() {
     let mut b = Bench::with(2);
-    b.press(CONSUME);
+    b.consume();
     // A window that will not go below 1200 px in a 900 px viewport. "Fully in" is
     // unreachable, so the only thing it can mean is the top edge.
     b.refuse_height(2, 1200.0);
@@ -1264,7 +1342,7 @@ mod niri_drag {
     /// Windows 1 and 2 share a column, 3 stands alone; a press is down on 2's tile.
     fn pressed() -> (Bench, (f64, f64)) {
         let mut b = Bench::with(3);
-        b.press(CONSUME);
+        b.consume();
         b.layout.toggle_overview(2_000);
         let r = tiles(&b).into_iter().find(|t| t.0 == 2).unwrap().1;
         let at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -1626,7 +1704,7 @@ mod column_drag {
     /// Columns [1, 2] and [3]; a press is down on the plate of the second.
     fn pressed() -> (Bench, (f64, f64)) {
         let mut b = Bench::with(3);
-        b.press(CONSUME);
+        b.consume();
         b.layout.toggle_overview(2_000);
         let plate = b.layout.overview_rows().iter().flat_map(|r| r.columns.iter()).nth(1).unwrap().plate;
         let at = (plate.x + plate.w / 2.0, plate.y + plate.h / 2.0);
@@ -1842,7 +1920,7 @@ mod review_fixes {
     #[test]
     fn a_window_dropped_on_a_column_lands_in_the_slot_the_join_hint_showed() {
         let mut b = Bench::with(3);
-        b.press(CONSUME);
+        b.consume();
         b.layout.toggle_overview(2_000);
         let r = tile(&b, 3);
         let at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -1870,7 +1948,7 @@ mod review_fixes {
     #[test]
     fn a_move_resolving_to_the_same_target_publishes_no_new_hint_and_a_new_target_publishes_at_once() {
         let mut b = Bench::with(3);
-        b.press(CONSUME);
+        b.consume();
         b.layout.toggle_overview(2_000);
         let r = tile(&b, 3);
         let at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -2010,7 +2088,7 @@ mod review_fixes {
     fn a_tabbed_columns_tile_is_the_rectangle_under_the_tab_strip() {
         let mut b = Bench::with(2);
         b.layout.configure(&niriwin::model::config::Config::parse("[appearance]\ntab-strip = 24\n"), &[]);
-        b.press(CONSUME);
+        b.consume();
         b.press(Chord { vk: niriwin::model::input::VK_W, modifiers: WIN });
         b.layout.toggle_overview(2_000);
         let (standing, camera) = b.layout.overview_standing_pictures().remove(0);
@@ -2111,7 +2189,7 @@ mod thresholds_and_carry {
 
     fn pressed() -> (Bench, (f64, f64)) {
         let mut b = Bench::with(3);
-        b.press(CONSUME);
+        b.consume();
         b.layout.toggle_overview(2_000);
         let rows = b.layout.overview_rows();
         let r = rows.iter().flat_map(|r| &r.columns).flat_map(|c| &c.tiles).find(|t| t.id.0 == 2).unwrap().rect;
@@ -2123,7 +2201,7 @@ mod thresholds_and_carry {
     #[test]
     fn the_column_in_hand_is_published_at_nine_tenths_opacity() {
         let mut b = Bench::with(3);
-        b.press(CONSUME);
+        b.consume();
         b.layout.toggle_overview(2_000);
         let p = b.layout.overview_rows().iter().flat_map(|r| &r.columns).next().unwrap().plate;
         let at = (p.x + p.w / 2.0, p.y + p.h / 2.0);
@@ -3968,6 +4046,67 @@ fn a_flip_fades_over_about_a_tenth_of_a_second_and_motion_off_is_instant() {
     assert_eq!((off.size(), off.opacity()), ([400.0, 240.0], 230));
 }
 
+// The handover between a window and its picture (recordings of 2026-12-04): nothing blinks.
+
+#[test]
+fn a_hint_barely_on_screen_takes_its_new_place_at_once() {
+    // The seam under a frame not yet lifted, then the lift: the hint did not grow across the screen.
+    let (glide, fade) = (niriwin::model::spring::tuning(1.0, 0.0), (5_100.0, 1.0));
+    let mut h = niriwin::model::spring::HintGlide::new();
+    h.aim(Some([0.0, 0.0, 8.0, 400.0]), true, glide, fade);
+    h.step(1.0 / 120.0);
+    h.aim(Some([0.0, 0.0, 900.0, 400.0]), true, glide, fade);
+    assert_eq!(h.view(255).unwrap().0, (0, 0, 900, 400), "no glide from a place nobody saw");
+}
+
+#[test]
+fn the_dress_waits_for_the_picture_to_stop_changing_size() {
+    let (glide, fade) = (niriwin::model::spring::tuning(1.0, 0.0), (5_100.0, 1.0));
+    let mut t = niriwin::model::spring::ThumbGlide::lift([1000.0, 600.0], [400.0, 240.0], 230.0, true, glide, fade);
+    assert!(t.resizing(), "a frame drawn mid-shrink trails the picture");
+    for _ in 0..240 {
+        t.step(1.0 / 120.0);
+    }
+    assert!(!t.resizing());
+    t.aim([400.0, 240.0], 255.0, true, glide, fade);
+    assert!(!t.resizing(), "a fade alone is no resize");
+}
+
+#[test]
+fn a_landing_picture_arrives_opaque() {
+    let (glide, fade) = (niriwin::model::spring::tuning(1.0, 0.0), (5_100.0, 1.0));
+    let mut t = niriwin::model::spring::ThumbGlide::lift([400.0, 240.0], [400.0, 240.0], 230.0, true, glide, fade);
+    for _ in 0..120 {
+        t.step(1.0 / 120.0);
+    }
+    t.land(true, fade);
+    for _ in 0..24 {
+        t.step(1.0 / 120.0);
+    }
+    assert_eq!(t.opacity(), 255, "the window it hands over to is opaque");
+}
+
+#[test]
+fn a_withdrawn_picture_leaves_only_after_its_window_is_back() {
+    use niriwin::model::spring::{ThumbLeave, LEAVE_DEADLINE_MS};
+    let mut l = ThumbLeave::default();
+    for _ in 0..20 {
+        assert!(!l.step(true, 16.0), "the window is still hidden: the picture holds");
+    }
+    assert!(!l.step(false, 16.0), "the window just came back: not composed yet");
+    let mut frames = 1;
+    while !l.step(false, 16.0) {
+        frames += 1;
+    }
+    assert!((2..=6).contains(&frames), "a few frames after: {frames}");
+    let mut stuck = ThumbLeave::default();
+    let mut waited = 0.0;
+    while !stuck.step(true, 16.0) {
+        waited += 16.0;
+    }
+    assert!(waited <= LEAVE_DEADLINE_MS, "a window that never comes back cannot hold it forever");
+}
+
 #[test]
 fn the_projection_at_zoom_one_is_the_strip_and_a_camera_the_caller_moves_shifts_it() {
     let b = Bench::with(3);
@@ -3995,7 +4134,7 @@ fn a_monitor_with_no_overview_canvas_still_places_every_window() {
         desktop: DESKTOP,
         at_ms: 500,
     });
-    b.press(CONSUME);
+    b.consume();
     assert!(b.placed.contains_key(&WindowId(1)) && b.placed.contains_key(&WindowId(2)), "no window is dropped");
 }
 
@@ -4022,8 +4161,8 @@ fn the_drop_rule_holds_the_place_last_held_by_20_screen_px() {
 fn a_carry_with_the_pointer_above_the_work_area_still_joins_the_column_under_it() {
     use niriwin::model::events::{DragEndCause, PointerInput};
     let mut b = Bench::with(4);
-    b.press(CONSUME);
-    b.press(CONSUME);
+    b.consume();
+    b.consume();
     b.feed(DomainEvent::DragStarted { id: WindowId(4), at_ms: 2_000 });
     b.feed(DomainEvent::Pointer { input: PointerInput::Moved { x: 200.0, y: -30.0 }, at_ms: 2_001 });
     b.feed(DomainEvent::WindowObserved { attrs: attrs(4), frame: Rect::new(60.0, 100.0, 300.0, 300.0), minimized: false, monitor: MON, at_ms: 2_002 });

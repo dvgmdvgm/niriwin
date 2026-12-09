@@ -3,7 +3,6 @@
 //! cards, columns, tabs, selection and clicks are the old panel's, found here by name.
 //! The painting tests need a hardware Direct3D device, as the goldens do.
 
-use std::sync::Mutex;
 
 use niriwin::model::bar::{BarSnapshot, MediaBadge, OpensOn, PanelAnchor, PanelOpen, ShelfCard, ShelfGroup, ShelfPanel, ShelfView};
 use niriwin::model::config::{Config, ShelfButton};
@@ -17,7 +16,7 @@ use niriwin::shell::frame::shelf_ui::{self, Ctl};
 use niriwin::shell::frame::{self, Hit, Mon};
 use niriwin::shell::{bar, gpu::Gpu, shelf_panel};
 
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 
 fn card(id: u64, group: ShelfGroup, name: &str, detail: &str) -> ShelfCard {
     ShelfCard { id, group, name: name.into(), detail: detail.into(), preview: String::new(), badge: MediaBadge::None, code: vec![], swatch: None }

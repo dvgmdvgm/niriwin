@@ -87,8 +87,10 @@ The price of Alt: programs lose those Alt chords, such as Back and Forward on `A
 | `focus-window-down` | `Win+PageDown` | Focus the window below |
 | `move-window-up` | `Ctrl+Win+PageUp` | Move the window up in its column |
 | `move-window-down` | `Ctrl+Win+PageDown` | Move the window down in its column |
-| `consume-window-from-left` | `Win+Comma` | Pull the focused window of the left column into this one |
-| `consume-window-from-right` | `Win+Period` | Pull the focused window of the right column into this one |
+| `consume-or-expel-window-left` | `Win+Comma` | As in niri: send your window into the column on the left (it keeps the focus and, in a tabbed column, becomes the visible tab); in a column with others, push it out into a new column on the left |
+| `consume-or-expel-window-right` | `Win+Period` | The same to the right |
+| `consume-window-from-left` | — | Pull the focused window of the left column into this one; the focus stays on your window |
+| `consume-window-from-right` | — | Pull the focused window of the right column into this one; the focus stays on your window |
 | `expel-window-to-left` | `Win+Shift+Comma` | Push the window out into a new column on the left |
 | `expel-window-to-right` | `Win+Shift+Period` | Push the window out into a new column on the right |
 | `toggle-tabbed-mode` | `Win+W` | Show the column as [tabs](./Tabs.md), or back |

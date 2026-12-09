@@ -170,6 +170,9 @@ impl Curtains {
     /// monitor where something actually moves, with the full participant list.
     ///
     /// * `laid` - every window the model placed, with the rectangle it placed it at.
+    /// * `tucked` - the hidden tabs of every shown workspace, at their column's rectangle.
+    ///   One that was laid a pass ago has just been hidden, and slides under the visible
+    ///   tab fading out instead of blinking away (the launch video's "stack into tabs").
     /// * `moving` - whose target actually changed. Nothing moving means no curtain:
     ///   at rest the desktop is exactly real windows.
     /// * `excluded` - windows inside an open drag frame. The dragged window travels
@@ -190,6 +193,7 @@ impl Curtains {
     pub fn plan(
         &mut self,
         laid: &[(WindowId, MonitorId, Rect)],
+        tucked: &[(WindowId, MonitorId, Rect)],
         moving: &BTreeSet<WindowId>,
         excluded: &BTreeSet<WindowId>,
         ringed: Option<WindowId>,
@@ -217,6 +221,13 @@ impl Curtains {
             .chain(flown.keys().filter_map(|id| self.seen.get(id).map(|s| s.monitor)))
             // A workspace switch slides the desktop, windows or none.
             .chain(switched)
+            // A tab just hidden has its slide to show, whatever else stood still.
+            .chain(
+                tucked
+                    .iter()
+                    .filter(|(id, mon, _)| motion == Motion::Strip && self.last.get(id).is_some_and(|(m, _)| m == mon))
+                    .map(|(_, mon, _)| *mon),
+            )
             .collect();
         // **The screen a window is leaving is affected too**, and it is the only one
         // that can show the departure. Two cases and no third: a window sent to the
@@ -294,6 +305,8 @@ impl Curtains {
                     floating: false,
                     sticky: false,
                     opening: opens,
+                    tucking: false,
+                    opacity: 100,
                 });
             }
             // **A workspace switch carries each layer with its block.** A hidden layer was
@@ -310,6 +323,8 @@ impl Curtains {
                         floating: true,
                         sticky,
                         opening: false,
+                        tucking: false,
+                        opacity: 100,
                     });
                     on_strip.insert(*id);
                 }
@@ -324,6 +339,30 @@ impl Curtains {
                         floating: true,
                         sticky: false,
                         opening: false,
+                        tucking: false,
+                        opacity: 100,
+                    });
+                    on_strip.insert(*id);
+                }
+            }
+            // **A window just hidden as a tab tucks under the visible one.** Only along the
+            // strip - a workspace switch slides whole blocks, hidden tabs and all - and only
+            // a window laid here a pass ago: `last` forgets it below, so it tucks once.
+            if motion == Motion::Strip {
+                for (id, mon, to) in tucked {
+                    let Some((was, from)) = self.last.get(id) else { continue };
+                    if *mon != monitor || *was != monitor || excluded.contains(id) {
+                        continue;
+                    }
+                    participants.push(Participant {
+                        id: *id,
+                        from: *from,
+                        to: *to,
+                        floating: false,
+                        sticky: false,
+                        opening: false,
+                        tucking: true,
+                        opacity: 100,
                     });
                     on_strip.insert(*id);
                 }
@@ -352,6 +391,8 @@ impl Curtains {
                     floating: true,
                     sticky: false,
                     opening: false,
+                    tucking: false,
+                    opacity: 100,
                 });
             }
             // **The workspace the user just left, leaving as a block.** Its windows are
@@ -376,6 +417,8 @@ impl Curtains {
                         floating: false,
                         sticky: false,
                         opening: false,
+                        tucking: false,
+                        opacity: 100,
                     });
                 }
             }
@@ -402,6 +445,11 @@ impl Curtains {
         let gone: Vec<WindowId> = self.seen.keys().filter(|id| !laid.iter().any(|(w, _, _)| w == *id)).copied().collect();
         for id in gone {
             self.last.remove(&id);
+        }
+        // A hidden tab has no strip rectangle: shown again, it appears in place rather than
+        // flying from wherever it stood before it was hidden.
+        for (id, _, _) in tucked {
+            self.last.remove(id);
         }
         for (id, mon, rect) in laid {
             self.last.insert(*id, (*mon, *rect));

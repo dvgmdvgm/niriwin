@@ -4,7 +4,7 @@
 //! failing case writes `<name>.actual.png` and `<name>.diff.png` (differing pixels red) beside its
 //! golden.
 //!
-//! `NIRIWIN_GOLDEN=update cargo test --test shell_golden` rewrites the goldens.
+//! `NIRIWIN_GOLDEN=update cargo test --test it shell_golden::` rewrites the goldens.
 //! Needs a hardware Direct3D device, as the program does (the test fails saying so without).
 
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use niriwin::shell::frame::{self, Mon};
 use niriwin::shell::{bar, gpu::Gpu, media_art, picture};
 
 /// One test draws at a time: the bar's and the Frame's state are the program's.
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 
 const BAR_W: i32 = 1600;
 

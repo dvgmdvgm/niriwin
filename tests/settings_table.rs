@@ -12,7 +12,7 @@ use niriwin::model::config::Config;
 use niriwin::model::settings::{
     apply_preset, detect_preset, edit, entries, kind_of, preset_edits, save, saved_keys,
     value_of, Dirty, Kind, PresetAxis, PresetUndo, Row, Val, Value, CANCEL, CARDS, CHROME, COLOURS,
-    COLUMNS, CONTENT_DRAG, CORNER_EFFECTS, DENSITY, FLOATING, FOCUS, FRAME, HOT_CORNERS, KEYBOARD, MOTION,
+    COLUMNS, CONTENT_DRAG, CORNER_EFFECTS, DENSITY, FLOATING, FOCUS, FRAME, OPACITY, HOT_CORNERS, KEYBOARD, MOTION,
     MOTION_OVERVIEW, MOTION_STRIP, MOTION_SYSTEM, MOTION_WORKSPACES, MOUSE, NAMED_COLUMNS, NAMED_WORKSPACES, OVERVIEW,
     OVERVIEW_MOUSE, PALETTE, PROGRAM, SHELF, SHELL, STRIP, WORKSPACES,
 };
@@ -143,15 +143,15 @@ fn a_walker_over_the_table_reaches_every_card_in_the_section_map_order() {
     // Appearance, Layout, Workspaces, Motion, Overview, Shelf, Input, Program - then the Bar
     // tab's three cards and the Shell tab's seven.
     assert_eq!(
-        &CARDS[..25],
+        &CARDS[..26],
         &[
-            PALETTE, COLOURS, FOCUS, CHROME, DENSITY, STRIP, COLUMNS, FLOATING, WORKSPACES, NAMED_WORKSPACES,
+            PALETTE, COLOURS, FOCUS, OPACITY, CHROME, DENSITY, STRIP, COLUMNS, FLOATING, WORKSPACES, NAMED_WORKSPACES,
             NAMED_COLUMNS, MOTION, MOTION_STRIP, MOTION_WORKSPACES, MOTION_OVERVIEW, MOTION_SYSTEM, OVERVIEW,
             HOT_CORNERS, CORNER_EFFECTS, OVERVIEW_MOUSE, SHELF, MOUSE, KEYBOARD, CONTENT_DRAG, PROGRAM,
         ]
     );
-    assert_eq!(&CARDS[25..28], &niriwin::model::settings::BAR_CARDS);
-    assert_eq!(&CARDS[28..], &niriwin::model::settings::SHELL_CARDS);
+    assert_eq!(&CARDS[26..29], &niriwin::model::settings::BAR_CARDS);
+    assert_eq!(&CARDS[29..], &niriwin::model::settings::SHELL_CARDS);
 }
 
 /// Every key on the card the section map names, in the order it names them.
@@ -171,6 +171,7 @@ fn each_key_sits_on_the_card_of_the_section_map_under_its_old_id() {
             ],
         ),
         (FOCUS, vec!["appearance.ring", "appearance.floating-ring", "appearance.sticky-ring"]),
+        (OPACITY, vec!["window.active-opacity", "window.inactive-opacity"]),
         (CHROME, vec!["appearance.tab-strip", "window.corners"]),
         (DENSITY, vec!["presets.density"]),
         (
@@ -709,7 +710,7 @@ fn the_motion_demo_travels_on_the_programs_own_spring() {
 
     // Frame for frame, the spring the strip moves on.
     let m = &motion_presets()[3];
-    let mut s = Spring::<1>::new([0.0], [DEMO_TRAVEL], tuning(m.speed as f32, m.bounce as f32));
+    let mut s = Spring::<1>::new([0.0], [DEMO_TRAVEL], tuning(m.strip.speed as f32, m.strip.bounce as f32));
     for (n, at) in paths[3].iter().take(10).enumerate() {
         s.step(DEMO_FRAME);
         assert_eq!(*at, s.pos()[0] / DEMO_TRAVEL, "frame {n}");

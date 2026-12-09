@@ -298,6 +298,12 @@ fn ours(input: PointerInput, pt: POINT) -> bool {
     if !mod_held && matches!(input, PointerInput::Wheel { .. }) {
         mod_released(0);
     }
+    // **A window carried into overview from the strip** keeps the OS move loop running, and that
+    // loop's window, not overview's, hears the wheel: taken here and given to the picture.
+    if matches!(input, PointerInput::Wheel { .. } | PointerInput::Zoom { .. }) && keyboard::overview_open() && frame_open() {
+        crate::shell::overview_ui::wheel(input, f64::from(pt.x), f64::from(pt.y));
+        return true;
+    }
     let taken = RMB_TAKEN.load(Ordering::Relaxed);
 
     let v = pointer::verdict_buttons(mod_held, taken, MMB_TAKEN.load(Ordering::Relaxed), LMB_HELD.load(Ordering::Relaxed), frame_open(), input);

@@ -18,7 +18,7 @@ use niriwin::model::actions::Action;
 use niriwin::model::attrs::{WindowAttrs, WS_CAPTION, WS_THICKFRAME};
 use niriwin::model::config::Config;
 use niriwin::model::events::{
-    Chord, DomainEvent, DragEndCause, MonitorDesc, OverlayEvent, OverlaySurface, PointerPhase,
+    Chord, DomainEvent, DragEndCause, MonitorDesc, OverlayEvent, OverlaySurface, PointerInput, PointerPhase,
 };
 use niriwin::model::geom::Rect;
 use niriwin::model::ids::{MonitorId, WindowId};
@@ -132,7 +132,9 @@ impl Bench {
         b.born(1, 0.0, 1);
         b.born(2, 500.0, 2);
         b.focus(1, 10);
-        b.press(Action::ConsumeWindowFromRight, 20);
+        // The right-hand neighbour joins this column, focused: one step right, then sent left.
+        b.press(Action::FocusColumnRight, 20);
+        b.press(Action::ConsumeOrExpelWindowLeft, 20);
         // Consuming makes the taken window the column's focus, so this puts it back on
         // the first tab - which is only so that the assertions below name tab 0 and
         // window 1 as the same thing.
@@ -239,22 +241,25 @@ impl Bench {
         self.ring().map(|(_, rect, _)| rect)
     }
 
-    /// **The tab strip, as one fact about the whole program**, and for the ring's
-    /// reason: the strip follows focus, there is one focus, so a second strip anywhere
-    /// on the desktop is the failure itself and not a detail of a caller's assertion.
-    fn strip(&self) -> Option<(MonitorId, Rect, Vec<WindowId>, usize)> {
-        let mut found: Vec<(MonitorId, Rect, Vec<WindowId>, usize)> = Vec::new();
+    /// Every published strip: monitor, rectangle, tabs, active index, focused.
+    fn strips(&self) -> Vec<(MonitorId, Rect, Vec<WindowId>, usize, bool)> {
+        let mut found = Vec::new();
         for (mon, hints) in &self.overlays {
             for h in hints {
-                if let OverlayHint::TabStrip { rect, tabs, active, .. } = h {
-                    found.push((*mon, *rect, tabs.clone(), *active));
+                if let OverlayHint::TabStrip { rect, tabs, active, focused, .. } = h {
+                    found.push((*mon, *rect, tabs.clone(), *active, *focused));
                 }
             }
         }
-        assert!(
-            found.len() < 2,
-            "more than one tab strip in the program: {found:?}"
-        );
+        found
+    }
+
+    /// **The focused column's tab strip**: there is one focus, so a second `focused`
+    /// strip anywhere on the desktop is the failure itself. Unfocused strips are
+    /// [`Bench::strips`]'s.
+    fn strip(&self) -> Option<(MonitorId, Rect, Vec<WindowId>, usize)> {
+        let mut found: Vec<_> = self.strips().into_iter().filter(|s| s.4).map(|(m, r, t, a, _)| (m, r, t, a)).collect();
+        assert!(found.len() < 2, "more than one focused tab strip in the program: {found:?}");
         found.pop()
     }
 
@@ -710,7 +715,9 @@ fn the_strip_takes_its_height_from_the_tabbed_column_and_from_no_other() {
     plain.born(1, 0.0, 1);
     plain.born(2, 500.0, 2);
     plain.focus(1, 10);
-    plain.press(Action::ConsumeWindowFromRight, 20);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    plain.press(Action::FocusColumnRight, 20);
+    plain.press(Action::ConsumeOrExpelWindowLeft, 20);
     plain.settle(100);
 
     assert_eq!(
@@ -737,7 +744,9 @@ fn no_strip_above_a_non_tabbed_column_of_many_windows() {
     b.born(1, 0.0, 1);
     b.born(2, 500.0, 2);
     b.focus(1, 10);
-    b.press(Action::ConsumeWindowFromRight, 20);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight, 20);
+    b.press(Action::ConsumeOrExpelWindowLeft, 20);
     b.settle(100);
     assert_eq!(
         b.striped(),
@@ -794,7 +803,9 @@ fn expelling_the_last_neighbour_out_of_a_tabbed_column_takes_the_strip_with_it()
     );
 
     // Back to two, off the very mode the expel left standing.
-    b.press(Action::ConsumeWindowFromRight, 240);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight, 240);
+    b.press(Action::ConsumeOrExpelWindowLeft, 240);
     b.settle(250);
     assert!(
         b.striped().is_some(),
@@ -944,7 +955,9 @@ fn the_ring_and_the_strip_are_two_tenants_of_one_list() {
     b.born(1, 0.0, 1);
     b.born(2, 500.0, 2);
     b.focus(1, 10);
-    b.press(Action::ConsumeWindowFromRight, 20);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight, 20);
+    b.press(Action::ConsumeOrExpelWindowLeft, 20);
     b.press(Action::FocusWindowUp, 25);
     b.press(Action::ToggleTabbed, 30);
     b.settle(100);
@@ -1254,8 +1267,12 @@ impl Bench {
         b.born(2, 500.0, 2);
         b.born(3, 900.0, 3);
         b.focus(1, 10);
-        b.press(Action::ConsumeWindowFromRight, 20);
-        b.press(Action::ConsumeWindowFromRight, 21);
+        // The right-hand neighbour joins this column, focused: one step right, then sent left.
+        b.press(Action::FocusColumnRight, 20);
+        b.press(Action::ConsumeOrExpelWindowLeft, 20);
+        // The right-hand neighbour joins this column, focused: one step right, then sent left.
+        b.press(Action::FocusColumnRight, 21);
+        b.press(Action::ConsumeOrExpelWindowLeft, 21);
         b.press(Action::FocusWindowUp, 25);
         b.press(Action::FocusWindowUp, 26);
         b.press(Action::ToggleTabbed, 30);
@@ -1376,4 +1393,213 @@ fn a_tabbed_column_of_only_minimized_windows_stays_collapsed() {
     b.settle(600);
     assert_eq!(b.strip(), None, "no strip over a collapsed column");
     assert_eq!(b.target(3).x, 0.0, "the plain column closed over the collapsed one");
+}
+
+// ---------------------------------------------------------------------------------------
+// Every tabbed column shows its strip, focused or not (spec tab-strip-every-column)
+// ---------------------------------------------------------------------------------------
+
+impl Bench {
+    /// Two tabbed columns of two windows each (1+2, 3+4); focus ends in the second.
+    fn two_tabbed() -> Bench {
+        let mut b = Bench::tabbed();
+        b.born(3, 900.0, 200);
+        b.born(4, 1300.0, 201);
+        b.focus(3, 210);
+        b.press(Action::FocusColumnRight, 220);
+        b.press(Action::ConsumeOrExpelWindowLeft, 220);
+        b.press(Action::FocusWindowUp, 225);
+        b.press(Action::ToggleTabbed, 230);
+        b.settle(300);
+        b
+    }
+
+    /// The `focused` flag of every strip, by the first tab it carries.
+    fn flags(&self) -> Vec<(WindowId, bool)> {
+        let mut f: Vec<_> = self.strips().into_iter().map(|(_, _, t, _, foc)| (t[0], foc)).collect();
+        f.sort();
+        f
+    }
+
+    fn strip_of(&self, first: u64) -> (Rect, Vec<WindowId>) {
+        let (_, r, t, _, _) = self.strips().into_iter().find(|s| s.2[0] == WindowId(first)).expect("that column's strip");
+        (r, t)
+    }
+}
+
+#[test]
+fn both_tabbed_columns_publish_a_strip_and_exactly_the_focused_ones_is_flagged() {
+    let mut b = Bench::two_tabbed();
+    assert_eq!(b.flags(), vec![(WindowId(1), false), (WindowId(3), true)]);
+    b.focus(1, 400);
+    b.settle(500);
+    assert_eq!(b.flags(), vec![(WindowId(1), true), (WindowId(3), false)], "the flags flip, no strip goes");
+}
+
+#[test]
+fn a_click_on_an_unfocused_strips_tab_focuses_that_window_and_column() {
+    let mut b = Bench::two_tabbed();
+    let (rect, _) = b.strip_of(1);
+    let out = b.click((rect.x + rect.w * 0.75, rect.y + rect.h / 2.0), 400);
+    assert!(out.iter().any(|i| matches!(i, PlacementIntent::Focus { id } if *id == WindowId(2))), "{out:?}");
+    b.settle(500);
+    assert_eq!(b.flags(), vec![(WindowId(1), true), (WindowId(3), false)]);
+}
+
+#[test]
+fn a_drag_of_an_unfocused_strip_drags_its_own_column() {
+    let mut b = Bench::two_tabbed();
+    let (rect, _) = b.strip_of(1);
+    let y = rect.y + rect.h / 2.0;
+    b.overlay(PointerPhase::Down, (rect.x + 10.0, y), 400);
+    b.overlay(PointerPhase::Moved, (rect.x + 10.0 + DRAG_PX + 1.0, y), 410);
+    assert!(b.seam().is_some(), "past the threshold the press is the column's handle");
+    // Drop past the second column: column 1 moves behind column 3.
+    let (r3, _) = b.strip_of(3);
+    b.overlay(PointerPhase::Up, (r3.x + r3.w + 5.0, y), 420);
+    b.settle(600);
+    assert!(b.target(1).x > b.target(3).x, "the dragged column is now to the right of the other");
+}
+
+#[test]
+fn an_unfocused_strip_publishes_its_minimized_flags_and_a_click_on_a_dimmed_tab_restores() {
+    let mut b = Bench::two_tabbed();
+    b.minimized(2, true, 400);
+    b.settle(500);
+    let dimmed: Vec<Vec<bool>> = b
+        .overlays
+        .values()
+        .flatten()
+        .filter_map(|h| match h {
+            OverlayHint::TabStrip { minimized, column, .. } if *column == WindowId(1) => Some(minimized.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dimmed, vec![vec![false, true]]);
+    let (rect, _) = b.strip_of(1);
+    let out = b.click((rect.x + rect.w * 0.75, rect.y + rect.h / 2.0), 600);
+    assert_eq!(restored(&out), vec![WindowId(2)], "{out:?}");
+}
+
+#[test]
+fn the_curtain_keys_strip_windows_by_monitor_and_column() {
+    use niriwin::shell::tab_strip::strip_plan;
+    let (a, b) = (MonitorId(1), MonitorId(2));
+    let w = |n| WindowId(n);
+    let held = [(a, w(1)), (a, w(3)), (b, w(7))];
+    // Column 1 kept, 5 appears, 3 is gone; the other monitor's strip is not this call's.
+    assert_eq!(strip_plan(&held, a, &[w(1), w(5)]), vec![w(3)]);
+    // The same column on another monitor is another window.
+    assert_eq!(strip_plan(&held, b, &[w(1), w(7)]), vec![]);
+    // A monitor that publishes nothing loses all its own.
+    assert_eq!(strip_plan(&held, a, &[]), vec![w(1), w(3)]);
+}
+
+const SECOND: MonitorId = MonitorId(2);
+
+impl Bench {
+    /// A second monitor beside the first: `left` puts it across the left seam, else the right.
+    fn neighbour(&mut self, left: bool, at_ms: u64) {
+        let x = if left { -1200.0 } else { 1200.0 };
+        let mut all = monitors();
+        all.push(MonitorDesc {
+            id: SECOND,
+            bounds: Rect::new(x, 0.0, 1200.0, 940.0),
+            work_area: Rect::new(x, 0.0, 1200.0, 900.0),
+            scale: 1.0,
+            primary: false,
+            key: None,
+        });
+        let desktop = Rect::new(x.min(0.0), 0.0, 2400.0, 940.0);
+        self.feed(DomainEvent::Topology { monitors: all, desktop, at_ms });
+    }
+
+    /// Two windows stacked into one tabbed column on the second (right-hand) monitor.
+    fn tabbed_on_second(&mut self, at_ms: u64) {
+        for id in [11u64, 12] {
+            self.feed(DomainEvent::WindowObserved {
+                attrs: attrs(id, WS_THICKFRAME | WS_CAPTION),
+                frame: Rect::new(1200.0 + (id - 11) as f64 * 500.0, 100.0, 400.0, 600.0),
+                minimized: false,
+                monitor: SECOND,
+                at_ms: at_ms + id,
+            });
+        }
+        self.feed(DomainEvent::FocusObserved { id: WindowId(11), monitor: SECOND, has_owner: false, at_ms: at_ms + 20 });
+        self.press(Action::FocusColumnRight, at_ms + 21);
+        self.press(Action::ConsumeOrExpelWindowLeft, at_ms + 22);
+        self.press(Action::FocusWindowUp, at_ms + 23);
+        self.press(Action::ToggleTabbed, at_ms + 24);
+        self.settle(at_ms + 30);
+    }
+}
+
+#[test]
+fn a_fullscreen_column_loses_its_strip_and_its_neighbours_keep_theirs() {
+    let mut b = Bench::two_tabbed();
+    b.focus(1, 400);
+    b.press(Action::FullscreenWindow, 410);
+    b.settle(600);
+    // The fullscreen column fills the viewport, so its neighbour is scrolled out and has none
+    // either; the gate is per column, which the two-column test above shows.
+    assert!(b.flags().iter().all(|(c, _)| *c != WindowId(1)), "{:?}", b.flags());
+
+    // A tabbed column on another monitor is another viewport: it keeps its strip.
+    let mut b = Bench::tabbed();
+    b.neighbour(false, 100);
+    b.tabbed_on_second(200);
+    assert!(b.flags().iter().any(|f| f.0 == WindowId(11)), "{:?}", b.flags());
+    b.focus(1, 400);
+    b.press(Action::FullscreenWindow, 410);
+    b.settle(600);
+    assert_eq!(b.flags().iter().map(|f| f.0).collect::<Vec<_>>(), vec![WindowId(11)], "{:?}", b.flags());
+}
+
+#[test]
+fn an_unfocused_column_has_no_strip_on_an_inactive_workspace_scrolled_out_or_in_overview() {
+    // Another workspace nobody is looking at.
+    let mut b = Bench::two_tabbed();
+    b.born(5, 1700.0, 400);
+    b.focus(5, 410);
+    b.press(Action::MoveWindowToWorkspaceDown, 420);
+    b.settle(500);
+    assert!(b.strips().is_empty(), "{:?}", b.strips());
+    b.press(Action::WorkspaceUp, 600);
+    b.settle(700);
+    assert_eq!(b.flags().len(), 2, "back up, both columns show theirs again");
+
+    // Scrolled fully out of the viewport: the focused column takes the whole area.
+    let mut b = Bench::two_tabbed();
+    b.press(Action::ToggleFullWidth, 400);
+    b.settle(500);
+    assert_eq!(b.flags(), vec![(WindowId(3), true)], "the unfocused neighbour is out of sight: {:?}", b.flags());
+
+    // Overview draws the model, spines and all, and no strip.
+    let mut b = Bench::two_tabbed();
+    b.press(Action::ToggleOverview, 400);
+    assert!(b.strips().is_empty(), "{:?}", b.strips());
+}
+
+#[test]
+fn a_column_peeking_over_an_inner_seam_has_its_strip_cut_where_the_ring_is() {
+    let mut b = Bench::two_tabbed();
+    b.neighbour(true, 400);
+    // Two plain columns more, so the strip of columns is wider than the viewport, then the
+    // wheel: the tabbed columns slide left over the seam, a little at a time.
+    b.born(5, 1700.0, 410);
+    b.born(6, 2100.0, 411);
+    b.settle(450);
+    for (i, at_ms) in (500..).step_by(10).take(5).enumerate() {
+        let input = if i == 0 {
+            PointerInput::Moved { x: 600.0, y: 400.0 }
+        } else {
+            PointerInput::Wheel { shift: false, horizontal: true, delta: 50 }
+        };
+        b.feed(DomainEvent::Pointer { input, at_ms });
+    }
+    b.settle(600);
+    let over: Vec<_> = b.strips().into_iter().filter(|s| s.1.x < 0.0 || s.1.right() > 1200.0).collect();
+    assert!(over.is_empty(), "no strip hangs over the neighbouring monitor: {over:?}");
+    let edge: Vec<_> = b.strips().into_iter().filter(|s| s.1.x == 0.0 && s.1.w < THIRD).collect();
+    assert_eq!(edge.len(), 1, "a peeking column wears the visible part of its strip: {:?}", b.strips());
 }

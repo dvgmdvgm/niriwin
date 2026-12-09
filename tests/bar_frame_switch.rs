@@ -5,7 +5,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 /// The tests share the frame's one global state; they take turns.
-static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+use crate::PROGRAM as TURN;
 
 /// The Bar layout off and on, and to the Frame and back, applied live, never waits on itself
 /// (no monitor has been read, so no window is made).

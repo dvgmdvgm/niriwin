@@ -3,7 +3,6 @@
 //! `tests/config_ui_shell_mock.rs` does), and a slot row lights its button on the mouse diagram.
 
 use std::rc::Rc;
-use std::sync::Mutex;
 
 use i_slint_backend_testing::ElementHandle;
 use niriwin::model::bar_style::TokenVal;
@@ -17,7 +16,7 @@ use slint::platform::WindowEvent;
 use slint::{ComponentHandle, LogicalPosition};
 
 /// The painter's state is the program's: one test draws at a time.
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 
 fn window() -> ConfigWindow {
     i_slint_backend_testing::init_no_event_loop();

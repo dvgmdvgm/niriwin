@@ -3,7 +3,6 @@
 //! bottom, vertical on the sides), records its own hit box, and answers presses with its slots.
 //! Needs a hardware Direct3D device, as the program does.
 
-use std::sync::Mutex;
 
 use niriwin::model::actions::Action;
 use niriwin::model::bar::{pill, BarSnapshot, ShelfView};
@@ -16,7 +15,7 @@ use niriwin::shell::bar_data::{self, Data, Media};
 use niriwin::shell::frame::{self, LocalTime};
 use niriwin::shell::gpu::Gpu;
 
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 const W: i32 = 1000;
 const H: i32 = 700;
 const T: i32 = 60;
@@ -43,6 +42,8 @@ fn snap(monitor: MonitorId) -> BarSnapshot {
 }
 
 const SIDES: [&str; 3] = ["left", "right", "bottom"];
+// The monitors here are numbered from 61000: a monitor's widget state outlives a test, and in the one
+// test process `shell_golden` draws on 13xx and 14xx after these clicks.
 
 /// The Bar layout with `widgets` (a TOML list body) on `side`, drawn once; the pixels.
 fn draw(gpu: &Gpu, monitor: u64, side: &str, widgets: &str) -> Vec<u8> {
@@ -112,7 +113,7 @@ fn a_widget_on_each_edge_is_drawn_by_the_preset_painter_in_its_band_with_a_hit_b
     let gpu = gpu();
     for (n, side) in SIDES.iter().enumerate() {
         for kind in ["clock", "media", "workspaces", "sysmon", "quick-settings"] {
-            let monitor = 1000 + (n * 10) as u64 + kind.len() as u64;
+            let monitor = 61000 + (n * 10) as u64 + kind.len() as u64;
             let p = draw(&gpu, monitor, side, &format!("{{ kind = \"{kind}\", zone = \"center\" }}"));
             let r = rect_on(monitor, side).unwrap_or_else(|| panic!("{kind} on {side}: no hit box in its band"));
             assert!(inked(&p, r), "{kind} on {side} drew nothing");
@@ -126,7 +127,7 @@ fn a_widget_with_no_icon_shows_a_glyph_on_every_edge() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let gpu = gpu();
     for (n, side) in SIDES.iter().enumerate() {
-        let monitor = 1200 + n as u64;
+        let monitor = 61200 + n as u64;
         let p = draw(&gpu, monitor, side, "{ kind = \"custom\", zone = \"center\", command = \"x\" }");
         let r = rect_on(monitor, side).expect("a hit box");
         assert!(inked(&p, r), "an icon-less button on {side} is blank");
@@ -139,7 +140,7 @@ fn every_button_and_the_wheel_on_a_widget_of_each_edge_do_what_its_slots_say() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let gpu = gpu();
     for (n, side) in SIDES.iter().enumerate() {
-        let monitor = 1300 + n as u64;
+        let monitor = 61300 + n as u64;
         draw(
             &gpu,
             monitor,
@@ -167,7 +168,7 @@ fn an_unbound_click_on_a_workspace_pill_lands_on_it_on_every_edge() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let gpu = gpu();
     for (n, side) in SIDES.iter().enumerate() {
-        let monitor = 1400 + n as u64;
+        let monitor = 61400 + n as u64;
         draw(&gpu, monitor, side, "{ kind = \"workspaces\", zone = \"center\" }");
         let id = MonitorId(monitor);
         let r = rect_on(monitor, side).expect("a hit box");

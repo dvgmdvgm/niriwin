@@ -335,6 +335,11 @@ pub fn set_overview_open(open: bool) {
     OVERVIEW_OPEN.store(open, Ordering::Relaxed);
 }
 
+/// Whether overview is up, for the mouse hook.
+pub fn overview_open() -> bool {
+    OVERVIEW_OPEN.load(Ordering::Relaxed)
+}
+
 /// Told by the pump after every event: whether the model has a content drag open.
 /// **A key overview's own window received**: the foreground is overview's while it is up,
 /// so a bare overview key the hook let through (removed by Windows, or a stale modifier
@@ -389,6 +394,53 @@ pub fn recorded() -> Option<Chord> {
     }
 }
 
+/// **Diagnostics for "binds die inside overview"** (the owner's report, 2026-12-05: after a
+/// while Win+A inside overview opens Windows' Quick Settings instead of closing it). Keys
+/// the callback saw while overview was up, and the ones it let through with the state that
+/// decided it. Written by the callback without waiting, logged by this thread on its tick.
+static OVERVIEW_SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// `(vk, modifiers, LLKHF flags, ours_foreground, inhibits)` of each key let through.
+static OVERVIEW_PASSED: Mutex<Vec<[u32; 5]>> = Mutex::new(Vec::new());
+
+fn note_overview_pass(k: &KBDLLHOOKSTRUCT) {
+    // try_lock: the callback never waits; a lost note costs nothing.
+    if let Ok(mut v) = OVERVIEW_PASSED.try_lock() {
+        if v.len() < 64 {
+            v.push([
+                k.vkCode,
+                modifiers_now(),
+                k.flags.0,
+                OURS_FOREGROUND.load(Ordering::Relaxed) as u32,
+                FOREGROUND_INHIBITS.load(Ordering::Relaxed) as u32,
+            ]);
+        }
+    }
+}
+
+/// One line per tick while overview is up: how many keys reached the hook, and why each
+/// let-through one was not ours. Silence while keys are pressed means the hook was not called.
+fn log_overview(log: &mut log::Log) {
+    let seen = OVERVIEW_SEEN.swap(0, Ordering::Relaxed);
+    let passed = match OVERVIEW_PASSED.lock() {
+        Ok(mut v) => std::mem::take(&mut *v),
+        Err(e) => std::mem::take(&mut *e.into_inner()),
+    };
+    if seen == 0 && passed.is_empty() {
+        if OVERVIEW_OPEN.load(Ordering::Relaxed) {
+            log.line("overview: no key reached the hook this tick");
+        }
+        return;
+    }
+    log.line(&format!("overview: {seen} key(s) reached the hook, {} let through", passed.len()));
+    for [vk, mods, flags, ours, inhibits] in passed {
+        log.line(&format!(
+            "overview let through vk=0x{vk:02X} mods={mods} injected={} ours_fg={ours} inhibits={inhibits}",
+            flags & LLKHF_INJECTED.0 != 0
+        ));
+    }
+}
+
 /// The hook's own thread: install, pump, and reinstall forever.
 fn hook_thread(dir: PathBuf) {
     let mut log = log::Log::open(&dir, "keyboard");
@@ -410,6 +462,7 @@ fn hook_thread(dir: PathBuf) {
         if msg.message != WM_TIMER {
             continue;
         }
+        log_overview(&mut log);
         // The simulated silent removal: unhook and leave it off for one tick, so the
         // log shows the gap and the next tick shows the repair.
         if sentinel.exists() {
@@ -487,10 +540,17 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 KEY_PRESSED.store(true, Ordering::Relaxed);
                 overlay::wake();
             }
+            let watched = down && OVERVIEW_OPEN.load(Ordering::Relaxed) && !is_modifier(k.vkCode);
+            if watched {
+                OVERVIEW_SEEN.fetch_add(1, Ordering::Relaxed);
+            }
             if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ours(k).is_some() {
                 // A chord of ours may move the foreground, and `hold-focus` lets it.
                 note_switch();
                 return LRESULT(1);
+            }
+            if watched {
+                note_overview_pass(k);
             }
         }
     }

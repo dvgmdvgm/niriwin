@@ -392,9 +392,12 @@ fn flew(out: &[PlacementIntent], id: u64) -> bool {
 /// Windows 1-3 in one column, then window `id` carried and handed over.
 fn stacked(id: u64) -> Bench {
     let mut b = Bench::new(false);
-    let consume = niriwin::model::events::Chord { vk: niriwin::model::input::VK_OEM_PERIOD, modifiers: niriwin::model::input::WIN };
+    // Each next window steps right and is sent into the column on its left (`Win+,`).
+    let step = niriwin::model::events::Chord { vk: niriwin::model::input::VK_RIGHT, modifiers: niriwin::model::input::WIN };
+    let send = niriwin::model::events::Chord { vk: niriwin::model::input::VK_OEM_COMMA, modifiers: niriwin::model::input::WIN };
     for at_ms in [101, 102] {
-        b.feed(DomainEvent::Key { chord: consume, at_ms });
+        b.feed(DomainEvent::Key { chord: step, at_ms });
+        b.feed(DomainEvent::Key { chord: send, at_ms });
     }
     b.carry(id);
     b.chord();
@@ -867,4 +870,16 @@ fn a_release_the_overview_surface_reports_while_a_column_is_handed_is_the_column
     assert!(b.layout.overview_open(), "a drop is not a click on a tile");
     assert_eq!(b.window_ids(A, 1), vec![vec![3]]);
     assert_eq!(b.window_ids(A, 0), vec![vec![1], vec![2]]);
+}
+
+#[test]
+fn the_arrows_walk_the_workspaces_while_a_handed_window_is_in_hand() {
+    let mut b = Bench::new(false);
+    b.carry(3);
+    b.corner();
+    let at_ms = b.tick();
+    b.feed(DomainEvent::Key { chord: niriwin::model::input::chord(0, niriwin::model::input::VK_DOWN), at_ms });
+    esc(&mut b);
+    assert!(b.layout.overview_open());
+    assert_eq!(b.layout.overview_rows().iter().find(|r| r.selected).map(|r| r.workspace), Some(1), "Down moved to the next workspace");
 }

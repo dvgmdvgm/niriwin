@@ -92,8 +92,10 @@ pub(crate) fn single(id: WindowId) -> Column {
 }
 
 /// **Consume**: the neighbouring column's focused window joins the focused column at
-/// the bottom and becomes the column's focused window. The neighbour collapses by the
-/// normal rule when it loses its last window.
+/// the bottom, and **the focus stays where the user is** - on the column's own focused
+/// window, which in a tabbed column stays the visible tab while the newcomer tucks under
+/// it (the owner's call, 2026-12-08; niri's `consume-window-into-column` does the same).
+/// The neighbour collapses by the normal rule when it loses its last window.
 ///
 /// Its *focused* window rather than its first: an over-tall neighbour may have its
 /// first window scrolled off the top, and pulling in a window the user cannot see
@@ -120,7 +122,29 @@ pub(crate) fn consume(strip: &mut Vec<Column>, idx: usize, left: bool) -> Option
             at -= 1;
         }
     }
-    merge(strip, at, taken).map(|w| (w, at))
+    let kept = strip.get(at)?.focus;
+    let w = merge(strip, at, taken)?;
+    // Joined at the bottom, so the index of the window the user was on is unchanged.
+    strip[at].focus = kept;
+    Some((w, at))
+}
+
+/// **Send** (niri's `consume-or-expel-window-left/right`): the focused column's window,
+/// alone in it, joins the neighbour on `left`'s side at the bottom and becomes that
+/// column's focused window. A column of more than one expels instead ([`expel`]). Returns
+/// the window and the index of the column it now stands in.
+pub(crate) fn send(strip: &mut Vec<Column>, idx: usize, left: bool) -> Option<(WindowId, usize)> {
+    if strip.get(idx)?.windows.len() > 1 {
+        return expel(strip, idx, left);
+    }
+    let to = if left { idx.checked_sub(1)? } else { idx + 1 };
+    if to >= strip.len() {
+        return None;
+    }
+    let w = strip.remove(idx).windows[0];
+    // Removing the column on the left of the target renumbers the target under it.
+    let to = if left { to } else { to - 1 };
+    merge(strip, to, w).map(|w| (w, to))
 }
 
 /// **Reorder inside the column**: the focused window swaps with the one above or below

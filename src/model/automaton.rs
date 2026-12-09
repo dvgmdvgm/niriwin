@@ -12,6 +12,10 @@
 //!            past grace, S+1 < 3------------> Placing   (S++, re-apply)
 //! Placing  --same, S+1 = 3------------------> Floating  (+ diagnostic)
 //! Placing  --same, within grace-------------> Placing   (re-apply, S unchanged)
+//! Placing  --still at the frame it rested
+//!            at, within 6 s patience--------> Placing   (re-apply, S unchanged: slow)
+//! Placing  --shell finds it hung------------> Placing   (nothing written, patience restarts)
+//! any      --our whole MoveAndSize rect-----> ours      (a size arriving after the move)
 //! Placing  --single-window fallback failed--> same strike scale as above
 //! Placing  --model assigns new target-------> Placing   (new episode, S=0)
 //! Placing  --MOVESIZESTART------------------> Dragging  (episode abandoned)
@@ -52,7 +56,7 @@ use std::collections::BTreeMap;
 
 use crate::model::episode::{
     settled_matches, target_matches, Episode, DRAG_TIMEOUT_MS, EPISODE_CHECK_MS,
-    NEW_WINDOW_GRACE_MS,
+    LAG_PATIENCE_MS, NEW_WINDOW_GRACE_MS,
 };
 use crate::model::events::{DomainEvent, DragEndCause};
 use crate::model::geom::Rect;
@@ -103,6 +107,12 @@ struct Window {
     /// In application fullscreen: moving back over its monitor after we moved it is
     /// the application's habit, not resistance. It is sent back to its target, never struck.
     fullscreen: bool,
+    /// Where the window stood when the open episode asked it to move. Found still
+    /// there, it has not answered yet: slow, not resisting - until the patience runs out.
+    origin_frame: Option<Rect>,
+    /// The patience for [`Self::origin_frame`] counts from here: the episode's opening,
+    /// or the last time the shell found the window hung.
+    patient_since_ms: u64,
 }
 
 /// The automaton for every managed window, plus the generation counter the
@@ -152,9 +162,11 @@ impl PlacementAutomaton {
             match w.state {
                 WindowState::Dragging | WindowState::Floating => {}
                 _ => {
+                    w.origin_frame = w.resting_frame();
                     w.state = WindowState::Placing;
                     w.episode = Some(Episode::new(generation, 0, w.grace_until_ms));
                     w.resisted_frame = None;
+                    w.patient_since_ms = at_ms;
                     entries.push(BatchEntry { id, target });
                 }
             }
@@ -245,6 +257,10 @@ impl PlacementAutomaton {
             DomainEvent::WindowMoved { id, frame, at_ms } => {
                 self.observed_frame(*id, *frame, *at_ms)
             }
+            DomainEvent::WindowHung { id, at_ms } => {
+                self.hung(*id, *at_ms);
+                Vec::new()
+            }
             DomainEvent::WindowVanished { id, .. } => {
                 self.forget(*id);
                 Vec::new()
@@ -303,10 +319,13 @@ impl PlacementAutomaton {
     /// the whole own-versus-foreign decision, and it is made against the expectation
     /// map, never guessed by the shell.
     fn observed_frame(&mut self, id: WindowId, frame: Rect, at_ms: u64) -> Vec<PlacementIntent> {
-        let (state, ours, in_grace) = {
+        let (state, ours, in_grace, lagging) = {
             let Some(w) = self.windows.get_mut(&id) else {
                 return Vec::new();
             };
+            // Our own whole rectangle is ours whatever came before it: a slow window takes
+            // the move and the size in two frames, and the second is not it resizing itself.
+            let exact = matches!(w.target, Target::MoveAndSize(r) if settled_matches(&r, &frame));
             w.last_activity_ms = at_ms;
             w.last_frame = Some(frame);
             if w.minimized {
@@ -320,9 +339,14 @@ impl PlacementAutomaton {
                 // A settled window is compared against the rectangle it settled at,
                 // size included: a window that keeps resizing itself after the
                 // episode closed is resistance like any other.
+                WindowState::Settled if exact => {
+                    w.settled_frame = Some(frame);
+                    true
+                }
                 WindowState::Settled => w
                     .settled_frame
                     .is_some_and(|settled| settled_matches(&settled, &frame)),
+                _ if exact => true,
                 // Inside an episode only the position is compared - a size that came
                 // back short is reality's fact, not a fight (issue 17) - unless this
                 // is the very rectangle we just struck the window for.
@@ -336,7 +360,10 @@ impl PlacementAutomaton {
             if !ours {
                 w.resisted_frame = Some(frame);
             }
-            (w.state, ours, w.episode.is_some_and(|e| e.in_grace(at_ms)))
+            // Still exactly where it stood when asked to move: it has not answered yet.
+            let lagging = w.origin_frame.is_some_and(|o| settled_matches(&o, &frame))
+                && at_ms < w.patient_since_ms.saturating_add(LAG_PATIENCE_MS);
+            (w.state, ours, w.episode.is_some_and(|e| e.in_grace(at_ms)), lagging)
         };
         match state {
             // Inside the drag frame the movement is the user's, not the application's,
@@ -361,6 +388,8 @@ impl PlacementAutomaton {
             }
             // `Placing --same, within grace--> Placing (re-apply, S unchanged)`.
             WindowState::Placing if in_grace => self.reapply(id, at_ms),
+            // A slow window is asked again and never struck while the patience lasts.
+            WindowState::Placing if lagging => self.reapply(id, at_ms),
             WindowState::Placing => self.strike(id, at_ms),
         }
     }
@@ -517,10 +546,26 @@ impl PlacementAutomaton {
             let Some(w) = self.windows.get_mut(&id) else {
                 return Vec::new();
             };
+            w.origin_frame = w.resting_frame();
             w.state = WindowState::Placing;
             w.episode = Some(Episode::new(generation, strikes, w.grace_until_ms));
+            w.patient_since_ms = at_ms;
         }
         self.reapply(id, at_ms)
+    }
+
+    /// The shell found the window hung where a frame was asked for. Nothing is struck
+    /// and nothing more written - the moves already posted land when it wakes - and its
+    /// patience starts again, so a window just back is still read as slow. The next
+    /// 400 ms check asks again.
+    fn hung(&mut self, id: WindowId, at_ms: u64) {
+        if let Some(w) = self.windows.get_mut(&id) {
+            w.last_activity_ms = at_ms;
+            w.patient_since_ms = at_ms;
+            if let Some(e) = w.episode.as_mut() {
+                e.verify_requested = false;
+            }
+        }
     }
 
     /// Ask for the same target again, under a new generation.
@@ -550,6 +595,19 @@ impl PlacementAutomaton {
 }
 
 impl Window {
+    /// The frame a new episode can call the window's starting point: only one where it
+    /// rests settled where we put it. A window caught mid-fight, just dropped by a drag
+    /// or back from the floating layer has no such place, and staying put is then
+    /// resistance at the usual pace.
+    fn resting_frame(&self) -> Option<Rect> {
+        match (self.state, self.settled_frame, self.last_frame) {
+            (WindowState::Settled, Some(settled), Some(last)) if settled_matches(&settled, &last) => {
+                Some(last)
+            }
+            _ => None,
+        }
+    }
+
     fn adopted(target: Target, at_ms: u64) -> Self {
         Window {
             state: WindowState::Settled,
@@ -565,6 +623,8 @@ impl Window {
             minimized: false,
             last_frame: None,
             fullscreen: false,
+            origin_frame: None,
+            patient_since_ms: at_ms,
         }
     }
 }

@@ -35,13 +35,18 @@ fn a_token_beside_a_preset_overrides_it() {
 
 #[test]
 fn the_bars_colours_are_the_one_resolution_even_when_the_wallpaper_accent_arrives() {
+    let _one = crate::PROGRAM.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = Config::parse("[bar]
 accent = \"wallpaper\"
 ");
     niriwin::shell::bar::configure(&cfg);
     niriwin::shell::bar::set_wallpaper_accent(Some(0x2468AC));
     let want = resolve(&cfg, Some(0x2468AC)).colours();
-    assert_eq!(niriwin::shell::bar::style_now().1, want);
+    let now = niriwin::shell::bar::style_now().1;
+    // The accent is the process's: left set, it recolours the goldens of tests that run later.
+    niriwin::shell::bar::set_wallpaper_accent(None);
+    niriwin::shell::bar::configure(&Config::default());
+    assert_eq!(now, want);
     assert_eq!(want.accent, 0x2468AC);
 }
 

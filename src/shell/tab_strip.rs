@@ -1,5 +1,5 @@
-//! The tab strip in pixels: **one mouse-catching window, standing above the focused
-//! column**, showing that column's tabs as icons.
+//! The tab strip in pixels: **one mouse-catching window per tabbed column**, standing above
+//! it, showing that column's tabs as icons (ADR 0017).
 //!
 //! It draws `OverlayHint::TabStrip` and decides nothing. Where it stands, how many tabs
 //! there are and which one is active all come off the hint; a click goes back across the
@@ -23,10 +23,10 @@
 //!   made the window, and [`create`] is now called from `crate::shell::curtain`'s render
 //!   thread rather than from the pump, so both continue to live where the window lives.
 //!   What moved out is *placement*: `crate::shell::curtain` positions, shows, hides and
-//!   paints the one strip window there is, through [`show`]'s call to
+//!   paints the strip windows, one per published strip, through [`show`]'s call to
 //!   [`crate::shell::curtain::strip_place`] and [`paint`]'s own signature.
 //! * **It rides the same stand-in as the focus ring** (`spec.md` §8): while the curtain
-//!   is up, `crate::shell::curtain::travel_strip` reads wherever the focused column's
+//!   is up, `crate::shell::curtain::travel_strip` reads wherever the column's
 //!   stand-in has got to this frame and stands the strip on top of it - no spring of its
 //!   own, no tuning of its own, and the motion is free because the mechanism already
 //!   exists. This file never learns the curtain is up at all.
@@ -45,10 +45,9 @@
 //!   mouse layer's rule is unchanged by it: `pointer::verdict` without `Mod` passes
 //!   everything through untouched, and a click on **our own window** is ours by
 //!   construction - the same argument overview and the bar stand on.
-//! * **One window, because there is one focus.** The strip follows focus, so however
-//!   many tabbed columns are on the desktop at most one strip is drawn; the monitor it
-//!   is standing on is remembered only so that the monitor *losing* it is the one
-//!   allowed to take it down - now `crate::shell::curtain`'s own bookkeeping.
+//! * **One window per column, because the strip is the column's.** Focus only picks the
+//!   colour (the hint's `focused`); the curtain keeps a window for every published strip,
+//!   keyed by monitor and the column's first window.
 //! * **The window procedure reaches nothing.** Clicks wait in a queue for the pump,
 //!   exactly as the overview overlay's and the two hooks' do.
 
@@ -67,7 +66,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::model::config::{mix, Palette};
 use crate::model::events::{DomainEvent, OverlayEvent, OverlaySurface, PointerPhase};
-use crate::model::ids::MonitorId;
+use crate::model::ids::{MonitorId, WindowId};
 use crate::model::intents::OverlayHint;
 use crate::model::tabbed;
 use crate::shell::gpu::{Gpu, Surface};
@@ -91,23 +90,39 @@ static BACKGROUND: AtomicU32 = AtomicU32::new(0x10_0E_0C);
 static ACCENT: AtomicU32 = AtomicU32::new(0xE0_A0_20);
 static STROKE: AtomicU32 = AtomicU32::new(mix(0x10_0E_0C, 0xC0_C0_C0, 0.10));
 
-/// The strip's content: where each tab's icon goes, window-local and in tab order, the
+/// One strip's content: where each tab's icon goes, window-local and in tab order, the
 /// active index, and the icons themselves. Geometry (the window's own rectangle) lives
-/// in `crate::shell::curtain` now; this is only ever what gets drawn inside it.
-struct Strip {
+/// in `crate::shell::curtain`; this is only ever what gets drawn inside it. Each strip
+/// window carries its own.
+#[derive(Clone, Default)]
+pub(crate) struct Content {
     slots: Vec<RECT>,
     active: usize,
     icons: Vec<isize>,
     /// Per tab: the window is minimized and its icon is drawn dimmed (ADR 0014).
     minimized: Vec<bool>,
+    /// The column holds the focus: the visible tab is marked in the accent, else the stroke.
+    pub(crate) focused: bool,
+    /// The visible tab's window: its stand-in is what this strip rides in flight.
+    pub(crate) visible: Option<WindowId>,
 }
 
-static STRIP: Mutex<Strip> = Mutex::new(Strip {
-    slots: Vec::new(),
-    active: 0,
-    icons: Vec::new(),
-    minimized: Vec::new(),
-});
+/// One published strip, as the curtain's render thread takes it: whose column it is
+/// (the model's identity, the column's first window) and where it stands.
+pub(crate) struct StripSpec {
+    pub column: WindowId,
+    pub rect: (i32, i32, i32, i32),
+    pub content: Content,
+}
+
+/// **Which strip windows are gone**: given the keys (monitor, column) held and the columns
+/// `monitor` now publishes, the held ones of that monitor that are no longer published.
+/// Another monitor's are not touched; a published column with no window is created by the
+/// curtain on the spot.
+pub fn strip_plan(held: &[(MonitorId, WindowId)], monitor: MonitorId, published: &[WindowId]) -> Vec<WindowId> {
+    held.iter().filter(|(m, c)| *m == monitor && !published.contains(c)).map(|(_, c)| *c).collect()
+}
+
 static EVENTS: Mutex<Vec<(u32, f64, f64)>> = Mutex::new(Vec::new());
 
 // -------------------------------------------------------------------------------------
@@ -136,39 +151,37 @@ pub fn set_colors(p: &Palette) {
 /// acts on the monitor that owns the window).
 pub fn show(monitor: MonitorId, hints: &[OverlayHint]) {
     overlay::note_main_thread();
-    let hint = hints.iter().find_map(|h| match h {
-        OverlayHint::TabStrip { rect, tabs, active, minimized } => Some((*rect, tabs.clone(), *active, minimized.clone())),
-        _ => None,
-    });
-    let Some((rect, tabs, active, minimized)) = hint else {
-        crate::shell::curtain::strip_place(monitor, None);
-        return;
-    };
-    // Equal slots, the last one taking the rounding - **the model's own division**
-    // (`tabbed::slot_edge`), which is what `Layout::tab_click` resolves a click with.
-    // One function and not two, so the icon under the finger and the tab that takes the
-    // focus cannot part company at a boundary (ticket 3).
-    let n = tabs.len().max(1);
-    let h = rect.h.max(1.0) as i32;
-    {
-        let mut s = lock(&STRIP);
-        s.slots = (0..n)
-            .map(|i| RECT {
-                left: tabbed::slot_edge(rect.w, n, i) as i32,
-                top: 0,
-                right: tabbed::slot_edge(rect.w, n, i + 1) as i32,
-                bottom: h,
-            })
-            .collect();
-        s.active = active;
-        s.minimized = minimized;
-        s.icons = tabs
-            .iter()
-            .map(|id| overlay::icon_of(win::hwnd_of(*id)))
-            .collect();
-    }
-    let (x, y, w) = (rect.x as i32, rect.y as i32, rect.w.max(1.0) as i32);
-    crate::shell::curtain::strip_place(monitor, Some((x, y, w, h)));
+    let strips = hints
+        .iter()
+        .filter_map(|h| match h {
+            OverlayHint::TabStrip { rect, tabs, active, minimized, focused, column } => {
+                // Equal slots, the last one taking the rounding - **the model's own division**
+                // (`tabbed::slot_edge`), which is what `Layout::tab_click` resolves a click
+                // with. One function and not two, so the icon under the finger and the tab
+                // that takes the focus cannot part company at a boundary (ticket 3).
+                let n = tabs.len().max(1);
+                let h = rect.h.max(1.0) as i32;
+                let content = Content {
+                    slots: (0..n)
+                        .map(|i| RECT {
+                            left: tabbed::slot_edge(rect.w, n, i) as i32,
+                            top: 0,
+                            right: tabbed::slot_edge(rect.w, n, i + 1) as i32,
+                            bottom: h,
+                        })
+                        .collect(),
+                    active: *active,
+                    icons: tabs.iter().map(|id| overlay::icon_of(win::hwnd_of(*id))).collect(),
+                    minimized: minimized.clone(),
+                    focused: *focused,
+                    visible: tabs.get(*active).copied(),
+                };
+                Some(StripSpec { column: *column, rect: (rect.x as i32, rect.y as i32, rect.w.max(1.0) as i32, h), content })
+            }
+            _ => None,
+        })
+        .collect();
+    crate::shell::curtain::strip_place(monitor, strips);
 }
 
 /// Everything the strip's mouse has to say since the last call, as overlay events.
@@ -254,6 +267,13 @@ pub(crate) fn set_catching(hwnd: HWND, catching: bool) {
     }
 }
 
+/// The strip's layered alpha while it rides click-through: a fresh strip fading in.
+pub(crate) fn set_alpha(hwnd: HWND, alpha: u8) {
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         // Clicking a tab must not move the foreground by itself: the model answers the
@@ -315,7 +335,7 @@ fn record(hwnd: HWND, msg: u32, l: LPARAM) {
 /// fiction `crate::shell::bar::paint` draws under and for the same reason. `dpi` is used
 /// for the one thing here that is a genuine DIP constant of the language: the plank's 8
 /// DIP top corners (`spec.md` §9).
-pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, dpi: u32) {
+pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, dpi: u32, s: &Content) {
     if h <= 0 {
         return;
     }
@@ -337,7 +357,6 @@ pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, dpi: u32) {
         );
         kit.fill_rect(0.0, (h - 1) as f32, w as f32, 1.0, STROKE.load(Ordering::Relaxed), 1.0);
 
-        let s = lock(&STRIP);
         for (i, slot) in s.slots.iter().enumerate() {
             if i == s.active {
                 kit.fill_rect(
@@ -345,7 +364,7 @@ pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, dpi: u32) {
                     (slot.bottom - UNDERLINE) as f32,
                     (slot.right - slot.left) as f32,
                     UNDERLINE as f32,
-                    ACCENT.load(Ordering::Relaxed),
+                    if s.focused { ACCENT.load(Ordering::Relaxed) } else { STROKE.load(Ordering::Relaxed) },
                     1.0,
                 );
             }

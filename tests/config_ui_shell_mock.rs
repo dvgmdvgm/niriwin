@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Mutex;
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use niriwin::model::config::Config;
@@ -17,7 +16,7 @@ use slint::platform::{PointerEventButton::Left, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model};
 
 /// The painter's state is the program's: one test draws at a time.
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 
 fn window() -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     window_at(1100.0)

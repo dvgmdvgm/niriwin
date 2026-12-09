@@ -36,7 +36,7 @@ When `true`, NiriWin switches every animation off while Windows is set to reduce
 
 ## Presets
 
-The settings window offers four:
+The settings window offers five:
 
 | Preset | Settings |
 |---|---|
@@ -44,6 +44,7 @@ The settings window offers four:
 | Normal | `speed = 1.0`, `bounce = 0.0` |
 | Fast | `speed = 2.0` |
 | Springy | `speed = 1.2`, `bounce = 0.6` |
+| macOS | each movement its own: `strip` `speed = 0.6`, `bounce = 0.3`; `workspace` `speed = 0.5`, `bounce = 0.0`; `overview` `speed = 0.7`, `bounce = 0.35` |
 
 ## What follows what
 

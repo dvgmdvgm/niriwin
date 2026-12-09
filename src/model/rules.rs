@@ -271,14 +271,16 @@ impl Criterion {
 
 /// What a rule sets when it catches a window.
 ///
-/// Every property is one of exactly two kinds, and the kind follows from which
-/// authority owns the value it sets (CONTEXT.md). Four of them are **predicate**
-/// properties - `exclude`, `floating`, `inhibit_binds`, `sticky` and `hold_focus` - and the whole set is
-/// closed: each overrides a verdict reality authors, so each is re-evaluated on every
+/// Every property is one of three kinds, and the kind follows from which
+/// authority owns the value it sets (CONTEXT.md). The **appearance** properties
+/// (`active-opacity`, `inactive-opacity`) set how a window is drawn, which no hand
+/// authors: re-evaluated on every event, never latched, so a title rule follows the title
+/// live. The **predicate** properties are five - `exclude`, `floating`, `inhibit_binds`,
+/// `sticky` and `hold_focus` - and the whole set is closed: each overrides a verdict reality authors, so each is re-evaluated on every
 /// event and every rescan and none of them is ever cached - except what a rule that
 /// reads a title says, which is latched per window at birth ([`Latch`]).
 ///
-/// The other two are the first **seeding** properties (ticket 21): the model authors a
+/// The last kind is the **seeding** properties (ticket 21): the model authors a
 /// window's place and its geometry, so a rule that re-asserted either on every rescan
 /// would be fighting the person who moved the window by hand. They are applied at
 /// adoption and **re-applied while - and only while - the aspect still holds the value
@@ -395,6 +397,11 @@ pub struct Properties {
     /// **Seeding**: what [`Properties::float_pos`] is counted from (`relative-to`). `None`
     /// is the top-left, which is what every rule written before the key existed means.
     pub float_anchor: Option<Anchor>,
+    /// **Appearance**: the percent this window shows at while focused / while not
+    /// (`active-opacity`, `inactive-opacity`), over `[window]`'s. Each key alone: one left
+    /// unset falls through to the global.
+    pub active_opacity: Option<u8>,
+    pub inactive_opacity: Option<u8>,
 }
 
 /// Where a floating position is counted from: a corner of the work area, or the middle
@@ -585,6 +592,9 @@ pub struct Applied {
     pub float_pos: Option<(i32, i32)>,
     pub corners: Option<CornerShape>,
     pub float_anchor: Option<Anchor>,
+    /// [`Properties::active_opacity`] / [`Properties::inactive_opacity`], first writer per key.
+    pub active_opacity: Option<u8>,
+    pub inactive_opacity: Option<u8>,
     /// [`Properties::fullscreen`], or-ed over every rule that caught the window.
     pub fullscreen: bool,
     /// The criteria of every rule that caught the window, in file order.
@@ -690,6 +700,12 @@ impl Applied {
         if self.corners.is_some() {
             applied.push("corners");
         }
+        if self.active_opacity.is_some() {
+            applied.push("active-opacity");
+        }
+        if self.inactive_opacity.is_some() {
+            applied.push("inactive-opacity");
+        }
         if self.fullscreen {
             applied.push("open-fullscreen");
         }
@@ -738,6 +754,8 @@ pub fn evaluate(id: &Identity, rules: &[Rule]) -> Applied {
         out.float_pos = out.float_pos.or(rule.properties.float_pos);
         out.corners = out.corners.or(rule.properties.corners);
         out.float_anchor = out.float_anchor.or(rule.properties.float_anchor);
+        out.active_opacity = out.active_opacity.or(rule.properties.active_opacity);
+        out.inactive_opacity = out.inactive_opacity.or(rule.properties.inactive_opacity);
         out.fullscreen |= rule.properties.fullscreen;
         out.matched.push(rule.describe());
     }

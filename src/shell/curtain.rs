@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmGetCompositionTimingInfo, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWM_TNP_OPACITY,
@@ -59,13 +60,14 @@ use crate::model::geom::Rect;
 use crate::model::ids::{MonitorId, WindowId};
 use crate::model::intents::{Motion, OverlayHint, Participant};
 use crate::model::beat;
-use crate::model::spring::{Fade, HintGlide, Spring, ThumbGlide};
+use crate::model::spring::{Fade, HintGlide, Spring, ThumbGlide, ThumbLeave};
 use crate::shell::gpu::{Gpu, Kind, Surface};
 use crate::shell::motion::{self, Language, Rider};
 use crate::shell::overview_scene::SceneTile;
 use crate::shell::overview_ui::{self, Label, Picture};
 use crate::shell::paint::{VAlign, Weight};
 use crate::shell::{corners, monitors, overlay, zorder};
+use crate::shell::tab_strip::{strip_plan, Content, StripSpec};
 
 /// The insert hint's border, in DIP.
 const SEAM_BORDER: f32 = 2.0;
@@ -93,6 +95,12 @@ static RENDER_TID: AtomicU32 = AtomicU32::new(0);
 static SETTLED: Mutex<Vec<MonitorId>> = Mutex::new(Vec::new());
 /// Drag thumbnails whose flight into a slot has landed, for the model's `DragFlightSettled`.
 static FLIGHTS: Mutex<Vec<WindowId>> = Mutex::new(Vec::new());
+/// **The handover between a window and its picture**, both ways. `PICTURED`: windows whose drag
+/// picture DWM has composed at least once - the pump hides a window only then, or the lift showed
+/// a frame of bare desktop. `HIDDEN`: windows the pump holds at alpha 0 - a withdrawn picture stays
+/// until its window is back, or the drop onto the layer left nothing on screen till the move loop ended.
+static PICTURED: Mutex<Vec<WindowId>> = Mutex::new(Vec::new());
+static HIDDEN: Mutex<Vec<WindowId>> = Mutex::new(Vec::new());
 /// **The window the user is dragging right now**, or 0. While it is set the ring reads
 /// that window's frame itself, every frame, instead of waiting for the model: a move
 /// travels the whole observation and relayout before it becomes a hint, and during a
@@ -166,19 +174,17 @@ enum Command {
     FrameClose {
         monitor: MonitorId,
     },
-    /// **The tab strip's target, published or withdrawn** (`spec.md` §8/§9, ticket
-    /// `look/21`): the same [`OverlayHint::TabStrip`] rectangle the model resolves a
-    /// click against, already in device pixels. `None` says `monitor` no longer owns
-    /// it - the window is only hidden, never destroyed, on the seam's own precedent:
-    /// there is at most one tab strip in the whole program, and tearing the window
-    /// down on every column that stops being tabbed would be a swap chain allocation
-    /// for what `ShowWindow` already answers.
+    /// **One monitor's tab strips, the whole set it now publishes** (`spec.md` §8/§9,
+    /// ticket `look/21`): each the same [`OverlayHint::TabStrip`] rectangle the model
+    /// resolves a click against, already in device pixels, keyed by its column. Windows
+    /// are made for a column that appeared, moved for one kept and destroyed for one that
+    /// is gone ([`crate::shell::tab_strip::strip_plan`]); an empty set withdraws them all.
     StripPlace {
         monitor: MonitorId,
-        hint: Option<(i32, i32, i32, i32)>,
+        strips: Vec<StripSpec>,
     },
     /// Repaint the strip's content - a tab switching, a palette edit. A no-op before
-    /// the first [`Command::StripPlace`] opened a window.
+    /// the first [`Command::StripPlace`] opened a window; it repaints every strip window.
     StripPaint,
     /// **One monitor's overview picture: its window, its chrome and its tiles** (ticket
     /// `look/22`, one-scene-6). `crate::shell::overview_ui` opens and moves the window
@@ -363,8 +369,8 @@ fn paint_frames(gpu: &Gpu, which: &[MonitorId]) {
 /// `crate::shell::tab_strip::show` on every hint list, exactly as the ring's own
 /// rectangle reaches this file through [`Command::Hints`] - the difference is only that
 /// the strip has a window of its own to move and to hide.
-pub fn strip_place(monitor: MonitorId, hint: Option<(i32, i32, i32, i32)>) {
-    push(Command::StripPlace { monitor, hint });
+pub(crate) fn strip_place(monitor: MonitorId, strips: Vec<StripSpec>) {
+    push(Command::StripPlace { monitor, strips });
 }
 
 /// **Repaint the tab strip.** Called from `crate::shell::tab_strip` whenever its content
@@ -423,6 +429,25 @@ pub fn drain_settled() -> Vec<MonitorId> {
 /// Windows whose drag thumbnail has landed in its slot since the last call.
 pub fn drain_flights() -> Vec<WindowId> {
     FLIGHTS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+/// Whether the drag picture of `id` is on screen (composed), so the window under it may go.
+pub fn picture_shown(id: WindowId) -> bool {
+    PICTURED.lock().is_ok_and(|q| q.contains(&id))
+}
+
+/// The pump's record of a window it holds hidden (`true`) or let back (`false`).
+pub fn window_hidden(id: WindowId, hidden: bool) {
+    if let Ok(mut q) = HIDDEN.lock() {
+        q.retain(|w| *w != id);
+        if hidden {
+            q.push(id);
+        }
+    }
+}
+
+fn is_hidden(id: WindowId) -> bool {
+    HIDDEN.lock().is_ok_and(|q| q.contains(&id))
 }
 
 fn report_flight(id: WindowId) {
@@ -498,10 +523,8 @@ struct Live {
     /// accent. Equal means nothing to do - which is what keeps a ring travelling with a
     /// stand-in from re-presenting a picture it already shows.
     ring_painted: Option<(i32, i32, i32, u32, u32, u32)>,
-    /// A ring that appears for the window whose flight just landed fades in: at rest on 255.
+    /// A ring that appears for the window whose picture just left fades in: at rest on 255.
     ring_fade: Fade,
-    /// The window whose flight landed and whose ring has not been published yet.
-    ring_landed: Option<WindowId>,
     /// The window the ring at rest last sat around, and how many more frames its corner is
     /// looked at again (a square ring paints nothing inside the frame, so the window's own
     /// corner stays readable): [`corners::look`] retries a read that came too early - an
@@ -602,6 +625,10 @@ struct DragThumb {
     /// After a drop into the strip: the rectangle (local to the drag window) flying from the last
     /// pushed one to the slot, on the strip's springs. The cursor no longer holds the thumbnail.
     flight: Option<Spring<4>>,
+    /// Withdrawn, and held where it was until its window is back on screen.
+    leave: Option<ThumbLeave>,
+    /// `PICTURED` has been told: a frame has passed since the first push.
+    told: bool,
 }
 
 /// **The target a ring or a carried picture names**: the strip, the floating layer, or a sticky
@@ -656,9 +683,12 @@ struct StandIn {
     /// of the fifteen were moving.
     pushed: Option<(RECT, bool, u8)>,
     /// **A newcomer's fade-in** (`window-opening` spec), 0 to 255 on the episode's own
-    /// tuning; `None` for every stand-in that is not opening. Never retargeted, so a
+    /// tuning, or a tab being hidden fading out, 255 to 0 (`Participant::tucking`); `None`
+    /// for every other stand-in. Never retargeted, so a
     /// scroll landing on top of an opening keeps the picture rising instead of resetting.
     fade: Option<Spring<1>>,
+    /// The window's own opacity in percent, multiplied into the thumbnail's with the fade.
+    percent: u8,
     /// The part of the source to show, in its pixels, sent with the first push: a float of
     /// overview hanging off its row's view is cut, not squeezed. `None`: the whole window.
     source: Option<RECT>,
@@ -691,22 +721,31 @@ struct OverTile {
     label: Label,
 }
 
-/// **The tab strip's own composed window, singular** (ticket `look/21`): there is at
-/// most one in the whole program (`spec.md` §9's own words - a property of *focus*, not
-/// of a column), so unlike the bar this is one struct and not a map. Its content - the
-/// tabs, the active index, the icons - lives in `crate::shell::tab_strip`; what this
-/// struct remembers is only where the window stands and who it currently belongs to.
+/// **One tab strip's own composed window**, one per published strip, kept in a map keyed
+/// by (monitor, the column's identity). Its content - the tabs, the active index, the
+/// icons - is [`Content`], handed over with every publication and kept here for repaints;
+/// what else this struct remembers is where the window stands.
+type Strips = HashMap<(MonitorId, WindowId), StripWin>;
+
 struct StripWin {
     hwnd: HWND,
+    content: Content,
+    /// Withdrawn while it held a press's capture: parked out of sight, still catching,
+    /// destroyed by the first set that finds the capture gone.
+    gone: bool,
     surface: Surface,
     size: (i32, i32),
-    /// The monitor whose column it currently rides above, or nobody's.
-    owner: Option<MonitorId>,
-    /// `owner`'s own rectangle, in device pixels - where the window snaps back to the
-    /// moment its ride settles ([`Command::Lower`]) and what a hint arriving while
+    /// The strip's own rectangle from the model, in device pixels - where the window snaps
+    /// back the moment its ride settles ([`Command::Lower`]) and what a hint arriving while
     /// nothing is flying places it at directly.
     rest: (i32, i32, i32, i32),
-    /// `owner`'s effective DPI, last read - the scale the one constant of the language
+    /// Where the window was last put (`x, y, w, h`), so a frame that changes nothing writes
+    /// nothing; `None` until first placed.
+    at: Option<(i32, i32, i32, i32)>,
+    /// The window region last set (window-local `left, right`), `None` for no region: a ride
+    /// cut by the curtain keeps the window as wide as its column and clips it with this.
+    cut: Option<(i32, i32)>,
+    /// The monitor's effective DPI, last read - the scale the one constant of the language
     /// this surface carries (the 8 DIP corner, `spec.md` §9) is converted by. Kept here
     /// rather than re-read on every [`Command::StripPaint`], which names no monitor.
     dpi: u32,
@@ -716,6 +755,10 @@ struct StripWin {
     /// (`spec.md` §9). Compared before every `crate::shell::tab_strip::set_catching`,
     /// so the style is written only on the frame the state actually flips.
     catching: bool,
+    /// **Shown by this ride rather than before it**: a column just turned tabbed. Its strip
+    /// then fades in as the tab being hidden fades out ([`strip_alpha`]) instead of
+    /// popping in over a column still mid-flight; a strip already up does not blink.
+    fresh: bool,
 }
 
 fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<(), String>>) {
@@ -749,9 +792,9 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<(), String>>) {
         );
     }
     let mut live: HashMap<MonitorId, Live> = HashMap::new();
-    // The tab strip's window, surface and geometry - one, because there is one strip
-    // in the whole program (ticket `look/21`).
-    let mut strip: Option<StripWin> = None;
+    // The tab strip windows, surfaces and geometry - one per published strip (ticket `look/21`,
+    // ADR 0017).
+    let mut strips: Strips = HashMap::new();
     // Per monitor's overview: its composed surface, the chrome it was handed and its
     // overview set of stand-ins ([`Overview`]).
     let mut overviews: HashMap<MonitorId, Overview> = HashMap::new();
@@ -771,7 +814,7 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<(), String>>) {
                 flash = crate::shell::corner_flash::start(&gpu, monitor, bounds, corner, effects);
                 continue;
             }
-            apply(&gpu, &mut live, &mut overviews, &mut strip, cmd);
+            apply(&gpu, &mut live, &mut overviews, &mut strips, cmd);
         }
         pump_own_messages();
 
@@ -928,9 +971,9 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<(), String>>) {
             travel_ring(&gpu, l);
             // **The strip rides the same stand-in as the ring** (`spec.md` §8, ticket
             // `look/21`): no spring of its own and no tuning of its own, only a read of
-            // wherever the focused stand-in's spring has got to this frame. The
-            // mechanism is the ring's, one column over.
-            travel_strip(*monitor, l, &mut strip);
+            // wherever its own column's stand-in has got to this frame. The mechanism is
+            // the ring's, for every strip.
+            travel_strips(*monitor, l, &mut strips);
             if l.needs_paint {
                 paint_curtain(&gpu, l);
             }
@@ -1171,7 +1214,7 @@ fn apply(
     gpu: &Gpu,
     live: &mut HashMap<MonitorId, Live>,
     overviews: &mut HashMap<MonitorId, Overview>,
-    strip: &mut Option<StripWin>,
+    strips: &mut Strips,
     cmd: Command,
 ) {
     match cmd {
@@ -1232,8 +1275,20 @@ fn apply(
                 push_thumbnails(l);
                 l.up = true;
                 paint_curtain(gpu, l);
+                // The frame's rounded corners lie inside the work area: the curtain opens just
+                // beneath the frame (clear everywhere else there), never over it, not for a frame.
+                let under = crate::shell::frame::picture(monitor);
+                // Placed and shown by one call: a hidden window shown after its placement goes to
+                // the top of the topmost band (measured, `seam.rs`), over the frame again.
                 unsafe {
-                    let _ = ShowWindow(l.curtain, SW_SHOWNA);
+                    match under {
+                        Some(p) => {
+                            let _ = SetWindowPos(l.curtain, Some(p), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                        }
+                        None => {
+                            let _ = ShowWindow(l.curtain, SW_SHOWNA);
+                        }
+                    }
                 }
                 show_flight_ring(gpu, l);
                 // On screen, not merely shown: the pump is waiting to move the real
@@ -1275,12 +1330,12 @@ fn apply(
             // **The strip's ride ends here, not on a settled spring** (`spec.md` §8):
             // exactly the ring's own timing, one column over. It snaps back to the
             // model's own rectangle and catches the mouse again.
-            if let Some(s) = strip.as_mut().filter(|s| s.owner == Some(monitor)) {
+            for s in strips.iter_mut().filter(|((m, _), _)| *m == monitor).map(|(_, s)| s) {
+                s.fresh = false;
                 set_strip_catching(s, true);
-                let (x, y, w, h) = s.rest;
-                unsafe {
-                    let _ = SetWindowPos(s.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
-                }
+                set_strip_cut(s, None);
+                // Unconditional: the settle also re-asserts the window's place in the stack.
+                put_strip(s, s.rest, true);
             }
         }
         Command::Hints { monitor, hints } => {
@@ -1297,10 +1352,10 @@ fn apply(
             }
         }
         Command::Close { monitor } => {
-            // The strip is singular and outlives any one monitor, so it is withdrawn
-            // rather than torn down - exactly what a `None` hint would have done, had
-            // there still been a monitor for the model to publish one for.
-            place_strip(gpu, strip, live, monitor, None);
+            // Strip windows are kept across monitors, so they are withdrawn rather than torn
+            // down - exactly what an empty hint list would have done, had there still been
+            // a monitor for the model to publish one for.
+            place_strips(gpu, strips, live, monitor, Vec::new());
             if let Some(mut l) = live.remove(&monitor) {
                 // The windows were created on this thread and are destroyed on it, and
                 // the thumbnails go first: a handle whose destination window has died
@@ -1349,10 +1404,10 @@ fn apply(
                 f.borrow_mut().remove(&monitor);
             });
         }
-        Command::StripPlace { monitor, hint } => place_strip(gpu, strip, live, monitor, hint),
+        Command::StripPlace { monitor, strips: specs } => place_strips(gpu, strips, live, monitor, specs),
         Command::StripPaint => {
-            if let Some(s) = strip.as_ref() {
-                crate::shell::tab_strip::paint(gpu, &s.surface, s.size.0, s.size.1, s.dpi);
+            for s in strips.values() {
+                crate::shell::tab_strip::paint(gpu, &s.surface, s.size.0, s.size.1, s.dpi, &s.content);
             }
         }
         Command::OverviewScene { monitor, hwnd, w, h, picture, tiles } => {
@@ -1470,7 +1525,10 @@ fn retarget(l: &mut Live, participants: &[Participant], tuning: (f32, f32), snap
             // arithmetic lands a column that did not move on its old coordinate plus a
             // few times ten-to-the-minus-thirteen, and nobody can see that either.
             let still = (p.from.x - p.to.x).abs() < 1.0 && (p.from.y - p.to.y).abs() < 1.0;
-            if !p.floating && still && zorder::hides_the_crossing(p.to.w, work_w) {
+            // A tab being hidden slides *under* the visible one, so it goes to the bottom.
+            // shortcut: a visible tab already standing from an earlier episode is below every
+            // fresh stand-in, so a tuck mid-flight is drawn over it; rare, and it still fades.
+            if p.tucking || (!p.floating && still && zorder::hides_the_crossing(p.to.w, work_w)) {
                 return usize::MAX;
             }
             let hwnd = crate::shell::win::hwnd_of(p.id);
@@ -1503,6 +1561,7 @@ fn retarget(l: &mut Live, participants: &[Participant], tuning: (f32, f32), snap
                     true => s.spring.snap(to),
                     false => s.spring.retarget(to, tuning),
                 }
+                s.percent = p.opacity;
                 kept.push(s);
             }
             None => {
@@ -1516,7 +1575,12 @@ fn retarget(l: &mut Live, participants: &[Participant], tuning: (f32, f32), snap
                     thumb: thumbs.get(&p.id).copied().unwrap_or(0),
                     spring: Spring::new(from, to, tuning),
                     pushed: None,
-                    fade: (p.opening && !snap).then(|| Spring::new([0.0], [255.0], tuning)),
+                    fade: match (snap, p.opening, p.tucking) {
+                        (false, true, _) => Some(Spring::new([0.0], [255.0], tuning)),
+                        (false, _, true) => Some(Spring::new([255.0], [0.0], tuning)),
+                        _ => None,
+                    },
+                    percent: p.opacity,
                     source: None,
                 });
             }
@@ -1571,7 +1635,7 @@ fn stage_overview(o: &mut Overview, picture: Picture, scene: Vec<(SceneTile, Lab
             }
             None => {
                 let tuning = motion::tuning(Rider::Mirror(Motion::Overview));
-                let s = StandIn { id: st.id, thumb: 0, spring: Spring::new(target, target, tuning), pushed: None, fade: None, source: None };
+                let s = StandIn { id: st.id, thumb: 0, spring: Spring::new(target, target, tuning), pushed: None, fade: None, percent: 100, source: None };
                 OverTile { s, step: 0, label: Label { title: String::new(), icon: 0 } }
             }
         };
@@ -1821,7 +1885,7 @@ fn push_one(s: &mut StandIn, local: RECT, area: (i32, i32)) {
         && local.left < area.0 + OFFSCREEN_SLACK
         && local.bottom > -OFFSCREEN_SLACK
         && local.top < area.1 + OFFSCREEN_SLACK;
-    let opacity = opacity_of(s.fade.as_ref());
+    let opacity = opacity_of(s.fade.as_ref(), s.percent);
     // DWM already holds this; telling it again is a cross-process call for nothing -
     // and a hidden stand-in's moving rectangle is nothing anyone can see.
     if s.pushed == Some((local, visible, opacity)) || (!visible && s.pushed.is_some_and(|p| !p.1)) {
@@ -1850,6 +1914,14 @@ fn push_one(s: &mut StandIn, local: RECT, area: (i32, i32)) {
 /// **The drag thumbnail, withdrawn**: its registration, its window and its dress.
 fn drop_drag_thumb(l: &mut Live) {
     if let Some(t) = l.drag_thumb.take() {
+        if let Ok(mut q) = PICTURED.lock() {
+            q.retain(|w| *w != t.id);
+        }
+        // The window's ring was held back while its picture left: it fades in now.
+        if t.leave.is_some() {
+            l.ring_fade.snap(0.0);
+            l.ring_fade.aim(255.0, !motion::reduced(), motion::tuning(Rider::Control(Language::Fast)));
+        }
         unsafe {
             for (thumb, _) in &t.thumbs {
                 let _ = DwmUnregisterThumbnail(*thumb);
@@ -1859,6 +1931,26 @@ fn drop_drag_thumb(l: &mut Live) {
             let _ = ShowWindow(l.mark, SW_HIDE);
         }
         l.mark_at = None;
+    }
+}
+
+/// The window whose withdrawn picture is still on screen.
+fn leaving_id(l: &Live) -> Option<WindowId> {
+    l.drag_thumb.as_ref().filter(|t| t.leave.is_some()).map(|t| t.id)
+}
+
+/// **The drag thumbnail, withdrawn gently**: held where it last was, undressed, its window's ring
+/// held back, until [`ThumbLeave`] says the window is back; then gone. No picture, nothing to do.
+fn leave_drag_thumb(gpu: &Gpu, l: &mut Live) {
+    let Some(t) = l.drag_thumb.as_mut().filter(|t| t.leave.is_none()) else {
+        return;
+    };
+    t.leave = Some(ThumbLeave::default());
+    t.flight = None;
+    mark_drag_thumb(gpu, l, None, Look { floating: false, sticky: false });
+    let hint = l.ring_hint;
+    if !l.up {
+        show_ring(gpu, l, hint);
     }
 }
 
@@ -1872,7 +1964,7 @@ fn show_drag_thumb(l: &mut Live, hint: &OverlayHint, tune: Tunings) {
     let to = [w as f32, h as f32];
     let opacity = (opacity.clamp(0.0, 1.0) * 255.0) as f32;
     let look = Look { floating, sticky };
-    if let Some(t) = l.drag_thumb.as_mut().filter(|t| t.id == id) {
+    if let Some(t) = l.drag_thumb.as_mut().filter(|t| t.id == id && t.leave.is_none()) {
         (t.grip, t.look) = (grip, look);
         t.motion.aim(to, opacity, tune.animate, tune.glide, tune.fade);
         return;
@@ -1886,7 +1978,7 @@ fn show_drag_thumb(l: &mut Live, hint: &OverlayHint, tune: Tunings) {
     }
     let from = [from.w as f32, from.h as f32];
     let motion = ThumbGlide::lift(from, to, opacity, tune.animate, tune.glide, tune.fade);
-    l.drag_thumb = Some(DragThumb { id, thumbs, motion, grip, look, pushed: None, flight: None });
+    l.drag_thumb = Some(DragThumb { id, thumbs, motion, grip, look, pushed: None, flight: None, leave: None, told: false });
     let work = l.work;
     unsafe {
         // Directly above the curtain, and below the seam, which is placed above this window; over
@@ -1919,10 +2011,10 @@ fn raise_over_overview(l: &mut Live) {
 /// rectangle it last had, and `DragFlightSettled` follows when it lands. With no thumbnail to fly
 /// (none was shown, none was ever drawn, or motion is off) it lands at once. A hint for a
 /// flight under way retargets it.
-fn fly_drag_thumb(l: &mut Live, id: WindowId, to: Rect) {
+fn fly_drag_thumb(gpu: &Gpu, l: &mut Live, id: WindowId, to: Rect) {
     let work = l.work;
-    let from = l.drag_thumb.as_ref().filter(|t| t.id == id).and_then(|t| t.pushed.map(|(r, _)| r));
-    match (l.drag_thumb.as_mut(), from) {
+    let from = l.drag_thumb.as_ref().filter(|t| t.id == id && t.leave.is_none()).and_then(|t| t.pushed.map(|(r, _)| r));
+    match (l.drag_thumb.as_mut().filter(|t| t.leave.is_none()), from) {
         // A flight under way keeps its spring and its speed; only the destination moves.
         (Some(t), _) if t.id == id && t.flight.is_some() => {
             let to = [to.x as f32 - work.0 as f32, to.y as f32 - work.1 as f32, to.w as f32, to.h as f32];
@@ -1934,10 +2026,14 @@ fn fly_drag_thumb(l: &mut Live, id: WindowId, to: Rect) {
             let to = [to.x as f32 - work.0 as f32, to.y as f32 - work.1 as f32, to.w as f32, to.h as f32];
             let from = [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32];
             t.flight = Some(Spring::new(from, to, motion::tuning(Rider::Mirror(Motion::Strip))));
+            let fade = Tunings::now().fade;
+            t.motion.land(true, fade);
         }
         _ => {
-            drop_drag_thumb(l);
-            l.ring_landed = Some(id);
+            match l.drag_thumb.as_ref().is_some_and(|t| t.id == id) {
+                true => leave_drag_thumb(gpu, l),
+                false => drop_drag_thumb(l),
+            }
             report_flight(id);
         }
     }
@@ -1946,10 +2042,24 @@ fn fly_drag_thumb(l: &mut Live, id: WindowId, to: Rect) {
 /// One frame of the drag thumbnail: its size one step on, its corner from the live cursor and
 /// the grip, in this window's local coordinates. Nothing is pushed that DWM already holds.
 fn travel_drag_thumb(gpu: &Gpu, l: &mut Live, dt: f32) {
-    let work = l.work;
+    let (work, marked) = (l.work, l.mark_at.is_some());
     let Some(t) = l.drag_thumb.as_mut() else {
         return;
     };
+    // A frame has passed since the first push: DWM composed it, the window under it may go.
+    if t.pushed.is_some() && !t.told {
+        t.told = true;
+        if let Ok(mut q) = PICTURED.lock() {
+            q.push(t.id);
+        }
+        overlay::wake();
+    }
+    if let Some(leave) = t.leave.as_mut() {
+        if leave.step(is_hidden(t.id), dt * 1000.0) {
+            drop_drag_thumb(l);
+        }
+        return;
+    }
     t.motion.step(dt);
     let opacity = t.motion.opacity();
     let local = if let Some(f) = t.flight.as_mut() {
@@ -1959,8 +2069,7 @@ fn travel_drag_thumb(gpu: &Gpu, l: &mut Live, dt: f32) {
         let local = RECT { left: x, top: y, right: x + w, bottom: y + h };
         if landed {
             let id = t.id;
-            drop_drag_thumb(l);
-            l.ring_landed = Some(id);
+            leave_drag_thumb(gpu, l);
             report_flight(id);
             return;
         }
@@ -1976,7 +2085,10 @@ fn travel_drag_thumb(gpu: &Gpu, l: &mut Live, dt: f32) {
         let top = cursor.y - (t.grip.1 * h as f64).round() as i32 - work.1;
         RECT { left, top, right: left + w, bottom: top + h }
     };
-    if t.pushed == Some((local, opacity)) {
+    // The dress is its own surface, resized a frame behind the picture: drawn while the size
+    // springs, it framed a rectangle the picture had already left (recording of 2026-12-04).
+    let dressed = t.flight.is_none() && !t.motion.resizing();
+    if t.pushed == Some((local, opacity)) && dressed == marked {
         return;
     }
     let (pw, ph) = ((local.right - local.left) as f64, (local.bottom - local.top) as f64);
@@ -2000,7 +2112,7 @@ fn travel_drag_thumb(gpu: &Gpu, l: &mut Live, dt: f32) {
     }
     t.pushed = Some((local, opacity));
     // A flying picture is heading for its slot: the dress would only get in the way.
-    let (look, dressed) = (t.look, t.flight.is_none());
+    let look = t.look;
     mark_drag_thumb(gpu, l, dressed.then_some(local), look);
 }
 
@@ -2050,8 +2162,9 @@ fn mark_drag_thumb(gpu: &Gpu, l: &mut Live, rect: Option<RECT>, look: Look) {
 
 /// A stand-in's thumbnail opacity this frame: opaque unless it is fading in. A bouncy
 /// tuning overshoots the spring, and DWM's byte cannot.
-fn opacity_of(fade: Option<&Spring<1>>) -> u8 {
-    fade.map_or(255, |f| f.pos()[0].round().clamp(0.0, 255.0) as u8)
+fn opacity_of(fade: Option<&Spring<1>>, percent: u8) -> u8 {
+    let fade = fade.map_or(255.0, |f| f.pos()[0].round().clamp(0.0, 255.0));
+    crate::shell::place::scaled(fade, percent)
 }
 
 /// One monitor's overlay family, from the one list the model publishes. The list is the
@@ -2067,9 +2180,9 @@ fn show_hints(gpu: &Gpu, l: &mut Live, monitor: MonitorId, hints: &[OverlayHint]
     });
     // A drop into the strip flies; any other withdrawal (every other end of the drag) removes it at once.
     match (flight, thumb) {
-        (Some((id, to)), _) => fly_drag_thumb(l, id, to),
+        (Some((id, to)), _) => fly_drag_thumb(gpu, l, id, to),
         (None, Some(hint)) => show_drag_thumb(l, hint, tune),
-        (None, None) => drop_drag_thumb(l),
+        (None, None) => leave_drag_thumb(gpu, l),
     }
     // The one hint window draws either kind: the rectangle the window will occupy, a new
     // column or a tile in a column - `(x, y, w, h)` on screen.
@@ -2099,12 +2212,6 @@ fn show_hints(gpu: &Gpu, l: &mut Live, monitor: MonitorId, hints: &[OverlayHint]
         } => Some((*id, *rect, *thickness, *floating, *sticky)),
         _ => None,
     });
-    if let Some((id, ..)) = l.ring_hint {
-        if l.ring_landed.take() == Some(id) {
-            l.ring_fade.snap(0.0);
-            l.ring_fade.aim(255.0, !motion::reduced(), motion::tuning(Rider::Control(Language::Fast)));
-        }
-    }
     if let Some(corners) = hints.iter().find_map(|h| match h {
         OverlayHint::FocusRing { corners, .. } => Some(*corners),
         _ => None,
@@ -2178,7 +2285,8 @@ fn travel_ring(gpu: &Gpu, l: &mut Live) {
     // that is not there used to leave this function early with the window still on
     // screen, and the ring then hung over a picture already flying away until the
     // episode ended, half a second later. That was the ghost.
-    let hint = l.ring_hint.map(|(id, rect, thickness, floating, sticky)| {
+    let leaving = leaving_id(l);
+    let hint = l.ring_hint.filter(|(id, ..)| Some(*id) != leaving).map(|(id, rect, thickness, floating, sticky)| {
         let flying = l
             .focused
             .and_then(|f| l.stand_ins.iter().find(|s| s.id == f))
@@ -2305,8 +2413,11 @@ const RING_CHECK_FRAMES: u8 = 120;
 
 fn show_ring(gpu: &Gpu, l: &mut Live, hint: Option<(WindowId, Rect, f64, bool, bool)>) {
     // A window already hidden or gone (closing, its close animation still playing) keeps no
-    // ring: the hint naming it may outlive it by a whole episode.
+    // ring: the hint naming it may outlive it by a whole episode. Nor does one whose picture is
+    // still leaving: the window under it may still be wherever the move loop left it.
+    let leaving = leaving_id(l);
     let Some((id, mut rect, thickness, floating, sticky)) = hint
+        .filter(|(id, ..)| Some(*id) != leaving)
         .filter(|(_, _, t, ..)| *t > 0.0)
         .filter(|(id, ..)| unsafe { IsWindowVisible(crate::shell::win::hwnd_of(*id)) }.as_bool())
     else {
@@ -2398,71 +2509,97 @@ fn show_ring(gpu: &Gpu, l: &mut Live, hint: Option<(WindowId, Rect, f64, bool, b
     crate::shell::chord_sheet::lift();
 }
 
-/// **One hint, applied.** `None` withdraws the strip from `monitor` if `monitor` is the
-/// one that has it; `Some` opens the window on first use (never again - ticket `look/21`'s
-/// own precedent, the seam), resizes its surface if the rectangle's size moved, and
-/// either places it directly (nothing riding it right now) or leaves the position to
-/// `travel_strip`, which already owns it for the length of this monitor's episode.
-fn place_strip(
+/// **One monitor's strips, applied.** The keys it publishes are kept or created, the
+/// ones it no longer publishes destroyed ([`strip_plan`]) - except one still holding its
+/// press's capture, which is parked out of sight and left to die the first time a set
+/// finds it released (hiding or destroying it would end the capture and the release would
+/// reach whatever is under the finger). A kept window is moved, its surface resized if the
+/// size moved. While this monitor's curtain is up a strip's position is left to
+/// `travel_strips` (one not yet placed is put at the model's rectangle before it is shown);
+/// otherwise it stands at the model's rectangle.
+fn place_strips(
     gpu: &Gpu,
-    strip: &mut Option<StripWin>,
+    strips: &mut Strips,
     live: &HashMap<MonitorId, Live>,
     monitor: MonitorId,
-    hint: Option<(i32, i32, i32, i32)>,
+    specs: Vec<StripSpec>,
 ) {
-    let Some((x, y, w, h)) = hint else {
-        if let Some(s) = strip.as_mut().filter(|s| s.owner == Some(monitor)) {
-            s.owner = None;
+    let dead: Vec<_> = strips.iter().filter(|(_, s)| s.gone && unsafe { GetCapture() } != s.hwnd).map(|(k, _)| *k).collect();
+    for k in dead {
+        destroy_strip(strips.remove(&k));
+    }
+    let held: Vec<_> = strips.iter().filter(|(_, s)| !s.gone).map(|(k, _)| *k).collect();
+    let published: Vec<WindowId> = specs.iter().map(|p| p.column).collect();
+    for c in strip_plan(&held, monitor, &published) {
+        let Some(s) = strips.get_mut(&(monitor, c)) else { continue };
+        if unsafe { GetCapture() } == s.hwnd {
+            s.gone = true;
             unsafe {
-                if GetCapture() == s.hwnd {
-                    // A window holding its press's capture is not hidden: hiding ends the capture and the
-                    // release would reach whatever is under the finger. Out of sight, still catching.
-                    let _ = SetWindowPos(s.hwnd, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                } else {
-                    let _ = ShowWindow(s.hwnd, SW_HIDE);
-                }
+                let _ = SetWindowPos(s.hwnd, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
+        } else {
+            destroy_strip(strips.remove(&(monitor, c)));
         }
-        return;
-    };
-    let (w, h) = (w.max(1), h.max(1));
-    if strip.is_none() {
-        let Some(hwnd) = crate::shell::tab_strip::create() else {
-            return;
-        };
-        let Ok(surface) = gpu.surface(Kind::TabStrip, hwnd, w, h) else {
-            return;
-        };
-        *strip = Some(StripWin {
-            hwnd,
-            surface,
-            size: (w, h),
-            owner: None,
-            rest: (0, 0, 0, 0),
-            dpi: 96,
-            catching: true,
-        });
     }
-    let s = strip.as_mut().expect("created above");
-    if s.size != (w, h) {
-        let _ = s.surface.resize(w, h);
-        s.size = (w, h);
-    }
-    s.owner = Some(monitor);
-    s.rest = (x, y, w, h);
-    s.dpi = monitors::dpi_of(monitor);
-    // While this monitor's curtain is already up, [`travel_strip`] owns the position -
-    // placing it here too would fight that frame loop for one frame and lose it anyway.
-    if !live.get(&monitor).is_some_and(|l| l.up) {
-        set_strip_catching(s, true);
+    for StripSpec { column, rect: (x, y, w, h), content } in specs {
+        let (w, h) = (w.max(1), h.max(1));
+        let key = (monitor, column);
+        if !strips.contains_key(&key) {
+            let Some(hwnd) = crate::shell::tab_strip::create() else {
+                continue;
+            };
+            let Ok(surface) = gpu.surface(Kind::TabStrip, hwnd, w, h) else {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                continue;
+            };
+            strips.insert(
+                key,
+                StripWin { hwnd, content: Content::default(), gone: false, surface, size: (w, h), rest: (0, 0, 0, 0), at: None, cut: None, dpi: 96, catching: true, fresh: true },
+            );
+        }
+        let s = strips.get_mut(&key).expect("created above");
+        // A strip that was not the focused one, or is new, comes up on the ride; a kept
+        // focused one does not blink.
+        s.fresh = s.fresh && content.focused;
+        s.gone = false;
+        if s.size != (w, h) {
+            let _ = s.surface.resize(w, h);
+            s.size = (w, h);
+        }
+        s.content = content;
+        s.rest = (x, y, w, h);
+        s.dpi = monitors::dpi_of(monitor);
+        // While this monitor's curtain is already up, [`travel_strips`] owns the position of
+        // a strip that has one - placing it here too would fight that frame loop for one
+        // frame and lose it anyway. One never placed is put at its rectangle before it is shown.
+        let riding = live.get(&monitor).is_some_and(|l| l.up);
+        if !riding {
+            s.fresh = false;
+            set_strip_catching(s, true);
+            set_strip_cut(s, None);
+        } else if s.fresh {
+            // Clear from its first frame; the ride brings it up ([`travel_strips`]).
+            set_strip_catching(s, false);
+            crate::shell::tab_strip::set_alpha(s.hwnd, 0);
+        }
+        if !riding || s.at.is_none() {
+            put_strip(s, (x, y, w, h), false);
+        }
         unsafe {
-            let _ = SetWindowPos(s.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+            let _ = ShowWindow(s.hwnd, SW_SHOWNA);
+        }
+        crate::shell::tab_strip::paint(gpu, &s.surface, w, h, s.dpi, &s.content);
+    }
+}
+
+fn destroy_strip(s: Option<StripWin>) {
+    if let Some(s) = s {
+        unsafe {
+            let _ = DestroyWindow(s.hwnd);
         }
     }
-    unsafe {
-        let _ = ShowWindow(s.hwnd, SW_SHOWNA);
-    }
-    crate::shell::tab_strip::paint(gpu, &s.surface, w, h, s.dpi);
 }
 
 /// `catching`, written only on the frame it actually flips - the same discipline
@@ -2475,35 +2612,82 @@ fn set_strip_catching(s: &mut StripWin, catching: bool) {
     crate::shell::tab_strip::set_catching(s.hwnd, catching);
 }
 
-/// **The strip's whole ride**, one frame at a time: wherever `l`'s focused stand-in has
-/// got to is where the strip stands, `rest`'s own height above it - `rest`'s x, y and
+/// Put the window at `r` (`x, y, w, h`) unless it is already there; `force` writes anyway.
+fn put_strip(s: &mut StripWin, r: (i32, i32, i32, i32), force: bool) {
+    if !force && s.at == Some(r) {
+        return;
+    }
+    s.at = Some(r);
+    unsafe {
+        let _ = SetWindowPos(s.hwnd, Some(HWND_TOPMOST), r.0, r.1, r.2, r.3, SWP_NOACTIVATE);
+    }
+}
+
+/// Clip the window to `cut` (window-local `left, right`), `None` for the whole of it; written
+/// only when it changes. The system owns the region once it is set.
+fn set_strip_cut(s: &mut StripWin, cut: Option<(i32, i32)>) {
+    if s.cut == cut {
+        return;
+    }
+    s.cut = cut;
+    unsafe {
+        let rgn = cut.map(|(l, r)| CreateRectRgn(l, 0, r, s.rest.3));
+        SetWindowRgn(s.hwnd, rgn, true);
+    }
+}
+
+/// **The strip's whole ride**, one frame at a time: wherever the stand-in of a strip's visible
+/// tab has got to is where the strip stands, `rest`'s own height above it - `rest`'s x, y and
 /// width are the model's, but while this monitor is flying the stand-in's are truer, and
 /// they are what a person watching the column actually sees move. While it rides, the
 /// window passes the mouse through rather than catching it (`spec.md` §9); a click during
 /// that window lands on the target once the model resolves it, because the model was
 /// always resolving one against its own rectangle and never against these pixels.
-fn travel_strip(monitor: MonitorId, l: &Live, strip: &mut Option<StripWin>) {
-    let Some(s) = strip.as_mut().filter(|s| s.owner == Some(monitor)) else {
-        return;
-    };
-    let flying = l
-        .focused
-        .and_then(|id| l.stand_ins.iter().find(|si| si.id == id));
-    let band = s.rest.3;
-    // The ring's answer one column over: nothing to ride is not a reason to stand
-    // still. The model's own rectangle is where the ride would have ended anyway, and
-    // a strip left hanging at last frame's spot is the ghost that was.
-    let (x, y, w) = match flying {
-        Some(si) => {
-            let (x, y, w, _h) = si.spring.rect();
-            (x, y - band, w)
+fn travel_strips(monitor: MonitorId, l: &Live, strips: &mut Strips) {
+    // Each strip rides the stand-in of its own visible tab; a column with nothing in
+    // flight stands at the model's rectangle and keeps catching.
+    for s in strips.iter_mut().filter(|((m, _), s)| *m == monitor && !s.gone).map(|(_, s)| s) {
+        let si = s.content.visible.and_then(|id| l.stand_ins.iter().find(|si| si.id == id));
+        // A settled stand-in is the model's rectangle already; a fresh strip rides on for its fade.
+        let flying = si.filter(|si| s.fresh || !si.spring.settled());
+        let ((x, y, w), (cl, cr), catching) = strip_ride(s.rest, flying.map(|si| si.spring.rect()), l.work);
+        set_strip_catching(s, catching);
+        if catching {
+            s.fresh = false;
+        } else if s.fresh {
+            crate::shell::tab_strip::set_alpha(s.hwnd, strip_alpha(l.stand_ins.iter().filter_map(|si| si.fade.as_ref())));
         }
-        None => (s.rest.0, s.rest.1, s.rest.2),
-    };
-    set_strip_catching(s, flying.is_none());
-    unsafe {
-        let _ = SetWindowPos(s.hwnd, Some(HWND_TOPMOST), x, y, w, band, SWP_NOACTIVATE);
+        set_strip_cut(s, (!catching && (cl, cr) != (0, w)).then_some((cl, cr)));
+        put_strip(s, (x, y, w, s.rest.3), false);
     }
+}
+
+/// One strip's frame: where its window stands `(x, y, w)`, the part of it to show (window-local
+/// `left, right`) and whether it catches. In flight it stands `rest`'s height above its
+/// stand-in `(x, y, w, h)`, as wide as the column and clipped where the curtain (`work`) cuts
+/// the column, so the picture stays under its column; otherwise at `rest`, whole, catching.
+pub fn strip_ride(
+    rest: (i32, i32, i32, i32),
+    flying: Option<(i32, i32, i32, i32)>,
+    work: (i32, i32, i32, i32),
+) -> ((i32, i32, i32), (i32, i32), bool) {
+    match flying {
+        Some((x, y, w, _)) => {
+            let (x0, x1) = (x.max(work.0), (x + w).min(work.0 + work.2));
+            let l = x0 - x;
+            ((x, y - rest.3, w), (l, (x1 - x).max(l)), false)
+        }
+        None => ((rest.0, rest.1, rest.2), (0, rest.2), true),
+    }
+}
+
+/// **A fresh strip's alpha, read off the tabs being hidden**: as clear as the most opaque
+/// of them is opaque, so the strip comes up exactly as the window tucks away - no spring
+/// of its own, the same rule as its ride. Nothing tucking: fully up. An opening's fade
+/// rises rather than falls and is not a tuck.
+fn strip_alpha<'a>(fades: impl Iterator<Item = &'a Spring<1>>) -> u8 {
+    let tuck = fades.filter(|f| f.target()[0] == 0.0).map(|f| f.pos()[0]).fold(0.0f32, f32::max);
+    (255.0 - tuck.clamp(0.0, 255.0)).round().min(overlay::CLICK_THROUGH_ALPHA as f32) as u8
 }
 
 fn report_settled(monitor: MonitorId) {
@@ -2621,7 +2805,6 @@ fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<L
             ring_surface,
             ring_painted: None,
             ring_fade: Fade::at(255.0),
-            ring_landed: None,
             ring_seen: None,
             ring_check: 0,
             ring_read: None,
@@ -2667,7 +2850,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 
 #[cfg(test)]
 mod tests {
-    use super::{desk_source, once_a_frame, opacity_of, overview_frame, set_moving, Command, OverTile, StandIn};
+    use super::{desk_source, once_a_frame, opacity_of, overlay, overview_frame, set_moving, strip_alpha, Command, OverTile, StandIn};
     use crate::model::ids::MonitorId;
 
     #[test]
@@ -2694,17 +2877,35 @@ mod tests {
     #[test]
     fn an_opening_stand_in_fades_from_clear_to_opaque_and_no_other_fades_at_all() {
         use crate::model::spring::{tuning, Spring};
-        assert_eq!(opacity_of(None), 255, "a stand-in that is not opening is opaque");
+        assert_eq!(opacity_of(None, 100), 255, "a stand-in that is not opening is opaque");
         let mut fade = Spring::new([0.0], [255.0], tuning(1.0, 0.5));
-        assert_eq!(opacity_of(Some(&fade)), 0, "an opening starts clear");
+        assert_eq!(opacity_of(Some(&fade), 100), 0, "an opening starts clear");
         let mut last = 0;
         for _ in 0..200 {
             fade.step(1.0 / 120.0);
-            let now = opacity_of(Some(&fade));
+            let now = opacity_of(Some(&fade), 100);
             assert!(now >= last || now == 255, "it never dims on the way in");
             last = now;
         }
         assert_eq!(last, 255, "and it ends opaque, a bounce clamped");
+    }
+
+    #[test]
+    fn a_fresh_tab_strip_comes_up_as_the_hidden_tab_tucks_away() {
+        use crate::model::spring::{tuning, Spring};
+        let full = overlay::CLICK_THROUGH_ALPHA;
+        assert_eq!(strip_alpha(std::iter::empty()), full, "nothing tucking: fully up");
+        let mut tuck = Spring::new([255.0], [0.0], tuning(1.0, 0.0));
+        let opening = Spring::new([0.0], [255.0], tuning(1.0, 0.0));
+        assert_eq!(strip_alpha([&tuck, &opening].into_iter()), 0, "clear while the tab is opaque");
+        let mut last = 0;
+        while !tuck.settled() {
+            tuck.step(1.0 / 120.0);
+            let now = strip_alpha([&tuck].into_iter());
+            assert!(now >= last, "it only ever comes up");
+            last = now;
+        }
+        assert_eq!(last, full, "and ends fully up");
     }
 
     #[test]
@@ -2739,7 +2940,7 @@ mod tests {
         use crate::model::spring::{tuning, Spring};
         use crate::shell::overview_ui::Label;
         let tile = |from: [f32; 4], to: [f32; 4]| OverTile {
-            s: StandIn { id: WindowId(1), thumb: 0, spring: Spring::new(from, to, tuning(1.0, 0.3)), pushed: None, fade: None, source: None },
+            s: StandIn { id: WindowId(1), thumb: 0, spring: Spring::new(from, to, tuning(1.0, 0.3)), pushed: None, fade: None, percent: 100, source: None },
             step: 0,
             label: Label { title: String::new(), icon: 0 },
         };

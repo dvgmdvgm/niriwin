@@ -117,7 +117,9 @@ impl Bench {
 
     /// Windows 1 and 2 into one column (a tabbed one when asked).
     fn pair(&mut self, tabbed: bool) {
-        self.press_action(Action::ConsumeWindowFromRight, 210);
+        // Window 2 joins window 1's column, focused: the user looks at it, then sends it left.
+        self.feed(DomainEvent::FocusObserved { id: WindowId(2), monitor: MON, has_owner: false, at_ms: 210 });
+        self.press_action(Action::ConsumeOrExpelWindowLeft, 210);
         if tabbed {
             self.press_action(Action::ToggleTabbed, 220);
         }

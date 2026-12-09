@@ -668,6 +668,26 @@ const KEYS: &[Key] = &[
         set: |c, v| rgb_of(v).map(|x| c.sticky_ring = x).is_some(),
     },
     Key {
+        id: "window.active-opacity",
+        card: OPACITY,
+        label: "Focused window",
+        note: "The window you are working in. 100 % leaves it exactly as it is.",
+        kind: Kind::Whole("%"),
+        scale: (config::OPACITY.0 as f32, config::OPACITY.1 as f32),
+        get: |c| Val::Num(f64::from(c.active_opacity)),
+        set: |c, v| whole_in(v, (config::OPACITY.0 as f32, config::OPACITY.1 as f32)).map(|n| c.active_opacity = n as u8).is_some(),
+    },
+    Key {
+        id: "window.inactive-opacity",
+        card: OPACITY,
+        label: "Other windows",
+        note: "Every other window NiriWin arranges. The focus ring still marks the focused one.",
+        kind: Kind::Whole("%"),
+        scale: (config::OPACITY.0 as f32, config::OPACITY.1 as f32),
+        get: |c| Val::Num(f64::from(c.inactive_opacity)),
+        set: |c, v| whole_in(v, (config::OPACITY.0 as f32, config::OPACITY.1 as f32)).map(|n| c.inactive_opacity = n as u8).is_some(),
+    },
+    Key {
         id: "appearance.tab-strip",
         card: CHROME,
         label: "Tab strip height",
@@ -1022,9 +1042,21 @@ pub struct DensityPreset {
 
 pub struct MotionPreset {
     pub name: &'static str,
-    pub speed: f64,
-    pub bounce: f64,
-    pub enabled: bool,
+    pub strip: Animation,
+    pub workspace: Animation,
+    pub overview: Animation,
+}
+
+impl MotionPreset {
+    /// One feel for all three movements - every preset but macOS.
+    const fn same(name: &'static str, speed: f64, bounce: f64, enabled: bool) -> Self {
+        let a = Animation { speed, bounce, enabled };
+        MotionPreset { name, strip: a, workspace: a, overview: a }
+    }
+
+    fn applies_to(&self, a: &Animations) -> bool {
+        a.strip == self.strip && a.workspace == self.workspace && a.overview == self.overview
+    }
 }
 
 /// **Six tiles** (`spec.md` §5): the live defaults, four borrowed dark palettes and one
@@ -1107,18 +1139,31 @@ pub fn density_presets() -> [DensityPreset; 3] {
     ]
 }
 
-/// **Four buttons, nine values apiece** (`spec.md` §5): every preset, including No motion,
+/// **Five buttons, nine values apiece** (`spec.md` §5): every preset, including No motion,
 /// writes all three movements' `enabled`/`speed`/`bounce` - a preset is a complete value
 /// for its axis, the same shape a density or a palette preset already is, which is what
 /// makes "derived, never stored" a round trip rather than a special case for this one axis.
 /// No motion is Normal's own numbers with the switch off, not a fourth pair of numbers - the
 /// pair is never seen, since nothing is animating to show it.
-pub fn motion_presets() -> [MotionPreset; 4] {
+///
+/// **macOS** is the one preset whose movements differ, because that is its look: Apple's
+/// motion is unhurried (95% of a column hop in ~0.22 s against Normal's 0.16 s), the strip
+/// lands with a couple of pixels' give the way a Spaces swipe does, the workspace slide is
+/// calm and never passes its slot, and the overview zoom - Mission Control's - is the
+/// quickest and the springiest of the three. Every settle stays far under the ~1 s
+/// freeze threshold `spring::STIFFNESS` is measured against.
+pub fn motion_presets() -> [MotionPreset; 5] {
     [
-        MotionPreset { name: "No motion", speed: 1.0, bounce: 0.0, enabled: false },
-        MotionPreset { name: "Normal", speed: 1.0, bounce: 0.0, enabled: true },
-        MotionPreset { name: "Fast", speed: 2.0, bounce: 0.0, enabled: true },
-        MotionPreset { name: "Springy", speed: 1.2, bounce: 0.6, enabled: true },
+        MotionPreset::same("No motion", 1.0, 0.0, false),
+        MotionPreset::same("Normal", 1.0, 0.0, true),
+        MotionPreset::same("Fast", 2.0, 0.0, true),
+        MotionPreset::same("Springy", 1.2, 0.6, true),
+        MotionPreset {
+            name: "macOS",
+            strip: Animation { speed: 0.6, bounce: 0.3, enabled: true },
+            workspace: Animation { speed: 0.5, bounce: 0.0, enabled: true },
+            overview: Animation { speed: 0.7, bounce: 0.35, enabled: true },
+        },
     ]
 }
 
@@ -1134,10 +1179,11 @@ pub const DEMO_TRAVEL: f32 = 56.0;
 /// (`0`) to the new one (`1`) until it settles. `[1.0]` - a jump - under a preset that does
 /// not move; empty for an index that is no preset.
 pub fn motion_demo(index: usize) -> Vec<f32> {
-    let Some(m) = motion_presets().get(index).map(|m| (m.speed, m.bounce, m.enabled)) else {
+    // The demo is a column hop, so a preset whose movements differ shows its strip.
+    let Some(m) = motion_presets().get(index).map(|m| m.strip) else {
         return Vec::new();
     };
-    demo_path(m.0, m.1, m.2)
+    demo_path(m.speed, m.bounce, m.enabled)
 }
 
 /// The demo's path for one speed and bounce - [`motion_demo`]'s body, for a slider too.
@@ -1249,10 +1295,9 @@ pub fn apply_preset(axis: PresetAxis, index: usize, cfg: &mut Config) {
         }
         PresetAxis::Motion => {
             if let Some(m) = motion_presets().get(index) {
-                let a = Animation { speed: m.speed, bounce: m.bounce, enabled: m.enabled };
-                cfg.animations.strip = a;
-                cfg.animations.workspace = a;
-                cfg.animations.overview = a;
+                cfg.animations.strip = m.strip;
+                cfg.animations.workspace = m.workspace;
+                cfg.animations.overview = m.overview;
             }
         }
         PresetAxis::Bar => {
@@ -1276,10 +1321,7 @@ pub fn detect_preset(axis: PresetAxis, cfg: &Config) -> Option<usize> {
                 && d.tab_strip == cfg.tab_strip
                 && d.bar_height == cfg.top_height()
         }),
-        PresetAxis::Motion => motion_presets().iter().position(|m| {
-            let a = Animation { speed: m.speed, bounce: m.bounce, enabled: m.enabled };
-            cfg.animations.strip == a && cfg.animations.workspace == a && cfg.animations.overview == a
-        }),
+        PresetAxis::Motion => motion_presets().iter().position(|m| m.applies_to(&cfg.animations)),
         PresetAxis::Bar => Some(cfg.bar_preset as usize),
     }
 }
@@ -1392,6 +1434,7 @@ impl PresetUndo {
 pub const PALETTE: &str = "Palette";
 pub const COLOURS: &str = "Colours";
 pub const FOCUS: &str = "Focus ring";
+pub const OPACITY: &str = "Window opacity";
 pub const CHROME: &str = "Window chrome";
 pub const DENSITY: &str = "Density";
 pub const STRIP: &str = "Strip";
@@ -1433,13 +1476,13 @@ pub const TRAY: &str = "Tray icons";
 pub const SHELL_CARDS: [&str; 6] = [SHELL, FRAME, DRAWERS, BEHAVIOUR, DASHBOARD, TRAY];
 
 /// **The settings cards, in the order the window shows them** (ADR 0010's section map):
-/// Appearance's four, Layout's four, Workspaces' three, Motion's five, Overview's four, then
+/// Appearance's five, Layout's four, Workspaces' three, Motion's five, Overview's four, then
 /// Shelf, Input's three and Program - Rules and Bindings hold no cards. The Top bar section's three
 /// cards follow, then the Shell section's.
 ///
 /// **Each key has one card**; the keys kept their ids, so no config file moved.
-pub const CARDS: [&str; 34] = [
-    PALETTE, COLOURS, FOCUS, CHROME, DENSITY, STRIP, COLUMNS, FLOATING, WORKSPACES, NAMED_WORKSPACES, NAMED_COLUMNS,
+pub const CARDS: [&str; 35] = [
+    PALETTE, COLOURS, FOCUS, OPACITY, CHROME, DENSITY, STRIP, COLUMNS, FLOATING, WORKSPACES, NAMED_WORKSPACES, NAMED_COLUMNS,
     MOTION, MOTION_STRIP, MOTION_WORKSPACES, MOTION_OVERVIEW, MOTION_SYSTEM, OVERVIEW, HOT_CORNERS, CORNER_EFFECTS,
     OVERVIEW_MOUSE, SHELF, MOUSE, KEYBOARD, CONTENT_DRAG, PROGRAM, BAR_PRESET, BAR_STYLE, BAR_WIDGETS, SHELL,
     FRAME, DRAWERS, BEHAVIOUR, DASHBOARD, TRAY,
@@ -1535,6 +1578,7 @@ pub fn entries() -> &'static [Entry] {
         out.extend(keys(COLOURS));
         out.push(other("appearance.contrast", COLOURS, "", "", Row::ContrastNote));
         out.extend(keys(FOCUS));
+        out.extend(keys(OPACITY));
         out.extend(keys(CHROME));
         out.push(other("presets.density", DENSITY, "Density",
             "Gap, margin, ring, tab strip and bar height, together.", Row::Preset(PresetAxis::Density)));
@@ -3019,6 +3063,23 @@ mod tests {
             apply_preset(PresetAxis::Motion, i, &mut cfg);
             assert_eq!(detect_preset(PresetAxis::Motion, &cfg), Some(i));
         }
+    }
+
+    /// **macOS gives each movement its own feel**: all three unhurried next to Normal, the
+    /// strip settling with a few pixels' give, the workspace slide calm and never past its
+    /// slot, the overview zoom the springiest of the three.
+    #[test]
+    fn the_macos_preset_gives_each_movement_its_own_feel() {
+        let i = motion_presets().iter().position(|m| m.name == "macOS").expect("a macOS preset");
+        let mut cfg = Config::default();
+        apply_preset(PresetAxis::Motion, i, &mut cfg);
+        let a = cfg.animations;
+        for m in [a.strip, a.workspace, a.overview] {
+            assert!(m.enabled && m.speed < 1.0, "{m:?}");
+        }
+        assert!(a.strip.bounce > 0.0 && a.overview.bounce > a.strip.bounce);
+        assert!(demo_path(a.workspace.speed, a.workspace.bounce, true).iter().all(|x| *x <= 1.0));
+        assert!(demo_path(a.overview.speed, a.overview.bounce, true).iter().any(|x| *x > 1.0));
     }
 
     /// Touching one key of the axis afterwards moves the label to Custom in the same

@@ -92,6 +92,7 @@ fn a_band_flush_with_the_edge_is_presented_from_the_first_frame_and_after_a_resi
 /// never taken down.
 #[test]
 fn a_window_thumbnail_no_frame_asks_for_goes_with_the_next_frame() {
+    let _one = crate::PROGRAM.lock().unwrap_or_else(|e| e.into_inner());
     use niriwin::model::ids::MonitorId;
     use niriwin::shell::frame::{self, thumb, Mon};
     let gpu = niriwin::shell::gpu::Gpu::create(&std::env::temp_dir()).expect("a hardware Direct3D device");

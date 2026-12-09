@@ -129,6 +129,8 @@ struct Gesture {
     /// Overview: where the drop is aimed, set by right and middle presses before the lift, and
     /// the lift starts with it (the strip keeps it on its pre-lift carry).
     target: CarryTarget,
+    /// The tab strip the press began on: its monitor and its column's first window.
+    strip: Option<(MonitorId, WindowId)>,
 }
 
 /// What a press on an overlay surface took hold of. Named apart from [`Grab`] below -
@@ -407,6 +409,15 @@ pub struct Layout {
     /// observation: the size a flip to the floating layer shows the thumbnail at.
     rule_float_size: BTreeMap<WindowId, (i32, i32)>,
     corners_told: BTreeMap<WindowId, CornerShape>,
+    /// `[window] active-opacity` / `inactive-opacity`, and the opacity (percent) the shell was
+    /// last told per window; absent means 100, so only a change - or an adoption off 100 - speaks.
+    active_opacity: u8,
+    inactive_opacity: u8,
+    /// What the rules said per window at its last observation: (active, inactive).
+    rule_opacity: BTreeMap<WindowId, (Option<u8>, Option<u8>)>,
+    /// Who each window was at its last observation, so a reload can re-ask the new rules.
+    rule_identity: BTreeMap<WindowId, crate::model::attrs::Identity>,
+    opacity_told: BTreeMap<WindowId, u8>,
     /// The drag seam, while a drag frame is open: whose gesture it belongs to, which
     /// monitor it is on, and where. Held rather than emitted so that the overlay family
     /// has **one** publisher - see [`Layout::decorations`].
@@ -428,10 +439,10 @@ pub struct Layout {
     /// measures against it, so the shell cannot be the one to scale it.
     strip_px: f64,
     /// **The tab strip**, decided in the same pass and by the same table as the ring.
-    /// One per program for the ring's reason - there is one focus - so this is one
-    /// `Option` and not a map, and a monitor that lost the strip is answered by the
-    /// diff below rather than by a second field remembering it.
-    strip: Option<(MonitorId, OverlayHint)>,
+    /// A list, one entry per published strip (every stacked tabbed column shown, ADR 0017), and a
+    /// monitor that lost its strip is answered by the diff below rather than by a
+    /// second field remembering it.
+    strips: Vec<(MonitorId, OverlayHint)>,
     /// The seam cuts of the last pass, each with the monitor that shows its window.
     cuts: Vec<(MonitorId, OverlayHint)>,
     /// What each monitor's overlay was last told. The ring is republished by passes that
@@ -666,12 +677,17 @@ impl Layout {
             rule_corners: BTreeMap::new(),
             rule_float_size: BTreeMap::new(),
             corners_told: BTreeMap::new(),
+            active_opacity: 100,
+            inactive_opacity: 100,
+            rule_opacity: BTreeMap::new(),
+            rule_identity: BTreeMap::new(),
+            opacity_told: BTreeMap::new(),
             seam: None,
             carry: None,
             flight: None,
             frame_since: None,
             strip_px: 0.0,
-            strip: None,
+            strips: Vec::new(),
             cuts: Vec::new(),
             overlays: BTreeMap::new(),
             insert_hint: None,
@@ -756,6 +772,8 @@ impl Layout {
         self.center_focused = cfg.center_focused_column;
         self.thumb_scale = cfg.drag_thumbnail_scale;
         self.corners = cfg.corners;
+        self.active_opacity = cfg.active_opacity;
+        self.inactive_opacity = cfg.inactive_opacity;
         self.gap = cfg.gap;
         self.margin = cfg.margin;
         self.float_size = (cfg.floating_width, cfg.floating_height);
@@ -783,6 +801,15 @@ impl Layout {
         // also the whole of "neither costs a restart or a config re-read" - a rule that
         // starts matching an already-managed window releases it on the next event.
         self.rules = crate::model::rules::flatten(&cfg.rules);
+        // Opacity is told at once, not at the window's next observation. (shortcut: a title
+        // rule's latch is not consulted here; the next observation settles it.)
+        for (id, who) in &self.rule_identity {
+            let c = crate::model::rules::evaluate(who, &self.rules);
+            match (c.active_opacity, c.inactive_opacity) {
+                (None, None) => self.rule_opacity.remove(id),
+                pair => self.rule_opacity.insert(*id, pair),
+            };
+        }
         // The same wholesale replacement, and no reconciliation with what is standing:
         // a column already born keeps the name it was born with, and a declaration the
         // file dropped simply stops being a name a rule may aim at.
@@ -1542,7 +1569,11 @@ impl Layout {
                     }
                     _ => CarryTarget::Strip,
                 };
-                self.gesture = Some(Gesture { surface: e.surface, at: e.at, payload, holding: false, spent: false, target });
+                let strip = (e.surface == OverlaySurface::TabStrip)
+                    .then(|| self.strip_under(e.at))
+                    .flatten()
+                    .and_then(|(mon, _, tabs)| Some((mon, *tabs.first()?)));
+                self.gesture = Some(Gesture { surface: e.surface, at: e.at, payload, holding: false, spent: false, target, strip });
                 // **A press on the bar's track glides the zoom there** at once, about the centre.
                 match payload {
                     Catch::Bar { monitor, grab: None } => self.overview_bar_to(monitor, e.at.1, false, at_ms),
@@ -1579,7 +1610,7 @@ impl Layout {
                         out.extend(self.decorations());
                         out
                     }
-                    (OverlaySurface::TabStrip, true) => self.strip_drop(e.at, at_ms),
+                    (OverlaySurface::TabStrip, true) => self.strip_drop(e.at, at_ms, gesture),
                     (OverlaySurface::TabStrip, false) => self.tab_click(e.at, at_ms),
                     (OverlaySurface::Overview, false) if self.overview.grab.is_some() || self.overview.caught => self.overview_grab_end(at_ms),
                     (OverlaySurface::Overview, false) => self.overview_click(e.at, at_ms),
@@ -2055,6 +2086,11 @@ impl Layout {
                     Some(c) => self.rule_corners.insert(attrs.id, c),
                     None => self.rule_corners.remove(&attrs.id),
                 };
+                match (seen.caught.active_opacity, seen.caught.inactive_opacity) {
+                    (None, None) => self.rule_opacity.remove(&attrs.id),
+                    pair => self.rule_opacity.insert(attrs.id, pair),
+                };
+                self.rule_identity.insert(attrs.id, attrs.identity.clone());
                 match seen.caught.float_size {
                     Some(s) => self.rule_float_size.insert(attrs.id, s),
                     None => self.rule_float_size.remove(&attrs.id),
@@ -2418,10 +2454,10 @@ impl Layout {
                 // **The bare keys that walk overview** ([`input::OVERVIEW_KEYS`]): `Enter`
                 // leaves where the frame is, and the arrows are the focus verbs - along
                 // the strip, and up and down the monitor's workspaces, empty ones
-                // included, since each is one of the ten. Nothing while a load is in
-                // hand: the pointer is the one aiming then.
+                // included, since each is one of the ten - with a load in hand too, as
+                // the wheel does.
                 let bare = if self.overview_open() && chord.modifiers == 0 {
-                    let Some((mon, _, col)) = self.selection() else {
+                    let Some((mon, _, col)) = self.frame_position() else {
                         return Vec::new();
                     };
                     match chord.vk {
@@ -5000,6 +5036,13 @@ impl Layout {
                     idx = at;
                 }
             }
+            Action::ConsumeOrExpelWindowLeft | Action::ConsumeOrExpelWindowRight => {
+                let left = action == Action::ConsumeOrExpelWindowLeft;
+                if let Some((w, to)) = column::send(self.workspaces.strip_mut(mon), idx, left) {
+                    self.forget_share(w);
+                    idx = to;
+                }
+            }
             Action::ExpelWindowToRight | Action::ExpelWindowToLeft => {
                 let left = action == Action::ExpelWindowToLeft;
                 if let Some((w, to)) = column::expel(self.workspaces.strip_mut(mon), idx, left) {
@@ -5703,6 +5746,8 @@ impl Layout {
         if self.overview.open {
             if self.held().is_none() {
                 self.workspaces.normalize(self.fully_observed);
+                // The picture shows the widths the desktop will have when overview closes.
+                self.width_when_alone();
             }
             return Vec::new();
         }
@@ -5730,6 +5775,9 @@ impl Layout {
         // target. A parked window's target is a point beyond the desktop edge, and a
         // stand-in flying to x=32000 is not what leaving the viewport looks like.
         let mut laid: Vec<(WindowId, MonitorId, Rect)> = Vec::new();
+        // The hidden tabs of every shown workspace, at their column's rectangle: the curtain
+        // tucks the ones that were on screen a pass ago under the visible tab.
+        let mut tucked: Vec<(WindowId, MonitorId, Rect)> = Vec::new();
         // Windows of a workspace nobody is looking at. They have no rectangle on
         // screen, so they must not stand in for themselves in a raised curtain.
         let mut unseen: Vec<WindowId> = Vec::new();
@@ -5746,11 +5794,12 @@ impl Layout {
         // the loop, and a foreign foreground is answered by not being here at all: the
         // ring follows the *model's* focus, which is where the next NiriWin key goes.
         let mut ring: Option<(MonitorId, WindowId, Rect)> = None;
+        // Every window laid out this pass, and whether it covers its monitor's work area.
+        let mut placed: Vec<(WindowId, bool)> = Vec::new();
         // **The tab strip's whole life table is the one above**, which is why it is
-        // decided on the same lines and not on a table of its own. It follows focus, so
-        // one focus means at most one strip; a focused float never reaches the column
-        // branch below, so a focus that is not in a column puts the strip out for free.
-        let mut strip_hint: Option<(MonitorId, OverlayHint)> = None;
+        // decided on the same lines and not on a table of its own. It belongs to the column
+        // (ADR 0017), so every stacked tabbed column gets one, focused or not.
+        let mut strip_hints: Vec<(MonitorId, OverlayHint)> = Vec::new();
         let mut cuts: Vec<(MonitorId, OverlayHint)> = Vec::new();
 
         for m in &self.monitors {
@@ -5780,6 +5829,7 @@ impl Layout {
                             Target::MoveOnly { x, y }
                         },
                     ));
+                    placed.push((*id, rect.contains(&m.work_area)));
                     if shown {
                         shown_floats.push((*id, m.id, *rect));
                     } else {
@@ -5914,16 +5964,22 @@ impl Layout {
                         // reads the size, so it parks by the whole one.
                         let park_by = if p == Presence::Present { rect } else { whole };
                         computed.push((*id, target_for(p, park_by, self.desktop, m.bounds)));
+                        // What the user sees of it: the whole rectangle, trimmed to
+                        // its own monitor where it crosses an internal seam.
+                        let mut visible = rect;
+                        if p == Presence::Present && !mixed_dpi {
+                            visible = seam_veil::visible(rect, m.bounds, seams);
+                        }
+                        placed.push((*id, visible.contains(&m.work_area)));
                         // A non-visible tab has no rectangle on screen either, so it
                         // must not stand in for itself in a raised curtain - the same
                         // answer, and for the same reason, as a hidden workspace's.
+                        if shown && hidden_tab {
+                            tucked.push((*id, m.id, rect));
+                        }
                         if shown && !hidden_tab {
                             laid.push((*id, m.id, rect));
-                            // What the user sees of it: the whole rectangle, trimmed to
-                            // its own monitor where it crosses an internal seam.
-                            let mut visible = rect;
                             if p == Presence::Present && !mixed_dpi {
-                                visible = seam_veil::visible(rect, m.bounds, seams);
                                 // Nothing past a seam (a peeking edge, a vertical overhang): no cut.
                                 if (seams[0] && rect.x < m.bounds.x) || (seams[1] && rect.right() > m.bounds.right()) {
                                     cuts.push((
@@ -5939,13 +5995,14 @@ impl Layout {
                                     .focused
                                     .and_then(|f| c.windows.iter().position(|w| *w == f))
                                     .is_some_and(|k| tabbed::hidden(c, k));
-                            if focus_here && p == Presence::Present {
+                            if p == Presence::Present && c.fullscreen.is_none() {
                                 // No ring and no tab strip is drawn over a fullscreen column,
-                                // however far it is scrolled.
-                                if c.fullscreen.is_none() {
+                                // however far it is scrolled. Every present tabbed column
+                                // shows its strip; only the focused one carries the ring.
+                                if focus_here {
                                     ring = self.ring_at(*id, visible, m.work_area, m.id);
-                                    strip_hint = self.strip_at(m, c, col);
                                 }
+                                strip_hints.extend(self.strip_at(m, c, col, visible, focus_here));
                             }
                         } else {
                             unseen.push(*id);
@@ -5959,7 +6016,7 @@ impl Layout {
             self.curtains.unsee(id);
         }
         self.ring = ring;
-        self.strip = strip_hint;
+        self.strips = strip_hints;
         self.cuts = cuts;
 
         // The courier's own diff. A float whose workspace is shown is targeted at the
@@ -6020,9 +6077,9 @@ impl Layout {
         // one call, and a motive left standing would flavour the next scroll.
         let motion = std::mem::take(&mut self.motion);
         let switched = self.switched.take().filter(|_| matches!(motion, Motion::Workspace { .. }));
-        let curtain = self
+        let mut curtain = self
             .curtains
-            .plan(&laid, &moving, &dragged, ringed, motion, switched, &opening, &flown, &shown_floats, at_ms);
+            .plan(&laid, &tucked, &moving, &dragged, ringed, motion, switched, &opening, &flown, &shown_floats, at_ms);
 
         // Where each monitor's floating layer sits in the stack. Z-order is invisible to
         // the differ above - no event ever reports it - so the layer keeps a memo of its
@@ -6043,6 +6100,15 @@ impl Layout {
         // by passes that placed nothing - a workspace switch moves no window on a monitor
         // whose workspaces are all empty, and the pill still has to follow.
         let bars = self.bar_snapshot();
+        decorations.extend(self.opacities(placed));
+        // The stand-ins wear what the real windows were told, so nothing flashes opaque in flight.
+        for intent in &mut curtain {
+            if let PlacementIntent::RaiseCurtain { participants, .. } = intent {
+                for p in participants {
+                    p.opacity = self.opacity_told.get(&p.id).copied().unwrap_or(100);
+                }
+            }
+        }
 
         if changed.is_empty() && courier.is_empty() {
             // `curtain` is usually empty on this branch - `moving` *is* `changed` - but
@@ -6117,6 +6183,8 @@ impl Layout {
         m: &MonitorDesc,
         c: &Column,
         col: Rect,
+        visible: Rect,
+        focused: bool,
     ) -> Option<(MonitorId, OverlayHint)> {
         // The **same** band [`Layout::column_area`] took out of this column, ceiling and
         // all - a height of zero is how the strip is turned off, and a ceiling that ate
@@ -6126,9 +6194,13 @@ impl Layout {
             (
                 m.id,
                 OverlayHint::TabStrip {
-                    rect: Rect::new(col.x, col.y - band, col.w, band),
+                    // Cut at the seams as the ring is (`visible`): a peeking column's strip does
+                    // not hang over the neighbouring monitor.
+                    rect: Rect::new(visible.x, col.y - band, visible.w, band),
                     tabs: c.windows.clone(),
                     active: c.focus,
+                    focused,
+                    column: c.windows[0],
                     minimized: c.windows.iter().map(|w| self.managed.get(w).is_some_and(|r| r.minimized)).collect(),
                 },
             )
@@ -6148,11 +6220,11 @@ impl Layout {
     /// like the overview overlay and the bar, so it says the same three names they do.
     /// Making a hidden tab the column's visible one is the landing's own work.
     fn tab_click(&mut self, at: (f64, f64), at_ms: u64) -> Vec<PlacementIntent> {
-        let Some((mon, OverlayHint::TabStrip { rect, tabs, .. })) = &self.strip else {
+        let Some((mon, rect, tabs)) = self.strip_under(at) else {
             return Vec::new();
         };
-        let (mon, n, rect) = (*mon, tabs.len(), *rect);
-        if n == 0 || !rect.holds(at) {
+        let n = tabs.len();
+        if n == 0 {
             return Vec::new();
         }
         // Equal slots across the strip, resolved by the **same** function the icons are
@@ -6169,6 +6241,25 @@ impl Layout {
             self.force_restore(id);
         }
         self.land(mon, self.workspaces.active_index(mon), Some(id), at_ms)
+    }
+
+    /// The published strip whose rectangle holds the point; a point in none is nothing.
+    fn strip_under(&self, at: (f64, f64)) -> Option<(MonitorId, Rect, &[WindowId])> {
+        self.strips.iter().find_map(|(mon, h)| match h {
+            OverlayHint::TabStrip { rect, tabs, .. } if rect.holds(at) => Some((*mon, *rect, tabs.as_slice())),
+            _ => None,
+        })
+    }
+
+    /// The column a strip press began on (found by its first window, the column's identity
+    /// the hint carries), else the focused one: a drag or drop that left the rectangle still
+    /// belongs to it.
+    fn pressed_column(&self, g: Option<Gesture>) -> Option<(MonitorId, usize)> {
+        let Some((mon, first)) = g.and_then(|g| g.strip) else {
+            return self.focus_position();
+        };
+        let col = self.workspaces.strip(mon).iter().position(|c| c.windows.first() == Some(&first))?;
+        Some((mon, col))
     }
 
     /// The seam's owner when the gesture belongs to no single window - a column dragged
@@ -6199,14 +6290,14 @@ impl Layout {
     /// cross-monitor case: [`Self::transplant`] already activates the workspace it lands
     /// on, pulls focus after it and dissolves the height shares. Nothing here is a
     /// special case, so the movement is animated by the ordinary pass.
-    fn strip_drop(&mut self, at: (f64, f64), at_ms: u64) -> Vec<PlacementIntent> {
+    fn strip_drop(&mut self, at: (f64, f64), at_ms: u64, pressed: Option<Gesture>) -> Vec<PlacementIntent> {
         // The seam dies with the gesture that needed it, before the pass that publishes
         // what is left - the same order `DragEnded` observes.
         self.seam = None;
         let Some((to_mon, _, idx)) = self.drop_seam(at) else {
             return self.decorations();
         };
-        let Some((from, col)) = self.focus_position() else {
+        let Some((from, col)) = self.pressed_column(pressed) else {
             return self.decorations();
         };
         let to = Landing {
@@ -6472,6 +6563,29 @@ impl Layout {
         out
     }
 
+    /// **Window opacity, told once per change.** `placed` is every window this pass laid out,
+    /// with whether it covers its whole monitor's work area (the focus ring's test): that one is
+    /// always 100, else the global for the model's focus. A window not laid out (minimized)
+    /// keeps what it was told, and a window back from a park is simply laid out again.
+    fn opacities(&mut self, placed: Vec<(WindowId, bool)>) -> Vec<PlacementIntent> {
+        self.opacity_told.retain(|id, _| self.managed.contains_key(id));
+        self.rule_opacity.retain(|id, _| self.managed.contains_key(id));
+        self.rule_identity.retain(|id, _| self.managed.contains_key(id));
+        let mut out = Vec::new();
+        for (id, covers) in placed {
+            let (rule_active, rule_inactive) = self.rule_opacity.get(&id).copied().unwrap_or_default();
+            let percent = match (covers, Some(id) == self.focused) {
+                (true, _) => 100,
+                (_, true) => rule_active.unwrap_or(self.active_opacity),
+                _ => rule_inactive.unwrap_or(self.inactive_opacity),
+            };
+            if self.opacity_told.insert(id, percent).unwrap_or(100) != percent {
+                out.push(PlacementIntent::Opacity { id, percent });
+            }
+        }
+        out
+    }
+
     /// The monitor a lift's thumbnail is drawn on: under the pointer, else the window's own.
     fn lift_monitor(&self, id: WindowId) -> Option<MonitorId> {
         pointer::monitor_at(&self.monitors, self.pointer.cursor()).or_else(|| self.managed.get(&id).map(|r| r.monitor))
@@ -6581,7 +6695,7 @@ impl Layout {
         let ring = self.ring.filter(|(_, id, _)| !self.overview.open && !self.carried(*id) && !self.lift_of(*id).is_some_and(|l| self.cued(&l)) && self.flight_id() != Some(*id));
         // Out with the ring, and by the same line: overview draws the model rather than
         // the screen, and a tabbed column says so there with the spines on its tile.
-        let strip = self.strip.clone().filter(|_| !self.overview.open);
+        let strips = if self.overview.open { Vec::new() } else { self.strips.clone() };
         let thumb = self.drag_thumbnail();
         // Where the thumbnail of a dropped window flies to: the slot it was placed in.
         let flight = self.flight_slot().zip(self.flight_id()).map(|((mon, to), id)| (mon, OverlayHint::DragFlight { id, to }));
@@ -6606,9 +6720,7 @@ impl Layout {
                         && is_sticky(&self.floating, &self.intake, id),
                 });
             }
-            if let Some((_, hint)) = strip.as_ref().filter(|(mon, _)| *mon == monitor) {
-                hints.push(hint.clone());
-            }
+            hints.extend(strips.iter().filter(|(mon, _)| *mon == monitor).map(|(_, hint)| hint.clone()));
             // Overview too: the real windows have not moved under it, so the cut stands.
             hints.extend(self.cuts.iter().filter(|(mon, _)| *mon == monitor).map(|(_, h)| h.clone()));
             if let Some((_, hint)) = thumb.as_ref().or(flight.as_ref()).filter(|(mon, _)| *mon == monitor) {
@@ -6940,6 +7052,9 @@ impl Layout {
         if from != to_mon {
             self.active_monitor = Some(to_mon);
         }
+        // The lone-column loan is settled before the scroll: a column still holding the full
+        // width it had alone would be scrolled to as that, and land pinned to the left edge.
+        self.width_when_alone();
         self.follow(to_mon, idx);
         let mut out = self.relayout(at_ms);
         if let Some(id) = self.focused.filter(|id| Some(*id) != was) {

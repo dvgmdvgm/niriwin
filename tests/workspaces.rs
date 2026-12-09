@@ -575,7 +575,9 @@ fn moving_one_window_of_a_column_leaves_the_rest_of_the_column_where_it_was() {
     let mut b = Bench::new();
     b.three_columns();
     // Two windows in one column, so "the column" and "the window" differ at all.
-    b.press(Action::ConsumeWindowFromRight, 20);
+    // Window 2 joins window 1's column, focused: the user looks at it, then sends it left.
+    b.look_at(2, MON, 20);
+    b.press(Action::ConsumeOrExpelWindowLeft, 20);
     for id in [1, 2, 3] {
         b.lands(id, 21);
     }
@@ -1001,7 +1003,9 @@ fn a_named_window_moves_to_a_workspace_though_it_is_not_the_focused_one() {
 fn a_named_window_leaves_the_rest_of_its_column_behind() {
     let mut b = Bench::new();
     b.three_columns();
-    b.press(Action::ConsumeWindowFromRight, 20);
+    // Window 2 joins window 1's column, focused: the user looks at it, then sends it left.
+    b.look_at(2, MON, 20);
+    b.press(Action::ConsumeOrExpelWindowLeft, 20);
     for id in [1, 2, 3] {
         b.lands(id, 21);
     }

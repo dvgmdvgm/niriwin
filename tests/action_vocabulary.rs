@@ -61,7 +61,7 @@ fn binding_key(verb: Action) -> String {
 #[test]
 fn the_dictionary_is_the_action_list_and_not_the_rows_of_the_chord_table() {
     let names: Vec<&str> = actions::vocabulary().map(|(n, _)| n).collect();
-    assert_eq!(names.len(), 67, "every verb this version can perform");
+    assert_eq!(names.len(), 69, "every verb this version can perform");
     assert_eq!(
         actions::vocabulary().filter(|(_, a)| *a == 1).count(),
         5,
@@ -182,7 +182,7 @@ fn the_default_table_is_the_alt_convention_in_full() {
         (WIN, VK_END, "focus-column-last"),
         (WIN | SHIFT, VK_HOME, "move-column-to-first"),
         (WIN | SHIFT, VK_END, "move-column-to-last"),
-        (WIN, VK_OEM_COMMA, "consume-window-from-left"),
+        (WIN, VK_OEM_COMMA, "consume-or-expel-window-left"),
         (WIN | SHIFT, VK_OEM_COMMA, "expel-window-to-left"),
         (WIN, VK_C, "center-column"),
         (WIN | SHIFT, VK_R, "reset-column-width"),
@@ -202,7 +202,7 @@ fn the_default_table_is_the_alt_convention_in_full() {
         (WIN | SHIFT, VK_NEXT, "move-window-to-workspace-down"),
         (WIN | SHIFT, VK_M, "move-column-to-monitor-right"),
         (CTRL | WIN, VK_M, "move-column-to-monitor-left"),
-        (WIN, VK_OEM_PERIOD, "consume-window-from-right"),
+        (WIN, VK_OEM_PERIOD, "consume-or-expel-window-right"),
         (WIN | SHIFT, VK_OEM_PERIOD, "expel-window-to-right"),
         (WIN, VK_W, "toggle-tabbed-mode"),
         (WIN, VK_F, "toggle-window-floating"),

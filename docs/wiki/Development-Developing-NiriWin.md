@@ -22,8 +22,8 @@ The first build compiles the whole `windows` crate and takes a while.
 
 ```powershell
 cargo test                       # the full suite
-cargo test --test column         # one test file
-cargo test --test config_ui      # the settings window, headless
+cargo test --test it column::    # one test file (each tests/*.rs is a module of the one binary `it`)
+cargo test --test it config_ui:: # the settings window, headless
 ```
 
 Most tests drive the model in `src/model/` without a desktop. The settings window is tested headless through Slint's testing backend; `build.rs` compiles Slint element debug info into dev and test builds for that.

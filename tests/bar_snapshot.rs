@@ -582,7 +582,9 @@ fn a_column_of_two_programs_reads_as_a_framed_group_and_of_one_as_dots() {
     b.born(1, EDITOR, 0.0, 1);
     b.born(2, TERM, 500.0, 2);
     b.focus(1, 3);
-    b.press(Action::ConsumeWindowFromRight, 4);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight, 4);
+    b.press(Action::ConsumeOrExpelWindowLeft, 4);
     b.settle(20);
     // Two programs in one column: the framed form, in the column's own order. Which
     // window it is named by is a different claim and is tested on its own below.
@@ -601,7 +603,9 @@ fn a_column_of_two_programs_reads_as_a_framed_group_and_of_one_as_dots() {
     c.born(1, TERM, 0.0, 1);
     c.born(2, TERM, 500.0, 2);
     c.focus(1, 3);
-    c.press(Action::ConsumeWindowFromRight, 4);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    c.press(Action::FocusColumnRight, 4);
+    c.press(Action::ConsumeOrExpelWindowLeft, 4);
     c.settle(20);
     assert!(
         matches!(
@@ -619,7 +623,9 @@ fn a_column_s_icon_names_the_window_the_column_is_showing() {
     b.born(1, EDITOR, 0.0, 1);
     b.born(2, TERM, 500.0, 2);
     b.focus(1, 3);
-    b.press(Action::ConsumeWindowFromRight, 4);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight, 4);
+    b.press(Action::ConsumeOrExpelWindowLeft, 4);
     b.settle(20);
 
     // The bar draws columns, so a click on one has to land on **something** - and the
@@ -639,7 +645,9 @@ fn the_display_mode_is_nowhere_on_the_bar() {
     b.born(1, TERM, 0.0, 1);
     b.born(2, TERM, 500.0, 2);
     b.focus(1, 3);
-    b.press(Action::ConsumeWindowFromRight, 4);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight, 4);
+    b.press(Action::ConsumeOrExpelWindowLeft, 4);
     b.settle(20);
     let before = b.pills();
 

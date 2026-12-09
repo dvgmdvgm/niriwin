@@ -829,7 +829,9 @@ fn has_tab_strip(intents: &[PlacementIntent]) -> bool {
 fn stacked_pair(b: &mut Bench) {
     b.three_columns();
     b.focus(2, SETTLED);
-    b.press(Action::ConsumeWindowFromRight, SETTLED + 1);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight, SETTLED + 1);
+    b.press(Action::ConsumeOrExpelWindowLeft, SETTLED + 1);
     b.lands(2, SETTLED + 2);
     b.lands(3, SETTLED + 2);
 }

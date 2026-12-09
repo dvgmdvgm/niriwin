@@ -9,7 +9,7 @@ use niriwin::model::attrs::{WindowAttrs, WS_CAPTION, WS_THICKFRAME};
 use niriwin::model::events::{Chord, DomainEvent, MonitorDesc};
 use niriwin::model::geom::Rect;
 use niriwin::model::ids::{MonitorId, WindowId};
-use niriwin::model::input::{Bindings, WIN, VK_OEM_PERIOD, VK_W};
+use niriwin::model::input::{Bindings, WIN, VK_OEM_COMMA, VK_RIGHT, VK_W};
 use niriwin::model::intents::{PlacementIntent, Target};
 use niriwin::model::layout::Layout;
 
@@ -147,7 +147,9 @@ fn check(monitors: Vec<MonitorDesc>, home_ix: usize, nearest_is_home: bool) {
         at_ms: 5,
     });
     b.focus(1, hid, 100);
-    b.press_chord(Chord { vk: VK_OEM_PERIOD, modifiers: WIN }, 101);
+    // Window 2 steps in under window 1 (`Win+Right`, then `Win+,`).
+    b.press_chord(Chord { vk: VK_RIGHT, modifiers: WIN }, 101);
+    b.press_chord(Chord { vk: VK_OEM_COMMA, modifiers: WIN }, 101);
     b.press_chord(Chord { vk: VK_W, modifiers: WIN }, 102);
     b.lands();
     b.feed(DomainEvent::Tick { at_ms: SETTLED - 1 });

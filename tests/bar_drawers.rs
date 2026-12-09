@@ -3,7 +3,6 @@
 //! Frame layout (a scheme) - with the controls the accepted canvas shows, found here by name.
 //! Needs a hardware Direct3D device, as the goldens do.
 
-use std::sync::Mutex;
 
 use niriwin::model::bar::{BarSnapshot, ShelfView};
 use niriwin::model::bar_widgets::CONFIRM_MS;
@@ -17,7 +16,7 @@ use niriwin::shell::bar_data::{self, Battery, Data, Media};
 use niriwin::shell::frame::{self, panels, Hit, Mon};
 use niriwin::shell::{bar, gpu::Gpu};
 
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 
 const KINDS: [Kind; 7] = [Kind::QuickSettings, Kind::Media, Kind::Calendar, Kind::Sysmon, Kind::Keyboard, Kind::Actions, Kind::Power];
 

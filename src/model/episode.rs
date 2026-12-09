@@ -24,6 +24,11 @@ pub const MATCH_EPS: f64 = 2.0;
 /// first few hundred milliseconds of a window's life (issue 10 / Q11).
 pub const NEW_WINDOW_GRACE_MS: u64 = 500;
 
+/// How long a window may stay exactly where it stood before the episode opened and
+/// still be read as slow rather than resisting. Longer than the 5 s after which Windows
+/// itself calls a window hung, so a hang is always recognised before this runs out.
+pub const LAG_PATIENCE_MS: u64 = 6_000;
+
 /// Silence this long inside an open episode buys one frame-bounds read. This check,
 /// not the event, is what makes the automaton work with zero acks.
 pub const EPISODE_CHECK_MS: u64 = 400;

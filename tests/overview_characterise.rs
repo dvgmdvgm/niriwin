@@ -23,7 +23,7 @@ use niriwin::model::events::{
 };
 use niriwin::model::geom::Rect;
 use niriwin::model::ids::{MonitorId, WindowId};
-use niriwin::model::input::{WIN, VK_OEM_PERIOD, VK_W};
+use niriwin::model::input::{WIN, VK_OEM_COMMA, VK_RIGHT, VK_W};
 use niriwin::model::intents::{PlacementIntent, Target};
 use niriwin::model::layout::Layout;
 use niriwin::model::overview::{self, Camera, Row, Standing};
@@ -33,7 +33,9 @@ const MON2: MonitorId = MonitorId(2);
 const BOUNDS: Rect = Rect::new(0.0, 0.0, 1200.0, 940.0);
 /// 1200x900 with a 40 px taskbar below: the layout area is not the overview canvas.
 const WORK: Rect = Rect::new(0.0, 0.0, 1200.0, 900.0);
-const CONSUME: Chord = Chord { vk: VK_OEM_PERIOD, modifiers: WIN };
+/// `Win+Right`, then `Win+,`: the next window steps in under the focused one.
+const STEP: Chord = Chord { vk: VK_RIGHT, modifiers: WIN };
+const SEND_LEFT: Chord = Chord { vk: VK_OEM_COMMA, modifiers: WIN };
 const TABBED: Chord = Chord { vk: VK_W, modifiers: WIN };
 /// No gap, no margin, no tab band: the plain arithmetic, a third of 1200 a column.
 const PLAIN: &str = "[layout]\ngap = 0\nmargin = 0\n[appearance]\ntab-strip = 0\n";
@@ -382,8 +384,10 @@ fn zoom1_a_stack_of_auto_heights_coincides() {
     let mut b = Bench::new(PLAIN);
     b.windows(3);
     b.focus(1, MON);
-    b.key(CONSUME);
-    b.key(CONSUME);
+    b.key(STEP);
+    b.key(SEND_LEFT);
+    b.key(STEP);
+    b.key(SEND_LEFT);
     let got = b.coincidence();
     assert_eq!(got.len(), 3);
     for (id, strip, tile) in got {
@@ -408,8 +412,10 @@ fn zoom1_a_tabbed_column_sits_under_the_same_band() {
     let mut b = Bench::new("[layout]\ngap = 0\nmargin = 0\n[appearance]\ntab-strip = 30\n");
     b.windows(3);
     b.focus(1, MON);
-    b.key(CONSUME);
-    b.key(CONSUME);
+    b.key(STEP);
+    b.key(SEND_LEFT);
+    b.key(STEP);
+    b.key(SEND_LEFT);
     b.key(TABBED);
     let got = b.coincidence();
     assert_eq!(got.len(), 1, "one tab is on the desktop: {got:#?}");
@@ -436,8 +442,10 @@ fn zoom1_an_over_tall_column_is_where_the_strip_puts_it() {
     let mut b = Bench::new(PLAIN);
     b.windows(3);
     b.focus(1, MON);
-    b.key(CONSUME);
-    b.key(CONSUME);
+    b.key(STEP);
+    b.key(SEND_LEFT);
+    b.key(STEP);
+    b.key(SEND_LEFT);
     b.focus(3, MON);
     let f = b.asked(3);
     b.lands_at(3, r(f.x, f.y, f.w, 700.0));
@@ -474,7 +482,8 @@ fn zoom1_an_equalised_column_is_asked_for_its_actual_width() {
     let mut b = Bench::new(PLAIN);
     b.windows(3);
     b.focus(1, MON);
-    b.key(CONSUME);
+    b.key(STEP);
+    b.key(SEND_LEFT);
     let f = b.asked(2);
     b.lands_at(2, r(f.x, f.y, 600.0, f.h));
     let got = b.coincidence();

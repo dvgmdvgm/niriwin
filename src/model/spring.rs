@@ -286,7 +286,9 @@ impl HintGlide {
     pub fn aim(&mut self, rect: Option<[f32; 4]>, animate: bool, glide: (f32, f32), fade: (f32, f32)) {
         match rect {
             Some(r) => {
-                match self.shown && animate {
+                // From a place barely seen (still under half its fade-in) there is nothing to glide
+                // from: the seam under a frame about to lift grew across the screen into the column.
+                match self.shown && animate && self.fade.byte(255) >= 128 {
                     true => self.pos.retarget(r, glide),
                     false => self.pos.snap(r),
                 }
@@ -360,6 +362,38 @@ impl ThumbGlide {
 
     pub fn opacity(&self) -> u8 {
         self.fade.byte(255)
+    }
+
+    /// The size is still springing. The dress is a separate surface resized a frame behind the
+    /// picture, so it is drawn only once the size holds still.
+    pub fn resizing(&self) -> bool {
+        !self.size.settled()
+    }
+
+    /// A flight into the strip: eased to opaque on the way, so the window it hands over to is no jump.
+    pub fn land(&mut self, animate: bool, fade: (f32, f32)) {
+        self.fade.aim(255.0, animate, fade);
+    }
+}
+
+/// A withdrawn picture held this long at most for a window that never comes back.
+pub const LEAVE_DEADLINE_MS: f32 = 600.0;
+
+/// **A withdrawn picture leaves only after its window is back**: it holds while the window is
+/// still hidden, then a few frames more for the window, just un-layered, to be composed. Gone
+/// first, it left a bare desktop for as long as the move loop kept the window hidden (390 ms).
+#[derive(Default)]
+pub struct ThumbLeave {
+    waited_ms: f32,
+    shown_frames: u32,
+}
+
+impl ThumbLeave {
+    /// One frame on; `true`: the picture may go now.
+    pub fn step(&mut self, window_hidden: bool, dt_ms: f32) -> bool {
+        self.waited_ms += dt_ms;
+        self.shown_frames = if window_hidden { 0 } else { self.shown_frames + 1 };
+        self.shown_frames > 3 || self.waited_ms >= LEAVE_DEADLINE_MS
     }
 }
 

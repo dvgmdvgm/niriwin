@@ -179,7 +179,9 @@ impl Bench {
     fn stack(&mut self, first: u64, second: u64, x: f64) {
         self.born(second, x);
         self.focus(first, MON);
-        self.press(Action::ConsumeWindowFromRight);
+        // The right-hand neighbour joins this column, focused: one step right, then sent left.
+        self.press(Action::FocusColumnRight);
+        self.press(Action::ConsumeOrExpelWindowLeft);
         self.press(Action::FocusWindowUp);
     }
 

@@ -9,7 +9,7 @@ use niriwin::model::events::{Chord, DomainEvent, DragEndCause, MonitorDesc, Mous
 use niriwin::model::geom::Rect;
 use niriwin::model::ids::{MonitorId, WindowId};
 use niriwin::model::intents::{OverlayHint, PlacementIntent, Target};
-use niriwin::model::input::{WIN, VK_OEM_PERIOD};
+use niriwin::model::input::{WIN, VK_OEM_COMMA, VK_RIGHT};
 use niriwin::model::layout::Layout;
 
 const MON: MonitorId = MonitorId(1);
@@ -132,9 +132,12 @@ fn bar(h: &[OverlayHint]) -> Option<Rect> {
 /// Windows 1-3 are one column (consumed), window 4 carried off; the column stands at 0..400.
 fn column_and_a_carry() -> Bench {
     let mut b = Bench::with(4);
-    let consume = Chord { vk: VK_OEM_PERIOD, modifiers: WIN };
+    // Each next window steps right and is sent into the column on its left (`Win+,`).
+    let step = Chord { vk: VK_RIGHT, modifiers: WIN };
+    let send = Chord { vk: VK_OEM_COMMA, modifiers: WIN };
     for at_ms in [1_001, 1_002] {
-        b.feed(DomainEvent::Key { chord: consume, at_ms });
+        b.feed(DomainEvent::Key { chord: step, at_ms });
+        b.feed(DomainEvent::Key { chord: send, at_ms });
     }
     b
 }

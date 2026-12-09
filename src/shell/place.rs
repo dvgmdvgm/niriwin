@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetShellWindow, GetWindowPlacement,
     GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
     SetForegroundWindow,
-    GetLayeredWindowAttributes, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+    GetLayeredWindowAttributes, GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA, LWA_COLORKEY, WS_EX_LAYERED,
     WS_EX_NOREDIRECTIONBITMAP, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
     SetWindowPlacement, SetWindowPos, ShowWindowAsync, HWND_NOTOPMOST, HWND_TOPMOST,
     SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
@@ -362,15 +362,28 @@ fn undo(id: u64, hid: Hid, rescue: bool) {
 pub fn drag_opacity(id: WindowId, level: DragLevel) -> bool {
     let hwnd = win::hwnd_of(id);
     let mut ours = ledger();
+    let mut state = opacity_state();
     if level == DragLevel::Normal {
+        state.in_hand.remove(&id.0);
+        // Back from the drag: the configured opacity returns, the style stays.
+        let held = state.percent.get(&id.0).copied().filter(|p| *p < 100);
+        if let (Some(p), true) = (held, ours.iter().any(|(w, h)| *w == id.0 && alpha_line(h))) {
+            return set_alpha(hwnd, alpha_of(p));
+        }
         if let Some(i) = ours.iter().position(|(w, _)| *w == id.0) {
-            let (_, hid) = ours.remove(i);
-            ledger_write(&ours);
-            undo(id.0, hid, false);
+            release(&mut ours, i);
         }
         return true;
     }
-    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() || ours.iter().any(|(w, _)| *w == id.0) {
+    state.in_hand.insert(id.0);
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return false;
+    }
+    // Already layered by us for its configured opacity: only the alpha changes.
+    if ours.iter().any(|(w, h)| *w == id.0 && alpha_line(h)) {
+        return set_alpha(hwnd, drag_alpha(level));
+    }
+    if ours.iter().any(|(w, _)| *w == id.0) {
         return false;
     }
     unsafe {
@@ -407,19 +420,158 @@ pub fn drag_opacity(id: WindowId, level: DragLevel) -> bool {
             }
             return true;
         }
-        // Remembered before the style changes: a crash in between leaves a line, never litter.
-        ours.push((id.0, Hid::Alpha));
-        ledger_write(&ours);
-        SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as i32);
-        let alpha = if level == DragLevel::Hidden { 0 } else { 191 };
-        if SetLayeredWindowAttributes(hwnd, Default::default(), alpha, LWA_ALPHA).is_err() {
-            ours.pop();
-            ledger_write(&ours);
-            unlayer(hwnd);
+        layer_ours(hwnd, id, ex, &mut ours, drag_alpha(level))
+    }
+}
+
+/// What the shell holds of window opacity: the last percent asked per window, and the windows in a
+/// drag's hand (which keep the drag's level until it ends).
+#[derive(Default)]
+struct OpacityState {
+    percent: std::collections::BTreeMap<u64, u8>,
+    in_hand: std::collections::BTreeSet<u64>,
+}
+
+fn opacity_state() -> std::sync::MutexGuard<'static, OpacityState> {
+    static STATE: std::sync::Mutex<OpacityState> =
+        std::sync::Mutex::new(OpacityState { percent: std::collections::BTreeMap::new(), in_hand: std::collections::BTreeSet::new() });
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `percent` of `full`, rounded: the one formula for a percent as a byte (a window's alpha, a stand-in's
+/// opacity), so the two never disagree by one.
+pub fn scaled(full: f32, percent: u8) -> u8 {
+    (full * f32::from(percent.min(100)) / 100.0).round() as u8
+}
+
+fn alpha_of(percent: u8) -> u8 {
+    scaled(255.0, percent)
+}
+
+/// The drag's translucency (75 %), and 0 for a hidden window.
+const DRAG_ALPHA: u8 = 191;
+
+fn drag_alpha(level: DragLevel) -> u8 {
+    if level == DragLevel::Hidden {
+        0
+    } else {
+        DRAG_ALPHA
+    }
+}
+
+/// Layer a window we found unlayered at `alpha`: the ledger line first (a crash in between leaves a line,
+/// never litter), the style off again when the call fails.
+unsafe fn layer_ours(hwnd: HWND, id: WindowId, ex: i32, ours: &mut Vec<(u64, Hid)>, alpha: u8) -> bool {
+    ours.push((id.0, Hid::Alpha));
+    ledger_write(ours);
+    unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as i32) };
+    if set_alpha(hwnd, alpha) {
+        return true;
+    }
+    ours.pop();
+    ledger_write(ours);
+    unlayer(hwnd);
+    false
+}
+
+/// Take one ledger line out, on disk and on the window.
+fn release(ours: &mut Vec<(u64, Hid)>, i: usize) {
+    let (id, hid) = ours.remove(i);
+    ledger_write(ours);
+    undo(id, hid, false);
+}
+
+/// The alpha a window layered by its own design holds, when the shell may lay its own over it: only one
+/// drawn through DirectComposition (alpha works there; a window painting itself through
+/// UpdateLayeredWindow would break) and keying no colour (an alpha-only call would drop the key).
+/// Unreadable attributes (one Electron app: error 87) or no alpha flag mean 255.
+pub fn own_alpha(ex: i32, attrs: Option<(u8, u32)>) -> Option<u8> {
+    let both = WS_EX_LAYERED.0 as i32 | WS_EX_NOREDIRECTIONBITMAP.0 as i32;
+    if ex & both != both {
+        return None;
+    }
+    match attrs {
+        Some((_, f)) if f & LWA_COLORKEY.0 != 0 => None,
+        Some((a, f)) if f & LWA_ALPHA.0 != 0 => Some(a),
+        _ => Some(255),
+    }
+}
+
+/// `own_alpha` of a live window.
+unsafe fn own_alpha_of(hwnd: HWND, ex: i32) -> Option<u8> {
+    let (mut alpha, mut flags) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    let read = unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }.is_ok();
+    own_alpha(ex, read.then_some((alpha, flags.0)))
+}
+
+/// A ledger line that holds the window's alpha for its configured opacity: ours, or its own one kept aside.
+fn alpha_line(h: &Hid) -> bool {
+    matches!(h, Hid::Alpha | Hid::SelfAlpha { .. })
+}
+
+fn set_alpha(hwnd: HWND, alpha: u8) -> bool {
+    unsafe { SetLayeredWindowAttributes(hwnd, Default::default(), alpha, LWA_ALPHA) }.is_ok()
+}
+
+/// **A window's configured opacity** (`PlacementIntent::Opacity`): layered alpha through the
+/// ledger, so the rescue takes the style off. 100 removes the style we added. A window layered by
+/// its own design takes alpha only as `own_alpha` allows, its own alpha kept in the ledger for 100 and
+/// the rescue to hand back; any other is skipped. A failing call is ignored: the window stays as it
+/// is. A window in a drag's hand only has the value remembered - the drag's end restores it.
+pub fn window_opacity(id: WindowId, percent: u8) -> bool {
+    let hwnd = win::hwnd_of(id);
+    let mut state = opacity_state();
+    state.percent.insert(id.0, percent);
+    if state.in_hand.contains(&id.0) {
+        return true;
+    }
+    drop(state);
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return false;
+    }
+    let mut ours = ledger();
+    let ours_alpha = ours.iter().position(|(w, h)| *w == id.0 && alpha_line(h));
+    if percent >= 100 {
+        if let Some(i) = ours_alpha {
+            release(&mut ours, i);
+        }
+        return true;
+    }
+    if ours_alpha.is_some() {
+        return set_alpha(hwnd, alpha_of(percent));
+    }
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        if ours.iter().any(|(w, _)| *w == id.0) {
             return false;
         }
+        if ex & WS_EX_LAYERED.0 as i32 == 0 {
+            return layer_ours(hwnd, id, ex, &mut ours, alpha_of(percent));
+        }
+        let Some(own) = own_alpha_of(hwnd, ex) else { return false };
+        // Remembered before the call: a crash in between leaves its own alpha to hand back.
+        ours.push((id.0, Hid::SelfAlpha { alpha: own }));
+        ledger_write(&ours);
+        if set_alpha(hwnd, alpha_of(percent)) {
+            return true;
+        }
+        ours.pop();
+        ledger_write(&ours);
+        false
     }
-    true
+}
+
+/// A released window is no longer ours: what was asked of it is forgotten and its style goes.
+pub fn forget_opacity(id: WindowId) {
+    {
+        let mut state = opacity_state();
+        state.percent.remove(&id.0);
+        state.in_hand.remove(&id.0);
+    }
+    let mut ours = ledger();
+    if let Some(i) = ours.iter().position(|(w, h)| *w == id.0 && alpha_line(h)) {
+        release(&mut ours, i);
+    }
 }
 
 /// The rescue path's half: every window this shell hid goes back, and the ledger goes.

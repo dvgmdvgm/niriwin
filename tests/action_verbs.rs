@@ -233,7 +233,8 @@ fn twenty_one_new_verbs_bring_the_dictionary_to_forty_seven() {
     // two zoom verbs fifty-three; the Frame shell's four drawers (ADR 0009) fifty-seven.
     // `fullscreen-window` (fullscreen-strip) made it fifty-eight.
     // The shell-taskbar system verbs (volume, mute, brightness) made it sixty-three.
-    assert_eq!(names.len(), 67);
+    // niri's consume-or-expel pair made it sixty-nine.
+    assert_eq!(names.len(), 69);
 
     let nullary = [
         "move-window-up",
@@ -448,8 +449,9 @@ fn focus_moves_between_monitors_carrying_nothing() {
 #[test]
 fn a_window_is_reordered_inside_its_column_without_leaving_it() {
     let mut b = Bench::with(2);
-    // A column of two: window 2 joins window 1 and becomes the column's focus.
-    b.press(chord(WIN, VK_OEM_PERIOD));
+    // A column of two: window 2 steps right-to-left into window 1's column, focused.
+    b.press(chord(WIN, VK_RIGHT));
+    b.press(chord(WIN, VK_OEM_COMMA));
     assert_eq!(b.focus, Some(2));
     assert!(
         b.rect(1).y < b.rect(2).y,
@@ -471,27 +473,31 @@ fn a_window_is_reordered_inside_its_column_without_leaving_it() {
     assert!(b.rect(1).y < b.rect(2).y);
 }
 
+/// **niri's consume-or-expel on the comma and the period**: the window the user is on goes
+/// into the neighbouring column on that side, focused; Shift expels it back out.
 #[test]
-fn the_left_hand_consume_and_expel_are_the_mirror_of_the_right_hand_pair() {
+fn the_comma_sends_the_window_left_the_period_right_and_shift_expels() {
     let mut b = Bench::with(3);
     b.press(chord(WIN, VK_END)); // focus the third column
     assert_eq!(b.focus, Some(3));
 
-    // Consume from the left: the neighbour before us gives up its focused window, and
-    // the strip renumbers under the column that took it.
+    // Sent left: window 3 joins column 2 at the bottom and keeps the focus.
     b.press(chord(WIN, VK_OEM_COMMA));
-    assert_eq!(b.focus, Some(2));
+    assert_eq!(b.focus, Some(3), "the focus travels with the window");
     assert_eq!(b.at(1), Some((0.0, THIRD)));
-    assert_eq!(b.rect(3).x, THIRD, "column 2 collapsed and we moved into it");
     assert_eq!(b.rect(2).x, THIRD);
-    assert!(b.rect(3).y < b.rect(2).y, "the taken window joins at the bottom");
+    assert_eq!(b.rect(3).x, THIRD, "one column now, where column 2 stood");
+    assert!(b.rect(2).y < b.rect(3).y, "the sent window joins at the bottom");
 
-    // Expel to the left: the exact inverse, so the pair survives the round trip.
-    b.press(chord(WIN | SHIFT, VK_OEM_COMMA));
-    assert_eq!(b.focus, Some(2));
+    // Expelled to the right: back where it came from, still focused.
+    b.press(chord(WIN | SHIFT, VK_OEM_PERIOD));
+    assert_eq!(b.focus, Some(3));
     assert_eq!(b.on_screen(), vec![1, 2, 3]);
     assert_eq!(b.at(2), Some((THIRD, THIRD)));
     assert_eq!(b.at(3), Some((THIRD * 2.0, THIRD)));
+
+    // And the period is the mirror: window 3 has no right neighbour, so nothing happens.
+    assert!(b.press(chord(WIN, VK_OEM_PERIOD)).is_empty());
 }
 
 // ------------------------------------------------------------------- along the strip
@@ -657,6 +663,37 @@ fn a_lone_column_narrowed_under_full_width_when_alone_is_centred_by_always() {
     assert_eq!(b.at(1), Some((0.0, 1200.0)));
     b.press(chord(WIN | SHIFT, VK_T));
     assert_eq!(b.at(1), Some((200.0, 800.0)), "centred, not left at the edge");
+}
+
+#[test]
+fn a_lone_column_moved_onto_a_workspace_with_neighbours_shows_them_beside_it() {
+    // Monitor A is 1200 wide, columns 1/3 = 400. Two columns go to workspace 2 first, so
+    // the third is left alone at full width; carried over, it must not keep that width
+    // for the scroll and end up pinned to the left with its neighbours off screen.
+    let toml = "[layout]
+gap = 0
+margin = 0
+center-focused-column = \"never\"
+[window]
+default-width = \"1/3\"
+full-width-when-alone = true
+[bindings]
+move-column-to-workspace-down = \"Ctrl+Alt+Shift+F13\"
+focus-workspace-previous = \"Ctrl+Alt+Shift+F14\"
+";
+    let mut b = Bench::configured(3, toml);
+    let (carry, back) = (chord(CTRL | ALT | SHIFT, SPARE), chord(CTRL | ALT | SHIFT, SPARE + 1));
+    for _ in 0..2 {
+        b.press(carry);
+        b.press(back);
+    }
+    let lone = b.focus.expect("a column is left on workspace 1");
+    assert_eq!(b.on_screen(), vec![lone]);
+    assert_eq!(b.at(lone), Some((0.0, 1200.0)), "alone, so full width");
+    b.press(carry);
+    assert_eq!(b.focus, Some(lone));
+    assert_eq!(b.at(lone), Some((800.0, 400.0)), "at the right, the two before it on screen");
+    assert_eq!(b.on_screen().len(), 3);
 }
 
 #[test]

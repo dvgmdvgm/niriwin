@@ -166,7 +166,7 @@ impl Layout {
         let Some(g) = self.gesture.filter(|g| g.surface == OverlaySurface::TabStrip && g.holding && !g.spent) else {
             return Vec::new();
         };
-        let Some((monitor, col)) = self.focus_position() else {
+        let Some((monitor, col)) = self.pressed_column(Some(g)) else {
             return Vec::new();
         };
         let workspace = self.workspaces.active_index(monitor);
@@ -511,6 +511,11 @@ impl Layout {
         if self.held().is_some() {
             return None;
         }
+        self.frame_position()
+    }
+
+    /// Where the keyboard's frame stands, drawn or not: the arrows walk it with a load in hand too.
+    pub(super) fn frame_position(&self) -> Option<(MonitorId, usize, Option<usize>)> {
         let mon = match self.focused.and_then(|f| self.column_of(f)) {
             Some((m, _)) => m,
             None => self.action_monitor()?,
@@ -1353,6 +1358,8 @@ impl Layout {
         self.place_held(held, target, landed);
         self.clear_drag_pan();
         self.settle_canvas();
+        // The widths the strips will have once overview closes, before the follow measures them.
+        self.width_when_alone();
         // **The strip follows what was dropped**, as it follows every focus move: the
         // row stands at its workspace's own scroll, and a column dropped past the
         // screen's edge would leave the frame off it. Only the shown workspace - the

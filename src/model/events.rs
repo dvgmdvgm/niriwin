@@ -251,6 +251,10 @@ pub enum DomainEvent {
         frame: Rect,
         at_ms: u64,
     },
+    /// The window's thread is not answering (Windows' own verdict, `IsHungAppWindow`):
+    /// the shell's answer to a frame-bounds read in place of the frame. A hung window
+    /// cannot move, so where it stands says nothing about whether it resists.
+    WindowHung { id: WindowId, at_ms: u64 },
     /// Reality's authorship: the model never minimizes and never restores on its own.
     MinimizedChanged {
         id: WindowId,
@@ -387,6 +391,7 @@ impl DomainEvent {
             DomainEvent::WindowObserved { at_ms, .. }
             | DomainEvent::WindowVanished { at_ms, .. }
             | DomainEvent::WindowMoved { at_ms, .. }
+            | DomainEvent::WindowHung { at_ms, .. }
             | DomainEvent::MinimizedChanged { at_ms, .. }
             | DomainEvent::DragStarted { at_ms, .. }
             | DomainEvent::DragEnded { at_ms, .. }

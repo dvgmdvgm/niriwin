@@ -6,7 +6,6 @@
 //!
 //! Needs a hardware Direct3D device, as the program does.
 
-use std::sync::Mutex;
 
 use niriwin::model::bar::{pill, BarSnapshot, ShelfView};
 use niriwin::model::bar_style::{self as bs, Preset};
@@ -19,7 +18,7 @@ use niriwin::shell::frame::{self, Mon};
 use niriwin::shell::{bar, bar_data, gpu::Gpu};
 
 /// The bar's state is the program's: one test draws at a time.
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 const W: i32 = 1600;
 
 fn gpu() -> Gpu {

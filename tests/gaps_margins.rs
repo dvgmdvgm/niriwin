@@ -320,9 +320,11 @@ impl Bench {
         // to author - so the bench says which window the user is looking at rather
         // than leaving the verbs below to guess.
         self.focus(first, monitor);
-        self.press(Action::ConsumeWindowFromRight);
-        // Consuming makes the taken window the column's focus; this puts the first one
-        // back on top, so the visible tab is the window the caller then measures.
+        // The second window joins the first one's column: the user looks at it and sends
+        // it left. It lands focused, so the first one is put back on top - the visible
+        // tab is the window the caller then measures.
+        self.focus(second, monitor);
+        self.press(Action::ConsumeOrExpelWindowLeft);
         self.press(Action::FocusWindowUp);
         self.press(Action::ToggleTabbed);
     }
@@ -822,6 +824,7 @@ fn a_hidden_tab_over_the_seam_is_not_cut() {
     b.born_on(1, 0.0, MON);
     b.born_on(2, 400.0, MON);
     b.born_on(3, 800.0, MON);
+    b.born_on(4, 1100.0, MON);
     b.stack_tabbed(4, 5, 1100.0, MON);
     b.at(600.0, 400.0);
     let mut ids: Vec<WindowId> = Vec::new();
@@ -833,8 +836,8 @@ fn a_hidden_tab_over_the_seam_is_not_cut() {
             break;
         }
     }
-    // The window taken second is the visible tab; the first is behind it.
-    assert_eq!(ids, vec![WindowId(5)], "only the visible tab is cut");
+    // `stack_tabbed` leaves the first window the visible tab; the second is behind it.
+    assert_eq!(ids, vec![WindowId(4)], "only the visible tab is cut");
 }
 
 // --------------------------------------------------------------------------------

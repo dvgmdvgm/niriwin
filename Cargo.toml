@@ -1,11 +1,23 @@
-[package]
+﻿[package]
 name = "niriwin"
-version = "0.3.1"
+version = "0.4.0"
 license = "MIT"
 description = "A scrollable-strip window manager for Windows, in the model of niri."
 edition = "2021"
 rust-version = "1.97"
 publish = false
+# Every `tests/*.rs` is a module of the one binary below (`tests/main.rs`), not a binary of
+# its own: each of ~140 binaries linked the whole crate and Slint (`target/debug` 38 GB).
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/main.rs"
+
+# Real mouse and keyboard input on the desktop: kept out of the shared process (`tests/main.rs`).
+[[test]]
+name = "carry_out"
+path = "tests/carry_out.rs"
 
 [lib]
 name = "niriwin"
@@ -192,10 +204,17 @@ version = "=1.18.1"
 
 # Slint made every test binary's link heavy: with full debug info for all dependencies,
 # the 40-odd parallel `link.exe` of a `cargo test` exhausted the commit limit
-# (0xc000012d, `configurator-port/03`). Dependencies keep line tables - backtraces still
-# name the line - and our own crate keeps full debug info. Release is untouched.
+# (0xc000012d, `configurator-port/03`). Dependencies carry no debug info at all: on MSVC line
+# tables barely shrink a .pdb (365 vs 400 MB on one large test binary), `0` does (114 MB); the
+# Rust build gate (pipeline rust_build.py) wants it. Release is untouched.
 [profile.dev.package."*"]
-debug = "line-tables-only"
+debug = 0
+
+# Our own crate: no debug info. On Windows MSVC `line-tables-only` barely shrinks a .pdb
+# (365 vs 400 MB measured in a sibling project); `0` gives ~114 MB. A panic still names its
+# file and line (the location is compiled into the message), only backtraces lose frames.
+[profile.dev]
+debug = 0
 
 # The everyday build (`build.bat`). Measured with `examples/bench.rs` against the old
 # `opt-level = "z"` + fat LTO + one codegen unit: an edit rebuilds in 6-37 s instead of

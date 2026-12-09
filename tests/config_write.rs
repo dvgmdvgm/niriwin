@@ -495,7 +495,7 @@ fn a_retired_binding_names_its_replacement_with_a_chord_beside_it() {
             niriwin::model::input::WIN,
             niriwin::model::input::VK_OEM_COMMA
         )),
-        Some(niriwin::model::actions::Action::ConsumeWindowFromLeft)
+        Some(niriwin::model::actions::Action::ConsumeOrExpelWindowLeft)
     );
 }
 
@@ -555,8 +555,9 @@ fn every_writable_key_is_drawn_edited_saved_and_read_back() {
     let keys = configurator::saved_keys();
     // 58, the bar's preset, widget list and twenty-two style tokens (ADR 0008), and the
     // twenty-one `[frame]` keys (the pill's count and the tray's mode are
-    // settings of a widget now), and the six hot-corner effects.
-    assert_eq!(keys.len(), 106, "the writable schema");
+    // settings of a widget now), the six hot-corner effects, and the two
+    // `window.active-opacity` / `window.inactive-opacity` keys.
+    assert_eq!(keys.len(), 108, "the writable schema");
     let mut seen: Vec<&str> = Vec::new();
     for id in &keys {
         assert!(!seen.contains(&&**id), "{id} is declared twice");

@@ -235,6 +235,8 @@ fn every_intent_the_model_can_emit_exists() {
                 floating: false,
                 sticky: false,
                 opening: false,
+                tucking: false,
+                opacity: 100,
             }],
             focused: Some(WindowId(1)),
             // The movement's kind, per episode (ticket 36): which pair of knobs the
@@ -267,6 +269,8 @@ fn every_intent_the_model_can_emit_exists() {
                     rect: R,
                     tabs: vec![WindowId(1), WindowId(2)],
                     active: 1,
+                    focused: true,
+                    column: WindowId(1),
                     minimized: vec![false, false],
                 },
             ],

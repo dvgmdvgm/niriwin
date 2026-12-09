@@ -22,9 +22,9 @@ fn the_default_table_is_the_win_scheme() {
     assert_eq!(at(CTRL | WIN, VK_F), Some(Action::FullscreenWindow));
     assert_eq!(at(WIN, vk_digit(3)), Some(Action::FocusWorkspace(2)));
     assert_eq!(at(CTRL | WIN, vk_digit(0)), Some(Action::MoveWindowToWorkspace(9)));
-    // Consume from the right sits on the period, next to the comma.
-    assert_eq!(at(WIN, VK_OEM_COMMA), Some(Action::ConsumeWindowFromLeft));
-    assert_eq!(at(WIN, VK_OEM_PERIOD), Some(Action::ConsumeWindowFromRight));
+    // niri's consume-or-expel: the comma sends the window left, the period right.
+    assert_eq!(at(WIN, VK_OEM_COMMA), Some(Action::ConsumeOrExpelWindowLeft));
+    assert_eq!(at(WIN, VK_OEM_PERIOD), Some(Action::ConsumeOrExpelWindowRight));
     assert_eq!(at(WIN | SHIFT, VK_OEM_PERIOD), Some(Action::ExpelWindowToRight));
     // Win+V is the shelf; the floating/tiling focus switch and the launcher ship unbound.
     assert_eq!(at(WIN, VK_V), Some(Action::ToggleShelfPanel));

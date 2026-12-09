@@ -4,7 +4,6 @@
 //! offscreen by the monitor's own entry, pressed through the catcher's input. Needs a hardware
 //! Direct3D device, as the goldens do.
 
-use std::sync::Mutex;
 
 use niriwin::model::actions::Action;
 use niriwin::model::bar::{BarSnapshot, ShelfView};
@@ -17,7 +16,7 @@ use niriwin::model::intents::Motion;
 use niriwin::shell::frame::{self, panels, Hit};
 use niriwin::shell::gpu::Gpu;
 
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 const W: i32 = 250;
 const H: i32 = 240;
 

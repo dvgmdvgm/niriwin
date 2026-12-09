@@ -69,6 +69,7 @@ These are checked again whenever anything about the window changes. They **canno
 | `sticky = true` | Float and follow whichever workspace the monitor shows |
 | `inhibit-binds = true` | While this window is in front, every chord goes to it, not to NiriWin. Works for windows NiriWin does not manage too. |
 | `hold-focus = true` | Only you can take the foreground away from this window: a click, Alt+Tab, Win or a NiriWin chord. Other programs popping up cannot. |
+| `active-opacity = 90` / `inactive-opacity = 70` | How opaque the window is while focused / unfocused, 20 to 100 percent, over `[window]`'s values. These two may be used in a rule that matches on `title`, and follow the title as it changes. |
 | `open-fullscreen = true` | Let the window cover its monitor. Without it a window that opens fullscreen (a game, a player) is tiled as an ordinary column; Ctrl+Win+F still toggles fullscreen by hand. |
 
 `floating = false` cannot make NiriWin manage a window it refuses (see [FAQ](./FAQ.md#a-program-is-not-being-tiled)).

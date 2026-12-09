@@ -95,7 +95,7 @@ pub fn show(ui: &ConfigWindow, snap: &Snapshot) {
         ui.set_motion_presets(presets(settings::motion_presets().iter().enumerate().map(|(i, m)| PresetData {
             name: m.name.into(),
             path: ModelRc::new(VecModel::from(settings::motion_demo(i))),
-            caption: settings::demo_caption(m.speed, m.bounce).into(),
+            caption: settings::demo_caption(m.strip.speed, m.strip.bounce).into(),
             ..PresetData::default()
         })));
     }
@@ -180,6 +180,7 @@ pub fn show(ui: &ConfigWindow, snap: &Snapshot) {
     });
     sync(ui.get_appearance_knobs(), knobs(settings::COLOURS, cfg), |m| ui.set_appearance_knobs(m));
     sync(ui.get_ring_knobs(), knobs(settings::FOCUS, cfg), |m| ui.set_ring_knobs(m));
+    sync(ui.get_opacity_knobs(), knobs(settings::OPACITY, cfg), |m| ui.set_opacity_knobs(m));
     sync(ui.get_chrome_knobs(), knobs(settings::CHROME, cfg), |m| ui.set_chrome_knobs(m));
     // The mini bar and the frame sketch draw the edges' thickness.
     ui.set_bar_height_px(cfg.top_height() as f32);
@@ -373,6 +374,7 @@ fn rules(ui: &ConfigWindow, snap: &Snapshot) {
     ui.set_rule_width(c.width);
     ui.set_rule_column(c.column);
     ui.set_rule_corners(c.corners);
+    ui.set_rule_opacity(c.opacity);
     ui.set_rule_float(c.float);
     ui.set_rule_anchor(c.anchor);
     let effect = |key: &str, label: &str, note: &str| EffectData { key: key.into(), label: label.into(), note: note.into() };
@@ -393,7 +395,7 @@ fn rules(ui: &ConfigWindow, snap: &Snapshot) {
             text: c.text.into(),
             by: c.by as i32,
             name: c.name.into(),
-            effect: if c.property.starts_with("Float") { "Float" } else { c.property }.into(),
+            effect: c.effect.into(),
         })
         .collect();
     sync(ui.get_rule_conflicts(), conflicts, |m| ui.set_rule_conflicts(m));
@@ -488,6 +490,14 @@ fn effect_choices(snap: &Snapshot, props: &rules::Properties) -> EffectChoices {
         corners: choice(&shapes, props.corners.map_or("", |c| c.word())),
         float: strings(v.float.to_vec()),
         anchor: choice(&anchors, anchor),
+        opacity: OpacityChoice {
+            active: props.active_opacity.map_or(-1, i32::from),
+            inactive: props.inactive_opacity.map_or(-1, i32::from),
+            fallback_active: i32::from(cfg.active_opacity),
+            fallback_inactive: i32::from(cfg.inactive_opacity),
+            min: i32::from(config::OPACITY.0),
+            max: i32::from(config::OPACITY.1),
+        },
     }
 }
 

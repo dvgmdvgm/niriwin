@@ -15,9 +15,9 @@ use niriwin::model::geom::Rect;
 use niriwin::model::height::AssignedHeight;
 use niriwin::model::ids::{MonitorId, WindowId};
 use niriwin::model::input::{
-    Bindings, Gate, Verdict, WIN, SHIFT, VK_NEXT, VK_OEM_PERIOD, VK_PRIOR, VK_W,
+    Bindings, Gate, Verdict, WIN, SHIFT, VK_NEXT, VK_OEM_COMMA, VK_OEM_PERIOD, VK_PRIOR, VK_RIGHT, VK_W,
 };
-use niriwin::model::intents::{PlacementIntent, Target};
+use niriwin::model::intents::{Participant, PlacementIntent, Target};
 use niriwin::model::layout::Layout;
 
 const MON: MonitorId = MonitorId(1);
@@ -34,8 +34,14 @@ const PARKED: Target = Target::MoveOnly { x: 1208.0, y: 0.0 };
 /// The column's own rectangle - what the visible tab, and only the visible tab, gets.
 const COLUMN: Rect = Rect::new(0.0, 0.0, THIRD, VH);
 
-const CONSUME: Chord = Chord {
-    vk: VK_OEM_PERIOD,
+/// `Win+,`: niri's `consume-or-expel-window-left` - the focused window goes into the
+/// column on its left, at the bottom, focused.
+const SEND_LEFT: Chord = Chord {
+    vk: VK_OEM_COMMA,
+    modifiers: WIN,
+};
+const RIGHT: Chord = Chord {
+    vk: VK_RIGHT,
     modifiers: WIN,
 };
 const TABBED: Chord = Chord {
@@ -110,8 +116,10 @@ impl Bench {
             has_owner: false,
             at_ms: 100,
         });
+        // Each next window steps right and is sent into the column on its left.
         for _ in 1..n {
-            b.press(CONSUME);
+            b.press(RIGHT);
+            b.press(SEND_LEFT);
         }
         b
     }
@@ -291,6 +299,62 @@ fn switching_tabs_shows_the_next_and_parks_the_previous_with_focus_following() {
     let out = b.press(DOWN);
     assert_eq!(focused(&out), vec![2]);
     assert_eq!(b.on_screen(), vec![(2, COLUMN)]);
+}
+
+// -------------------------------------------------------------- tucking under the tab
+
+fn tucked(out: &[PlacementIntent]) -> Vec<Participant> {
+    out.iter()
+        .filter_map(|i| match i {
+            PlacementIntent::RaiseCurtain { participants, .. } => Some(participants.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|p| p.tucking)
+        .collect()
+}
+
+/// **A window that becomes a hidden tab slides under the visible one and fades** (the
+/// launch video's "stack into tabs"): from where it stood to the column's rectangle,
+/// instead of blinking out while the rest of the column moves.
+#[test]
+fn a_window_becoming_a_hidden_tab_tucks_under_the_visible_one() {
+    let mut b = Bench::column_of(3);
+    let out = b.press(TABBED);
+    let t = tucked(&out);
+    assert_eq!(t.iter().map(|p| p.id.0).collect::<Vec<_>>(), vec![1, 2], "{out:?}");
+    for p in &t {
+        assert_eq!(p.from, thirds()[p.id.0 as usize - 1].1, "it leaves from where it stood");
+        assert_eq!(p.to, COLUMN, "it lands under the visible tab");
+    }
+
+    // Tucked once: switching tabs tucks the tab just hidden and nobody tucked before.
+    let out = b.press(UP);
+    assert_eq!(tucked(&out).iter().map(|p| p.id.0).collect::<Vec<_>>(), vec![3]);
+}
+
+/// **Sending a window into a tabbed column** (`Win+,`, as niri does it): the window the
+/// user is on becomes the visible tab and keeps the focus; the tab it covers tucks under it.
+#[test]
+fn sending_a_window_into_a_tabbed_column_makes_it_the_visible_tab_and_tucks_the_old_one() {
+    let mut b = Bench::column_of(1);
+    b.feed(DomainEvent::WindowObserved {
+        attrs: attrs(2),
+        frame: Rect::new(500.0, 100.0, 300.0, 300.0),
+        minimized: false,
+        monitor: MON,
+        at_ms: 2_000,
+    });
+    b.feed(DomainEvent::FocusObserved { id: WindowId(1), monitor: MON, has_owner: false, at_ms: 2_001 });
+    b.press(TABBED);
+    b.press(RIGHT);
+
+    // niri's consume-or-expel: the user is on window 2 and sends it into the tabbed column.
+    let out = b.press(SEND_LEFT);
+    assert!(!focused(&out).contains(&1), "focus stays on the window the user sent: {out:?}");
+    assert_eq!(b.on_screen(), vec![(2, COLUMN)], "the sent window is the visible tab");
+    assert_eq!(b.target(1), Some(PARKED), "the old tab is hidden");
+    assert_eq!(tucked(&out).iter().map(|p| p.id.0).collect::<Vec<_>>(), vec![1], "and tucks under it");
 }
 
 // -------------------------------------------------------------- and back to stacked

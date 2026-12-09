@@ -626,19 +626,16 @@ fn a_custom_width_resumes_the_preset_cycle_by_the_ladder() {
 #[test]
 fn mod_and_right_drag_set_a_fixed_height_share_vertically() {
     use niriwin::model::events::Chord;
-    use niriwin::model::input::{WIN, VK_OEM_PERIOD};
+    use niriwin::model::input::{WIN, VK_OEM_COMMA, VK_RIGHT};
 
     // Two windows in one column, so a height share has something to divide.
     let mut b = Bench::with(2);
     b.clock += 1;
     let at_ms = b.clock;
-    b.feed(DomainEvent::Key {
-        chord: Chord {
-            vk: VK_OEM_PERIOD,
-            modifiers: WIN,
-        },
-        at_ms,
-    });
+    // Window 2 steps in under window 1: `Win+Right`, then `Win+,`.
+    for vk in [VK_RIGHT, VK_OEM_COMMA] {
+        b.feed(DomainEvent::Key { chord: Chord { vk, modifiers: WIN }, at_ms });
+    }
     // Consume focuses the pulled-in window, and two autos split the viewport.
     assert_eq!(b.rect(1).unwrap().h, 450.0);
     assert_eq!(b.rect(2).unwrap().h, 450.0);
@@ -1158,18 +1155,15 @@ fn the_top_half_of_the_topmost_window_has_no_seam_to_drag() {
 /// Two windows in one column, the second consumed into the first and focused there.
 fn two_in_one_column() -> Bench {
     use niriwin::model::events::Chord;
-    use niriwin::model::input::{WIN, VK_OEM_PERIOD};
+    use niriwin::model::input::{WIN, VK_OEM_COMMA, VK_RIGHT};
 
     let mut b = Bench::with(2);
     b.clock += 1;
     let at_ms = b.clock;
-    b.feed(DomainEvent::Key {
-        chord: Chord {
-            vk: VK_OEM_PERIOD,
-            modifiers: WIN,
-        },
-        at_ms,
-    });
+    // Window 2 steps in under window 1: `Win+Right`, then `Win+,`.
+    for vk in [VK_RIGHT, VK_OEM_COMMA] {
+        b.feed(DomainEvent::Key { chord: Chord { vk, modifiers: WIN }, at_ms });
+    }
     assert_eq!(b.rect(1).unwrap().h, 450.0);
     assert_eq!(b.rect(2).unwrap().h, 450.0);
     b

@@ -1193,6 +1193,14 @@ fn close_mon(m: &Mon) {
     }
 }
 
+/// `monitor`'s frame picture, for a surface that must open just beneath it.
+pub fn picture(monitor: MonitorId) -> Option<HWND> {
+    if !hosting() {
+        return None;
+    }
+    state().mons.iter().find(|m| m.id == monitor && !m.aside).map(|m| hwnd(m.picture))
+}
+
 /// Put `monitor`'s frame back above a NiriWin surface that raised itself topmost over it
 /// (the overview).
 pub fn raise(monitor: MonitorId) {

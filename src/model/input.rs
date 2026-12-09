@@ -241,12 +241,12 @@ impl Bindings {
         b.bind(chord(WIN | SHIFT, VK_M), Action::MoveColumnToMonitorRight);
         b.bind(chord(CTRL | WIN, VK_M), Action::MoveColumnToMonitorLeft);
         // **Column membership, one hand per key**: the comma leans left and the period
-        // leans right, which is the whole mnemonic - and each key's inverse is the same
-        // key with Shift, the way every other pair in this table works. No hand-less
-        // spelling ships: a verb that silently meant "from the right" is a convention to
-        // remember, and the two keys are next to each other on the keyboard anyway.
-        b.bind(chord(WIN, VK_OEM_COMMA), Action::ConsumeWindowFromLeft);
-        b.bind(chord(WIN, VK_OEM_PERIOD), Action::ConsumeWindowFromRight);
+        // leans right, which is the whole mnemonic, and Shift expels. The plain key is
+        // niri's consume-or-expel (the owner's call, 2026-12-08): the window the user is on
+        // goes into the neighbour on that side, focus and all, or out of a shared column.
+        // The pull verbs (`consume-window-from-left/right`) stay nameable, unbound.
+        b.bind(chord(WIN, VK_OEM_COMMA), Action::ConsumeOrExpelWindowLeft);
+        b.bind(chord(WIN, VK_OEM_PERIOD), Action::ConsumeOrExpelWindowRight);
         b.bind(chord(WIN | SHIFT, VK_OEM_COMMA), Action::ExpelWindowToLeft);
         b.bind(chord(WIN | SHIFT, VK_OEM_PERIOD), Action::ExpelWindowToRight);
         // The display mode. The same focus pair above then switches the visible tab,

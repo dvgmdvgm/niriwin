@@ -11,7 +11,7 @@ use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SendInput, SetCapture, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    GetCapture, ReleaseCapture, SendInput, SetCapture, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEINPUT, MOUSE_EVENT_FLAGS, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -86,7 +86,9 @@ fn carry_ended_by(end: impl FnOnce()) -> bool {
     // The pump's CarryOut: let go of the capture, start the drag.
     let _ = unsafe { ReleaseCapture() };
     carry::start(&[ShelfItem { id: 1, load: LoadItem::Text("hello".into()) }], false, unsafe { windows::Win32::System::Threading::GetCurrentThreadId() });
-    pump(300, |_| false);
+    // The drag runs once DoDragDrop holds the capture (seen here: the queues are attached). Under a
+    // loaded machine its thread takes seconds to get there; an end sent before is lost.
+    pump(10_000, |_| !unsafe { GetCapture() }.is_invalid());
     unsafe { SetCursorPos(180, 180).unwrap() };
     pump(200, |_| false);
 

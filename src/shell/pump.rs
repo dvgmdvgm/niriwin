@@ -28,7 +28,7 @@ use crate::model::events::{
 };
 use crate::model::geom::Rect;
 use crate::model::ids::{MonitorId, WindowId};
-use crate::model::intents::{Diagnostic, PlacementBatch, PlacementIntent, Target};
+use crate::model::intents::{Diagnostic, DragLevel, PlacementBatch, PlacementIntent, Target};
 use crate::model::layout::Layout;
 use crate::model::predicate::takes_focus_back;
 use crate::model::configurator;
@@ -84,6 +84,7 @@ pub fn run(mut log: log::Log, dir: PathBuf) {
         held: place::HeldParks::default(),
         curtains_moving: HashSet::new(),
         deferred_checks: BTreeSet::new(),
+        pending_hides: Vec::new(),
     };
     // Before the first observation: a strip read after adoption had already run would
     // be a second authority over it (ticket 35). A file here means the previous process
@@ -171,6 +172,8 @@ struct Pump {
     curtains_moving: HashSet<MonitorId>,
     /// Held windows whose check waits for their curtain to stop moving.
     deferred_checks: BTreeSet<WindowId>,
+    /// Windows asked *hidden* whose drag picture is not on screen yet, with when they were asked.
+    pending_hides: Vec<(WindowId, std::time::Instant)>,
 }
 
 /// How long a scan may take before the mode gives up on it (R7, Q11).
@@ -406,6 +409,7 @@ impl Pump {
                 }
                 // The renderer's springs came to rest. The model turns that into the
                 // one-shot frame-bounds verification that actually lowers the curtain.
+                self.release_hides();
                 for id in curtain::drain_flights() {
                     self.dispatch(DomainEvent::DragFlightSettled { id, at_ms: now });
                 }
@@ -1141,13 +1145,40 @@ impl Pump {
             self.place(&b, queue);
         }
         let at_ms = now_ms();
-        match win::frame_bounds(win::hwnd_of(id)) {
+        let hwnd = win::hwnd_of(id);
+        // A hung window cannot have moved, so its frame would only be read as resistance.
+        if win::is_hung(hwnd) {
+            queue.push_back(DomainEvent::WindowHung { id, at_ms });
+            return;
+        }
+        match win::frame_bounds(hwnd) {
             Some(r) => queue.push_back(DomainEvent::WindowMoved {
                 id,
                 frame: rect_of(r),
                 at_ms,
             }),
             None => queue.push_back(DomainEvent::WindowVanished { id, at_ms }),
+        }
+    }
+
+    fn opacity(&mut self, id: WindowId, level: DragLevel) {
+        let ok = place::drag_opacity(id, level);
+        curtain::window_hidden(id, ok && level == DragLevel::Hidden);
+        self.log.line(&format!("opacity {} {level:?} ok={ok}", self.name(id)));
+    }
+
+    /// The hides waiting for their picture: applied once it is on screen, or after 50 ms
+    /// whatever is heard (no live overlay for the monitor, motion off, no picture at all).
+    fn release_hides(&mut self) {
+        let due: Vec<WindowId> = self
+            .pending_hides
+            .iter()
+            .filter(|(id, at)| curtain::picture_shown(*id) || at.elapsed().as_millis() >= 50)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.pending_hides.retain(|(w, _)| *w != id);
+            self.opacity(id, DragLevel::Hidden);
         }
     }
 
@@ -1213,14 +1244,26 @@ impl Pump {
                     self.verify(id, queue);
                 }
             }
+            // **Hidden only under its picture**: hidden at once, the window left a frame of bare
+            // desktop before its thumbnail was composed (recording of 2026-12-04).
+            PlacementIntent::DragOpacity { id, level: DragLevel::Hidden } if !curtain::picture_shown(id) => {
+                if !self.pending_hides.iter().any(|(w, _)| *w == id) {
+                    self.pending_hides.push((id, std::time::Instant::now()));
+                }
+            }
             PlacementIntent::DragOpacity { id, level } => {
-                let ok = place::drag_opacity(id, level);
-                self.log.line(&format!("opacity {} {level:?} ok={ok}", self.name(id)));
+                self.pending_hides.retain(|(w, _)| *w != id);
+                self.opacity(id, level);
             }
             PlacementIntent::Adopt { id } => {
                 self.log.line(&format!("adopt   {}", self.name(id)));
             }
+            PlacementIntent::Opacity { id, percent } => {
+                let ok = place::window_opacity(id, percent);
+                self.log.line(&format!("opacity {} {percent}% ok={ok}", self.name(id)));
+            }
             PlacementIntent::Release { id } => {
+                place::forget_opacity(id);
                 self.log.line(&format!("release {}", self.name(id)));
             }
             // **The one write of the always-on-top bit** (ticket 34), and the model emits

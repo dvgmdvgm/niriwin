@@ -407,7 +407,9 @@ fn an_activated_tab_becomes_the_visible_one() {
     b.lands(2);
     b.activate(1, MON);
     // One column of two windows, shown as tabs: exactly one of them is on the desktop.
-    b.press(Action::ConsumeWindowFromRight);
+    // The right-hand neighbour joins this column, focused: one step right, then sent left.
+    b.press(Action::FocusColumnRight);
+    b.press(Action::ConsumeOrExpelWindowLeft);
     b.press(Action::ToggleTabbed);
     for id in [1, 2] {
         b.lands(id);

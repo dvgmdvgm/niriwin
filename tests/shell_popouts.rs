@@ -3,7 +3,7 @@
 //! widget's panel open mode, placed by its edge and zone. The first tests are the model's; the rest
 //! need a hardware Direct3D device, as the program does.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use niriwin::model::bar::{pill, BarSnapshot};
 use niriwin::model::bar_widgets::{Button, Kind, Panel};
@@ -54,7 +54,7 @@ fn a_press_on_the_status_widget_asks_for_the_panel_of_the_glyph_under_it() {
 
 // ---- the shell ----
 
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 const W: i32 = 1000;
 const H: i32 = 700;
 const T: i32 = 60;

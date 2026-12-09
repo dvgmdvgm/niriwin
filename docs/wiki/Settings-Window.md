@@ -42,7 +42,7 @@ The Appearance tab offers one-click presets:
 
 - **Palette**: Native, Nord, Gruvbox, Catppuccin Mocha, Tokyo Night, Solarized Light, or *From wallpaper*.
 - **Density**: Compact, Normal, Spacious (gaps, margins, ring, tab strip and bar together).
-- **Motion**: No motion, Normal, Fast, Springy.
+- **Motion**: No motion, Normal, Fast, Springy, macOS.
 
 ## Bindings
 

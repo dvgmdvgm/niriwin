@@ -42,6 +42,12 @@ pub const RULE_FLOAT_X: &str = "rule.floating-x";
 pub const RULE_FLOAT_Y: &str = "rule.floating-y";
 /// `corners` - the shape DWM draws the window with, `round`, `small` or `square`.
 pub const RULE_CORNERS: &str = "rule.corners";
+/// `active-opacity` / `inactive-opacity` - the two halves of the Opacity effect, each its own tick box.
+/// Text: empty clears, `on` takes the Appearance value, a number is clamped into [`config::OPACITY`].
+pub const RULE_ACTIVE_OPACITY: &str = "rule.active-opacity";
+pub const RULE_INACTIVE_OPACITY: &str = "rule.inactive-opacity";
+/// The Opacity effect as a whole: `on` ticks both halves at the Appearance values, empty clears both.
+pub const RULE_OPACITY: &str = "rule.opacity";
 /// `relative-to` - what the position above is counted from; one of [`Anchor::ALL`]'s words,
 /// empty for the default.
 pub const RULE_ANCHOR: &str = "rule.relative-to";
@@ -72,7 +78,7 @@ pub const ALWAYS: [&str; 5] = ["rule.exclude", "rule.floating", "rule.inhibit-bi
 /// **The `rule.*` id a panel control named, as the editor's own `'static` string** - `None`
 /// for an id no panel control carries.
 pub fn rule_id(key: &str) -> Option<&'static str> {
-    [RULE_NAME, RULE_ACTION, RULE_MONITOR, RULE_FLOAT_W, RULE_FLOAT_H, RULE_FLOAT_X, RULE_FLOAT_Y, RULE_ANCHOR, RULE_CORNERS]
+    [RULE_NAME, RULE_ACTION, RULE_MONITOR, RULE_FLOAT_W, RULE_FLOAT_H, RULE_FLOAT_X, RULE_FLOAT_Y, RULE_ANCHOR, RULE_CORNERS, RULE_ACTIVE_OPACITY, RULE_INACTIVE_OPACITY]
         .into_iter()
         .chain(AT_BIRTH)
         .find(|id| *id == key)
@@ -205,6 +211,7 @@ fn effect_value(effect: RuleEffect, p: &Properties) -> String {
         RuleEffect::Width => p.width.map(spell_width).unwrap_or_default(),
         RuleEffect::Keys | RuleEffect::HoldFocus => "on".to_string(),
         RuleEffect::Corners => p.corners.map_or("", |c| c.word()).to_string(),
+        RuleEffect::Opacity => opacity_words(p),
     }
 }
 
@@ -335,10 +342,11 @@ pub enum RuleEffect {
     Keys,
     HoldFocus,
     Corners,
+    Opacity,
 }
 
 impl RuleEffect {
-    pub const ALL: [RuleEffect; 8] = [
+    pub const ALL: [RuleEffect; 9] = [
         RuleEffect::Layer,
         RuleEffect::Workspace,
         RuleEffect::Monitor,
@@ -347,6 +355,7 @@ impl RuleEffect {
         RuleEffect::Keys,
         RuleEffect::HoldFocus,
         RuleEffect::Corners,
+        RuleEffect::Opacity,
     ];
 
     /// The row's name - and, for the first five, the word a [`Conflict`] names its property by.
@@ -360,6 +369,7 @@ impl RuleEffect {
             RuleEffect::Keys => "Keys to the app",
             RuleEffect::HoldFocus => "Keep focus",
             RuleEffect::Corners => "Corners",
+            RuleEffect::Opacity => "Opacity",
         }
     }
 
@@ -373,6 +383,7 @@ impl RuleEffect {
             RuleEffect::Keys => "NiriWin's chords go to this window while it is focused",
             RuleEffect::HoldFocus => "Other windows can't take focus from it — only Alt+Tab, Win, a click elsewhere or NiriWin's keys",
             RuleEffect::Corners => "The corner shape of its window, and of the ring around it (Windows 11)",
+            RuleEffect::Opacity => "How see-through its window is, focused and not. A window covering its whole screen always stays opaque.",
         }
     }
 
@@ -387,6 +398,7 @@ impl RuleEffect {
             RuleEffect::Keys => "rule.inhibit-binds",
             RuleEffect::HoldFocus => "rule.hold-focus",
             RuleEffect::Corners => RULE_CORNERS,
+            RuleEffect::Opacity => RULE_OPACITY,
         }
     }
 
@@ -414,6 +426,7 @@ impl RuleEffect {
             RuleEffect::Keys => to.inhibit_binds = from.inhibit_binds,
             RuleEffect::HoldFocus => to.hold_focus = from.hold_focus,
             RuleEffect::Corners => to.corners = from.corners,
+            RuleEffect::Opacity => (to.active_opacity, to.inactive_opacity) = (from.active_opacity, from.inactive_opacity),
         }
     }
 
@@ -427,6 +440,7 @@ impl RuleEffect {
             RuleEffect::Keys => p.inhibit_binds,
             RuleEffect::HoldFocus => p.hold_focus,
             RuleEffect::Corners => p.corners.is_some(),
+            RuleEffect::Opacity => p.active_opacity.is_some() || p.inactive_opacity.is_some(),
         }
     }
 }
@@ -448,7 +462,7 @@ pub fn effects_available(cfg: &Config, outputs: &[config::Output], rule: &Rule) 
             RuleEffect::Column => !floats && !cfg.columns.is_empty(),
             RuleEffect::Width => !floats,
             RuleEffect::Monitor => !outputs.is_empty(),
-            RuleEffect::Layer | RuleEffect::Keys | RuleEffect::HoldFocus | RuleEffect::Workspace | RuleEffect::Corners => true,
+            RuleEffect::Layer | RuleEffect::Keys | RuleEffect::HoldFocus | RuleEffect::Workspace | RuleEffect::Corners | RuleEffect::Opacity => true,
         })
         .collect()
 }
@@ -466,6 +480,7 @@ pub fn effect_default(cfg: &Config, outputs: &[config::Output], rule: &Rule, eff
         RuleEffect::Width => text(WIDTHS[1]),
         RuleEffect::Keys | RuleEffect::HoldFocus => Some(Value::Flag(true)),
         RuleEffect::Corners => text(CornerShape::Square.word()),
+        RuleEffect::Opacity => text("on"),
     }
 }
 
@@ -520,10 +535,23 @@ pub fn rule_consequence(p: &Properties) -> String {
     if let Some(c) = p.corners {
         parts.push(format!("{} corners", c.word()));
     }
+    if p.active_opacity.is_some() || p.inactive_opacity.is_some() {
+        parts.push(format!("opacity {}", opacity_words(p)));
+    }
     if parts.is_empty() {
         "applies nothing".to_string()
     } else {
         parts.join(", ")
+    }
+}
+
+/// The opacity halves a rule sets, in words: `90 % focused, 70 % unfocused`; one half alone: `80 % unfocused`.
+fn opacity_words(p: &Properties) -> String {
+    match (p.active_opacity, p.inactive_opacity) {
+        (Some(a), Some(i)) => format!("{a} % focused, {i} % unfocused"),
+        (Some(a), None) => format!("{a} % focused"),
+        (None, Some(i)) => format!("{i} % unfocused"),
+        (None, None) => String::new(),
     }
 }
 
@@ -574,19 +602,21 @@ pub enum ConflictKind {
 /// order: an Exclude beats a Layer word, a workspace name beats a slot) and the value.
 type Setting = fn(&Properties) -> Option<(u8, String)>;
 
-const SETTINGS: [(&str, Setting); 8] = [
-    ("Layer", |p| rule_action(p).map(|a| (1 + u8::from(a == ACTIONS[2]), a.to_string()))),
-    ("Workspace", |p| match (&p.workspace, p.slot) {
+const SETTINGS: [(&str, &str, Setting); 10] = [
+    ("Layer", "Layer", |p| rule_action(p).map(|a| (1 + u8::from(a == ACTIONS[2]), a.to_string()))),
+    ("Workspace", "Workspace", |p| match (&p.workspace, p.slot) {
         (Some(n), _) => Some((2, n.to_lowercase())),
         (None, Some(s)) => Some((1, s.to_string())),
         (None, None) => None,
     }),
-    ("Monitor", |p| p.output.as_ref().map(|o| (1, o.to_lowercase()))),
-    ("Column", |p| p.column.as_ref().map(|c| (1, c.to_lowercase()))),
-    ("Width", |p| p.width.map(|w| (1, spell_width(w)))),
-    ("Float size", |p| p.float_size.map(|s| (1, format!("{s:?}")))),
-    ("Float position", |p| p.float_pos.map(|s| (1, format!("{s:?}")))),
-    ("Corners", |p| p.corners.map(|c| (1, c.word().to_string()))),
+    ("Monitor", "Monitor", |p| p.output.as_ref().map(|o| (1, o.to_lowercase()))),
+    ("Column", "Column", |p| p.column.as_ref().map(|c| (1, c.to_lowercase()))),
+    ("Width", "Width", |p| p.width.map(|w| (1, spell_width(w)))),
+    ("Float size", "Float", |p| p.float_size.map(|s| (1, format!("{s:?}")))),
+    ("Float position", "Float", |p| p.float_pos.map(|s| (1, format!("{s:?}")))),
+    ("Corners", "Corners", |p| p.corners.map(|c| (1, c.word().to_string()))),
+    ("Opacity while focused", "Opacity", |p| p.active_opacity.map(|o| (1, o.to_string()))),
+    ("Opacity while not focused", "Opacity", |p| p.inactive_opacity.map(|o| (1, o.to_string()))),
 ];
 
 /// What [`rules::evaluate`] would keep of one property among these rules: the highest
@@ -644,7 +674,7 @@ fn conflicts_against(rule: &Rule, flat: &[Rule], windows: &[Identity]) -> Vec<Co
         .collect();
     let caught = catches(rule, windows);
     let mut out = Vec::new();
-    for (property, get) in SETTINGS {
+    for (property, _, get) in SETTINGS {
         let Some((rank, value)) = get(&rule.properties) else { continue };
         let beats = |(_, k, v): &(usize, u8, String)| *k > rank || (*k == rank && *v != value);
         let never = decided(subsuming.iter().copied(), get).filter(beats).map(|(by, ..)| by);
@@ -675,6 +705,8 @@ pub struct ConflictLine {
     pub name: String,
     /// [`Conflict::property`] - the effect row the line sits under.
     pub property: &'static str,
+    /// The effect row the line sits under: [`RuleEffect::key`], or `Float` for the size and position.
+    pub effect: &'static str,
 }
 
 pub fn conflict_lines(cfg: &Config, at: usize, windows: &[Identity]) -> Vec<ConflictLine> {
@@ -694,7 +726,8 @@ pub fn conflict_lines(cfg: &Config, at: usize, windows: &[Identity]) -> Vec<Conf
                     format!("{} is decided by #{} {name} for {}", c.property, c.by + 1, titles.join(", "))
                 }
             };
-            ConflictLine { text, by: c.by, name, property: c.property }
+            let effect = SETTINGS.iter().find(|(p, ..)| *p == c.property).map_or(c.property, |(_, e, _)| *e);
+            ConflictLine { text, by: c.by, name, property: c.property, effect }
         })
         .collect()
 }
@@ -839,6 +872,12 @@ fn rule_table(rule: &Rule) -> toml_edit::Table {
     }
     if let Some(c) = p.corners {
         t["corners"] = toml_edit::value(c.word());
+    }
+    if let Some(o) = p.active_opacity {
+        t["active-opacity"] = toml_edit::value(i64::from(o));
+    }
+    if let Some(o) = p.inactive_opacity {
+        t["inactive-opacity"] = toml_edit::value(i64::from(o));
     }
     if let Some(a) = p.float_anchor {
         t["relative-to"] = toml_edit::value(a.word());
@@ -990,6 +1029,20 @@ fn set_width(rule: &mut Rule, word: &str) -> bool {
     }
 }
 
+/// **One half of the Opacity effect**: empty unticks it, `on` ticks it at the Appearance value, a
+/// number is the percent, clamped into [`config::OPACITY`].
+fn set_opacity(slot: &mut Option<u8>, text: &str, global: u8) -> bool {
+    *slot = match text.trim() {
+        "" => None,
+        "on" => Some(global),
+        t => match t.parse::<i64>() {
+            Ok(n) => Some(n.clamp(i64::from(config::OPACITY.0), i64::from(config::OPACITY.1)) as u8),
+            Err(_) => return false,
+        },
+    };
+    true
+}
+
 /// **One half of a floated window's birth size or position** (R-08). **A half cleared
 /// clears the pair**: the file spells a rectangle both-or-neither.
 fn set_half(slot: &mut Option<(i32, i32)>, first: bool, text: &str) -> bool {
@@ -1068,6 +1121,7 @@ pub fn edit(cfg: &mut Config, id: &str, value: &Value) -> bool {
         cfg.rules.insert(to, rule);
         return true;
     }
+    let globals = (cfg.active_opacity, cfg.inactive_opacity);
     let Some(parent) = cfg.rules.get_mut(*index) else {
         return false;
     };
@@ -1165,6 +1219,16 @@ pub fn edit(cfg: &mut Config, id: &str, value: &Value) -> bool {
             true
         }
         (RULE_CORNERS, Value::Text(t)) => CornerShape::parse(t).map(|c| rule.properties.corners = Some(c)).is_some(),
+        (RULE_OPACITY, Value::Text(t)) if t.trim().is_empty() => {
+            (rule.properties.active_opacity, rule.properties.inactive_opacity) = (None, None);
+            true
+        }
+        (RULE_OPACITY, Value::Text(t)) if t == "on" => {
+            (rule.properties.active_opacity, rule.properties.inactive_opacity) = (Some(globals.0), Some(globals.1));
+            true
+        }
+        (RULE_ACTIVE_OPACITY, Value::Text(t)) => set_opacity(&mut rule.properties.active_opacity, t, globals.0),
+        (RULE_INACTIVE_OPACITY, Value::Text(t)) => set_opacity(&mut rule.properties.inactive_opacity, t, globals.1),
         (RULE_FLOAT_W, Value::Text(t)) => set_half(&mut rule.properties.float_size, true, t),
         (RULE_FLOAT_H, Value::Text(t)) => set_half(&mut rule.properties.float_size, false, t),
         (RULE_FLOAT_X, Value::Text(t)) => set_half(&mut rule.properties.float_pos, true, t),
@@ -1536,21 +1600,21 @@ mod tests {
     fn the_add_menu_offers_only_unset_and_applicable_effects() {
         use RuleEffect::*;
         let plain = Config::parse("[[window-rule]]\nmatch = { class-equals = \"x\" }\n");
-        assert_eq!(effects_available(&plain, &outs(), &plain.rules[0]), [Layer, Workspace, Monitor, Width, Keys, HoldFocus, Corners], "no Column: none declared");
+        assert_eq!(effects_available(&plain, &outs(), &plain.rules[0]), [Layer, Workspace, Monitor, Width, Keys, HoldFocus, Corners, Opacity], "no Column: none declared");
         let cols = Config::parse("[[column]]\nname = \"chat\"\n[[window-rule]]\nopen-on-workspace-slot = 2\nmatch = { class-equals = \"x\" }\n");
-        assert_eq!(effects_available(&cols, &outs(), &cols.rules[0]), [Layer, Monitor, Column, Width, Keys, HoldFocus, Corners], "Workspace is set");
+        assert_eq!(effects_available(&cols, &outs(), &cols.rules[0]), [Layer, Monitor, Column, Width, Keys, HoldFocus, Corners, Opacity], "Workspace is set");
         let float = Config::parse("[[column]]\nname = \"chat\"\n[[window-rule]]\nfloating = true\nmatch = { class-equals = \"x\" }\n");
-        assert_eq!(effects_available(&float, &outs(), &float.rules[0]), [Workspace, Monitor, Keys, HoldFocus, Corners], "no Column or Width while Float");
+        assert_eq!(effects_available(&float, &outs(), &float.rules[0]), [Workspace, Monitor, Keys, HoldFocus, Corners, Opacity], "no Column or Width while Float");
         let sticky = Config::parse("[[column]]
 name = \"chat\"
 [[window-rule]]
 sticky = true
 match = { class-equals = \"x\" }
 ");
-        assert_eq!(effects_available(&sticky, &outs(), &sticky.rules[0]), [Workspace, Monitor, Keys, HoldFocus, Corners], "Sticky floats too");
+        assert_eq!(effects_available(&sticky, &outs(), &sticky.rules[0]), [Workspace, Monitor, Keys, HoldFocus, Corners, Opacity], "Sticky floats too");
         let titled = Config::parse("[[window-rule]]\nmatch = { title-contains = \"x\" }\n");
-        assert_eq!(effects_available(&titled, &outs(), &titled.rules[0]), [Layer, Workspace, Monitor, Width, Keys, HoldFocus, Corners], "a title takes Layer and Keys too: latched");
-        assert_eq!(effects_available(&plain, &[], &plain.rules[0]), [Layer, Workspace, Width, Keys, HoldFocus, Corners], "no monitor connected");
+        assert_eq!(effects_available(&titled, &outs(), &titled.rules[0]), [Layer, Workspace, Monitor, Width, Keys, HoldFocus, Corners, Opacity], "a title takes Layer and Keys too: latched");
+        assert_eq!(effects_available(&plain, &[], &plain.rules[0]), [Layer, Workspace, Width, Keys, HoldFocus, Corners, Opacity], "no monitor connected");
     }
 
     #[test]
@@ -1568,6 +1632,7 @@ match = { class-equals = \"x\" }
             (Column, Value::Text("chat".into())),
             (Width, Value::Text("1/2".into())),
             (Keys, Value::Flag(true)),
+            (Opacity, Value::Text("on".into())),
         ];
         for (effect, want) in defaults {
             let rule = cfg.rules[0].clone();
@@ -1581,6 +1646,16 @@ match = { class-equals = \"x\" }
         assert_eq!(effects_set(&cfg.rules[0].properties), []);
         assert_eq!(effect_default(&cfg, &[], &cfg.rules[0].clone(), Monitor), None, "no monitor to default to");
         assert_eq!(effect_default(&Config::default(), &outs(), &Rule::default(), Column), None, "no column declared");
+    }
+
+    #[test]
+    fn an_opacity_number_is_clamped_whatever_its_size() {
+        let mut slot = None;
+        for (text, want) in [("300", 100), ("5", 20), ("70", 70), ("99999999999", 100), ("-4", 20)] {
+            assert!(set_opacity(&mut slot, text, 90), "{text}");
+            assert_eq!(slot, Some(want), "{text}");
+        }
+        assert!(!set_opacity(&mut slot, "abc", 90));
     }
 
     #[test]

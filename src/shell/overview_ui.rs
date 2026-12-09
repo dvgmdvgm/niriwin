@@ -837,6 +837,13 @@ pub fn coalesce_wheels(events: Vec<(PointerInput, f64, f64)>) -> Vec<(PointerInp
     out
 }
 
+/// A wheel notch or zoom for the picture, at a screen point: this window's own, or one the mouse hook
+/// took from the move loop of a window carried in from the strip (that loop's window hears the wheel).
+pub fn wheel(input: PointerInput, x: f64, y: f64) {
+    lock(&WHEELS).push((input, x, y));
+    overlay::wake();
+}
+
 /// Everything the overlay's mouse has to say, as overlay events. **This file no longer
 /// keeps a press** (ticket 3): what a release means, whether the press ever became a
 /// drag comes back as an intent.
@@ -1247,8 +1254,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 true => PointerInput::Zoom { delta },
                 false => PointerInput::Wheel { horizontal: msg == WM_MOUSEHWHEEL, delta, shift },
             };
-            lock(&WHEELS).push((input, at(0), at(16)));
-            overlay::wake();
+            wheel(input, at(0), at(16));
             return LRESULT(0);
         }
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {

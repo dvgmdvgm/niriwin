@@ -440,6 +440,33 @@ fn a_column_dropped_by_its_plate_on_another_workspace_lands_there() {
 }
 
 #[test]
+fn overview_shows_the_widths_a_drop_will_have_once_it_closes() {
+    // Full width when alone: the picture is the desktop the close will lay out, not the old one.
+    let mut b = Bench::seeded_with("[layout]\ngap = 0\nmargin = 0\n[window]\ndefault-width = \"1/3\"\nfull-width-when-alone = true\n");
+    b.open();
+    let row = |b: &Bench, ws: usize| b.rows().into_iter().find(|r| r.workspace == ws).expect("a row");
+    let widths = |b: &Bench, ws: usize| {
+        let r = row(b, ws);
+        r.columns.iter().map(|c| c.rect.w / r.view.w).collect::<Vec<_>>()
+    };
+    b.pick_up_plate(3);
+    b.drop_at(centre(row(&b, 1).rect));
+    let lone = widths(&b, 1);
+    assert!(lone.len() == 1 && near(lone[0] * 100.0, 100.0), "alone on workspace 2, so full: {lone:?}");
+
+    b.pick_up_plate(2);
+    b.drop_at(centre(row(&b, 1).rect));
+    let pair = widths(&b, 1);
+    assert!(pair.len() == 2 && pair.iter().all(|w| near(w * 300.0, 100.0)), "a neighbour ends the loan: {pair:?}");
+    let left = widths(&b, 0);
+    assert!(left.len() == 1 && near(left[0] * 100.0, 100.0), "the one left behind is alone now: {left:?}");
+
+    // And the close lays out exactly that.
+    b.close();
+    assert!(near(b.rect(1).x, 0.0) && near(b.rect(1).w, 2400.0), "{:?}", b.rect(1));
+}
+
+#[test]
 fn the_marker_is_withdrawn_when_the_drop_lands() {
     let (mut b, col) = carrying_3_over_column_1(1.0 / 6.0);
     assert!(b.hint.is_some());

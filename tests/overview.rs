@@ -1225,7 +1225,9 @@ fn the_tile_of_a_tabbed_column_carries_its_tab_count() {
     let mut b = seeded();
     // Two windows into one column, and that column tabbed. Overview shows exactly the
     // visible tab, so without a count this picture would be a column of one.
-    b.press_action(Action::ConsumeWindowFromRight, 210);
+    // Window 2 joins window 1's column, focused: the user looks at it, then sends it left.
+    b.feed(DomainEvent::FocusObserved { id: WindowId(2), monitor: MON, has_owner: false, at_ms: 210 });
+    b.press_action(Action::ConsumeOrExpelWindowLeft, 210);
     b.press_action(Action::ToggleTabbed, 220);
     for i in 1..=3u64 {
         b.lands(i, 300 + i);
@@ -1600,7 +1602,9 @@ fn a_column_dropped_at_a_seam_keeps_its_windows_their_order_its_width_and_its_na
 fn a_tabbed_column_dragged_whole_is_still_tabbed_when_it_lands() {
     let mut b = seeded();
     // Windows 1 and 2 merge into one column and go tabbed; window 3 stands alone.
-    b.press_action(Action::ConsumeWindowFromRight, 210);
+    // Window 2 joins window 1's column, focused: the user looks at it, then sends it left.
+    b.feed(DomainEvent::FocusObserved { id: WindowId(2), monitor: MON, has_owner: false, at_ms: 210 });
+    b.press_action(Action::ConsumeOrExpelWindowLeft, 210);
     b.press_action(Action::ToggleTabbed, 220);
     for i in 1..=3u64 {
         b.lands(i, 300 + i);
@@ -2064,7 +2068,9 @@ fn the_thumbnail_keeps_the_grabbed_point_under_the_cursor() {
 fn the_thumbnail_carries_the_whole_column_and_not_just_its_focused_window() {
     let mut b = seeded();
     // Windows 1 and 2 into one column, so there is a whole to carry.
-    b.press_action(Action::ConsumeWindowFromRight, 210);
+    // Window 2 joins window 1's column, focused: the user looks at it, then sends it left.
+    b.feed(DomainEvent::FocusObserved { id: WindowId(2), monitor: MON, has_owner: false, at_ms: 210 });
+    b.press_action(Action::ConsumeOrExpelWindowLeft, 210);
     for i in 1..=3u64 {
         b.lands(i, 300 + i);
     }
@@ -3409,7 +3415,9 @@ fn a_join_hint_is_the_tile_the_window_gets() {
 #[test]
 fn a_join_onto_a_tabbed_column_is_its_visible_tab() {
     let mut b = seeded();
-    b.press_action(Action::ConsumeWindowFromRight, 210);
+    // Window 2 joins window 1's column, focused: the user looks at it, then sends it left.
+    b.feed(DomainEvent::FocusObserved { id: WindowId(2), monitor: MON, has_owner: false, at_ms: 210 });
+    b.press_action(Action::ConsumeOrExpelWindowLeft, 210);
     b.press_action(Action::ToggleTabbed, 220);
     for i in 1..=3u64 {
         b.lands(i, 300 + i);

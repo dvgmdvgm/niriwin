@@ -2,7 +2,6 @@
 //! kind, the Focused title and Logo widgets are drawn by the Amber painter and the title reaches its
 //! panel. The painter tests need a hardware Direct3D device, as the program does.
 
-use std::sync::Mutex;
 
 use niriwin::model::bar::{pill, BarSnapshot};
 use niriwin::model::bar_widgets::{Button, Panel};
@@ -36,7 +35,7 @@ fn no_shell_code_reads_the_layout_kind() {
     assert!(hits.is_empty(), "the shell reads the layout kind:\n{}", hits.join("\n"));
 }
 
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 const W: i32 = 1000;
 const H: i32 = 700;
 const T: i32 = 60;

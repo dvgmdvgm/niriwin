@@ -93,6 +93,8 @@
 //! width-cycle   = ["1/3", "1/2", "full"]   # the rungs width-wider walks; full is last
 //! full-width-when-alone = false       # true: a workspace's only column fills the strip
 //! corners       = "round"             # round | small | square (Windows 11; a rule may override)
+//! active-opacity   = 100              # % the focused window shows at, 20..100
+//! inactive-opacity = 100              # % every other managed window shows at, 20..100
 //!
 //! [layout]
 //! gap    = 8                          # between columns, whole logical pixels
@@ -637,6 +639,9 @@ pub const HOLD_MS: (f32, f32) = (150.0, 2000.0);
 /// monitor's lowest zoom (`overview::zoom_min`), which the model clamps up to, silently.
 pub const OVERVIEW_ZOOM: (f32, f32) = (1.0, 75.0);
 
+/// The range of a window's opacity in whole percent: 20 is the floor so no window can be lost.
+pub const OPACITY: (u8, u8) = (20, 100);
+
 impl Default for ContentDrag {
     fn default() -> Self {
         ContentDrag {
@@ -851,6 +856,10 @@ pub struct Config {
     pub full_width_when_alone: bool,
     /// `[window] corners`: the shape every window gets unless a rule says another.
     pub corners: CornerShape,
+    /// `[window] active-opacity` / `inactive-opacity`: whole percent in [`OPACITY`], the
+    /// model's focused window and every other managed window. 100 leaves a window untouched.
+    pub active_opacity: u8,
+    pub inactive_opacity: u8,
     /// The gap between columns, in whole logical pixels (issue 16). Global, never
     /// per monitor: it is the *same* air on every screen, turned into each monitor's
     /// device pixels at the moment of use - which is exactly why `default-width`
@@ -944,6 +953,8 @@ impl Default for Config {
             width_cycle: CYCLE.to_vec(),
             full_width_when_alone: false,
             corners: CornerShape::Round,
+            active_opacity: 100,
+            inactive_opacity: 100,
             // Air out of the box, and one number twice rather than the neighbouring
             // products' 8/16: our margin is a carrier - the focus ring and the tab
             // strip live in it - and the top edge is pulled up to the strip's height
@@ -1056,6 +1067,19 @@ impl Config {
             },
             None => Diagnostic::ConfigIgnored { key },
         });
+    }
+
+    /// An opacity percent clamped into [`OPACITY`] (said when it moved); `None` for a non-integer.
+    fn read_opacity(&mut self, at: &str, key: &str, value: &Item) -> Option<u8> {
+        let Some(n) = value.as_integer() else {
+            self.ignore(format!("{at}.{key}"));
+            return None;
+        };
+        let p = n.clamp(i64::from(OPACITY.0), i64::from(OPACITY.1)) as u8;
+        if i64::from(p) != n {
+            self.ignore(format!("{at}.{key} clamped to {p}"));
+        }
+        Some(p)
     }
 
     /// The **inverted** half of the read policy: this rule is gone entirely, and the
@@ -1237,6 +1261,8 @@ impl Config {
                     Some(c) => properties.corners = Some(c),
                     None => self.ignore(format!("{at}.{key}")),
                 },
+                "active-opacity" => properties.active_opacity = self.read_opacity(at, key, value),
+                "inactive-opacity" => properties.inactive_opacity = self.read_opacity(at, key, value),
                 // **Exceptions**: one level. An `except` or a `name` inside an exception is
                 // named and ignored, as any unknown key beside `match` is.
                 "except" if !nested => match value.as_array_of_tables() {
@@ -1440,6 +1466,11 @@ impl Config {
                     Some(c) => self.corners = c,
                     None => self.ignore(format!("{at}.{key}")),
                 },
+                "active-opacity" | "inactive-opacity" => {
+                    if let Some(p) = self.read_opacity(at, key, value) {
+                        if key == "active-opacity" { self.active_opacity = p } else { self.inactive_opacity = p }
+                    }
+                }
                 other => self.ignore(format!("{at}.{other}")),
             }
         }

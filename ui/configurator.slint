@@ -11,7 +11,7 @@
 // so a new card adds rows, not callbacks. The key is the settings-table id.
 
 import {
-    Theme, Type, Glyph, Keyboard, Button, IconButton, Switch, Slider, Segmented, Dropdown, Field, Chips,
+    Theme, Type, Glyph, Keyboard, Button, IconButton, Switch, Slider, CheckBox, Segmented, Dropdown, Field, Chips,
     ChipData, ChipPress, RowLabel, Card, SideMenu, ScrollBar, BottomStrip,
     PresetData, PresetRow, MotionDemo, WorkspaceData, ColumnData, RecordPress, RecordRow,
     SwatchData, ColourData, SwatchRow, KnobData, KnobRow, RailItem, RailList, CornerEffectTile, FieldBadge, FieldKind, BranchIcon,
@@ -72,6 +72,17 @@ export struct ExceptionEffectData {
     inherited: bool,
 }
 
+// What the Opacity effect shows: the percent each half is set to (-1: unticked), the Appearance percent an
+// unticked half falls back to, and the slider's range (fed from `config::OPACITY`).
+export struct OpacityChoice {
+    active: int,
+    inactive: int,
+    fallback-active: int,
+    fallback-inactive: int,
+    min: int,
+    max: int,
+}
+
 // What the effect controls of a rule, or of an exception, show: one layer index and one
 // `ChoiceData` per choice, the float rectangle (width, height, x, y) and its anchor.
 export struct EffectChoices {
@@ -81,6 +92,7 @@ export struct EffectChoices {
     width: ChoiceData,
     column: ChoiceData,
     corners: ChoiceData,
+    opacity: OpacityChoice,
     float: [string],
     anchor: ChoiceData,
 }
@@ -330,6 +342,49 @@ component ConditionCard inherits Rectangle {
     }
 }
 
+// One half of the Opacity effect: a tick box, its words and a slider. Unticked, the slider is greyed and
+// shows what the Appearance page decides; dragging it ticks the box. `set-value` is -1 while unticked.
+component OpacityHalf inherits VerticalLayout {
+    in property <string> label;
+    in property <int> set-value;
+    in property <int> fallback;
+    in property <int> min;
+    in property <int> max;
+    callback edit(string);
+    property <bool> on: root.set-value >= 0;
+    property <float> shown: root.on ? root.set-value : root.fallback;
+    changed shown => { slider.value = root.shown; }
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 12px;
+        CheckBox {
+            label: "Set " + root.label;
+            checked: root.on;
+            toggled(t) => { root.edit(t ? "on" : ""); }
+        }
+        Text {
+            text: root.label;
+            width: 130px;
+            font-size: Type.control;
+            color: root.on ? Theme.foreground : Theme.secondary;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Rectangle {
+            opacity: root.on ? 1 : 0.45;
+            slider := Slider {
+                label: root.label + " opacity";
+                minimum: root.min;
+                maximum: root.max;
+                unit: "%";
+                value: root.shown;
+                edited(v) => { root.edit("" + round(v)); }
+            }
+        }
+    }
+    if !root.on: Note { text: "Not set: the Appearance page decides (" + root.fallback + " %)"; }
+}
+
 // One effect row - the green icon square (dashed and grey while `inherited`), its label, its
 // control, the stop cross - of the rule and of every exception. `stem` leads the controls' labels
 // ("" / "Exception 1 "); `edit` says a `rule.*` id and the word chosen. `@children` sit under it.
@@ -432,6 +487,20 @@ component EffectRow inherits VerticalLayout {
                     alarm: root.choices.corners.alarm;
                     chosen(k) => { root.edit("rule.corners", root.choices.corners.options[k]); }
                     named(w) => { root.edit("rule.corners", w); }
+                }
+            }
+            if root.key == "Opacity": VerticalLayout {
+                spacing: 8px;
+                for half in [
+                    { label: "While focused", id: "rule.active-opacity", set: root.choices.opacity.active, fallback: root.choices.opacity.fallback-active },
+                    { label: "While not focused", id: "rule.inactive-opacity", set: root.choices.opacity.inactive, fallback: root.choices.opacity.fallback-inactive },
+                ]: OpacityHalf {
+                    label: root.stem + half.label;
+                    set-value: half.set;
+                    fallback: half.fallback;
+                    min: root.choices.opacity.min;
+                    max: root.choices.opacity.max;
+                    edit(w) => { root.edit(half.id, w); }
                 }
             }
             if root.key == "Column": HorizontalLayout {
@@ -1663,6 +1732,8 @@ export component ConfigWindow inherits Window {
     // Focus ring: thickness, then its two colours as swatch rows.
     in-out property <[KnobData]> ring-knobs;
     in property <[ColourData]> ring-colours;
+    // Window opacity: the focused and the other windows' sliders.
+    in-out property <[KnobData]> opacity-knobs;
     // Window chrome: the tab strip's height (the corners are hand-laid).
     in-out property <[KnobData]> chrome-knobs;
     // Bar style's height row.
@@ -1729,6 +1800,7 @@ export component ConfigWindow inherits Window {
     in property <ChoiceData> rule-width;
     in property <ChoiceData> rule-column;
     in property <ChoiceData> rule-corners;
+    in property <OpacityChoice> rule-opacity: { active: -1, inactive: -1, fallback-active: 100, fallback-inactive: 100, min: 20, max: 100 };
     // The Layer control: its segments and the lit one.
     in property <[string]> layer-options;
     in property <int> rule-layer;
@@ -1748,6 +1820,7 @@ export component ConfigWindow inherits Window {
         width: root.rule-width,
         column: root.rule-column,
         corners: root.rule-corners,
+        opacity: root.rule-opacity,
         float: root.rule-float,
         anchor: root.rule-anchor,
     };
@@ -2180,6 +2253,15 @@ export component ConfigWindow inherits Window {
                             colour: c;
                             picked(hex) => { root.picked(c.key, hex); }
                             more => { root.more-colours(c.key); }
+                        }
+                    }
+
+                    Card {
+                        title: "Window opacity";
+                        for k[i] in root.opacity-knobs: KnobRow {
+                            knob <=> k;
+                            slid(key, v) => { root.slid(key, v); }
+                            switched(key, on) => { root.switched(key, on); }
                         }
                     }
 

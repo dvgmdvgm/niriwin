@@ -422,6 +422,7 @@ fn the_add_menu_lists_only_what_applies_and_adding_sends_the_default() {
         ("Corners", Intent::Edit("rule.corners", text(0, "square"))),
         ("Keys to the app", Intent::Edit("rule.inhibit-binds", ruled(0, Value::Flag(true)))),
         ("Keep focus", Intent::Edit("rule.hold-focus", ruled(0, Value::Flag(true)))),
+        ("Opacity", Intent::Edit("rule.opacity", text(0, "on"))),
     ] {
         if absent(&ui, &format!("Add {label}")) {
             button(&ui, "Add an effect").invoke_accessible_default_action();
@@ -1656,4 +1657,56 @@ fn an_exceptions_block_adds_and_removes_entries_too() {
     button(&ui, "Remove exception 1 any-of entry 3").invoke_accessible_default_action();
     pump.answer(&ui, &said);
     assert_eq!(pump.live.rules[0].exceptions[0].any_of.len(), 2);
+}
+
+// ------------------------------------------------ the Opacity effect (window-opacity/07)
+
+fn tick(ui: &ConfigWindow, label: &str) -> ElementHandle {
+    labelled(ui, label, AccessibleRole::Checkbox)
+}
+
+/// Each half is a tick box over a slider: ticking writes the Appearance value, the slider writes its percent
+/// (and ticks the box when greyed), unticking removes the key; all of it through the real session.
+#[test]
+fn each_opacity_half_ticks_slides_and_unticks_its_own_key() {
+    let (ui, said) = window();
+    let mut pump = Pump::new("[window]\ninactive-opacity = 60\n[[window-rule]]\nactive-opacity = 90\nmatch = { class-equals = \"V\" }\n");
+    show(&ui, &pump.snapshot());
+    assert!(shows_text(&ui, "Not set: the Appearance page decides (60 %)"));
+
+    tick(&ui, "Set While not focused").invoke_accessible_default_action();
+    assert_eq!(*said.borrow(), vec![Intent::Edit("rule.inactive-opacity", text(0, "on"))]);
+    pump.answer(&ui, &said);
+    assert_eq!((pump.live.rules[0].properties.active_opacity, pump.live.rules[0].properties.inactive_opacity), (Some(90), Some(60)));
+
+    labelled(&ui, "While focused opacity", AccessibleRole::Slider).set_accessible_value("75");
+    assert_eq!(*said.borrow(), vec![Intent::Edit("rule.active-opacity", text(0, "75"))]);
+    pump.answer(&ui, &said);
+    assert_eq!(pump.live.rules[0].properties.active_opacity, Some(75));
+
+    tick(&ui, "Set While focused").invoke_accessible_default_action();
+    tick(&ui, "Set While not focused").invoke_accessible_default_action();
+    pump.answer(&ui, &said);
+    assert_eq!((pump.live.rules[0].properties.active_opacity, pump.live.rules[0].properties.inactive_opacity), (None, None));
+    assert!(absent(&ui, "Set While focused"), "the last box unticked removes the row");
+
+    // A greyed slider dragged ticks its box.
+    show(&ui, &Pump::new("[[window-rule]]\ninactive-opacity = 70\nmatch = { class-equals = \"V\" }\n").snapshot());
+    labelled(&ui, "While focused opacity", AccessibleRole::Slider).set_accessible_value("50");
+    assert_eq!(*said.borrow(), vec![Intent::Edit("rule.active-opacity", text(0, "50"))]);
+}
+
+/// An opacity value an earlier rule decides is a conflict under the Opacity row, named by its half.
+#[test]
+fn a_shadowed_opacity_half_shows_in_the_conflict_view() {
+    let (ui, _) = window();
+    let pump = Pump::new(
+        "[[window-rule]]\nname = \"viewer\"\nactive-opacity = 90\nmatch = { class-equals = \"V\" }\n\
+         [[window-rule]]\nactive-opacity = 50\ninactive-opacity = 70\nmatch = { exe-ends-with = \"x.exe\" }\n",
+    );
+    ui.set_rule_current(1);
+    let viewer = Identity { class: Some("V".into()), exe: Some(r"C:\x.exe".into()), title: Some("One".into()) };
+    show(&ui, &Snapshot { windows: vec![viewer], ..pump.snapshot() });
+    labelled(&ui, "Opacity while focused is decided by #1 viewer for One", AccessibleRole::Text);
+    assert_eq!(ui.get_rule_conflicts().row_count(), 1, "the not-focused half is nobody's but this rule's");
 }

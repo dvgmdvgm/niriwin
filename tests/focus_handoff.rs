@@ -250,7 +250,9 @@ fn minimizing_a_window_without_focus_moves_no_focus() {
 fn minimizing_one_window_of_a_column_focuses_its_visible_partner() {
     let mut b = Bench::with(2);
     b.activate(2);
-    b.press(Action::ConsumeWindowFromLeft);
+    // The left-hand neighbour joins this column, focused: one step left, then sent right.
+    b.press(Action::FocusColumnLeft);
+    b.press(Action::ConsumeOrExpelWindowRight);
     b.activate(2);
     // The column is still on screen: focus stays in it, on the window that is.
     assert_eq!(focused(&b.minimize(2)), vec![1]);

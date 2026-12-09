@@ -30,7 +30,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetShellWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint,
+    GetWindowThreadProcessId, GetWindowTextW, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint,
     GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
 };
 
@@ -98,6 +98,12 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> windows::core::
 }
 
 /// Extended frame bounds - the only geometry this program ever reads.
+/// Windows' own verdict that the window's thread has stopped answering (no message
+/// taken for about 5 s). A flag read: it sends the window nothing and cannot block.
+pub fn is_hung(hwnd: HWND) -> bool {
+    unsafe { IsHungAppWindow(hwnd) }.as_bool()
+}
+
 pub fn frame_bounds(hwnd: HWND) -> Option<RECT> {
     let mut r = RECT::default();
     let ok = unsafe {

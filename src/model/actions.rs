@@ -166,6 +166,13 @@ pub enum Action {
     /// made the user remember a convention instead of pressing a key.
     ConsumeWindowFromLeft,
     ExpelWindowToLeft,
+    /// **niri's `consume-or-expel-window-left`**: the focused window, alone in its column,
+    /// goes into the column on its left - at the bottom, and it keeps the focus (in a
+    /// tabbed column it becomes the visible tab). In a column with others it is expelled
+    /// to its own column on the left instead. On `Win+,` / `Win+.`; the pull verbs above
+    /// are niri's `consume-window-into-column`, nameable and unbound.
+    ConsumeOrExpelWindowLeft,
+    ConsumeOrExpelWindowRight,
     /// Put the focused column in the middle of the viewport. A scroll, not a width:
     /// nothing about the column changes.
     CenterColumn,
@@ -285,6 +292,8 @@ pub const ALL: &[Action] = &[
     Action::ConsumeWindowFromRight,
     Action::ExpelWindowToLeft,
     Action::ExpelWindowToRight,
+    Action::ConsumeOrExpelWindowLeft,
+    Action::ConsumeOrExpelWindowRight,
     Action::FocusWindowUp,
     Action::FocusWindowDown,
     Action::ToggleTabbed,
@@ -393,6 +402,8 @@ impl Action {
             Action::FocusMonitorRight => "focus-monitor-right",
             Action::ConsumeWindowFromLeft => "consume-window-from-left",
             Action::ExpelWindowToLeft => "expel-window-to-left",
+            Action::ConsumeOrExpelWindowLeft => "consume-or-expel-window-left",
+            Action::ConsumeOrExpelWindowRight => "consume-or-expel-window-right",
             Action::CenterColumn => "center-column",
             Action::ExpandColumnToAvailableWidth => "expand-column-to-available-width",
             Action::FocusColumnFirst => "focus-column-first",

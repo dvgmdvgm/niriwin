@@ -2,7 +2,6 @@
 //! the one widget painter draws every edge offscreen and the catcher's input reaches the widgets'
 //! bindings. Needs a hardware Direct3D device, as the program does.
 
-use std::sync::Mutex;
 
 use niriwin::model::bar::{pill, BarSnapshot, ShelfView};
 use niriwin::model::config::{Config, ShelfButton};
@@ -12,7 +11,7 @@ use niriwin::shell::bar_data::{self, Battery, Data, Media};
 use niriwin::shell::frame::{self, LocalTime};
 use niriwin::shell::gpu::Gpu;
 
-static ONE: Mutex<()> = Mutex::new(());
+use crate::PROGRAM as ONE;
 const W: i32 = 1000;
 const H: i32 = 700;
 

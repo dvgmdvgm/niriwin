@@ -519,7 +519,7 @@ fn the_presets_card_shows_three_axes_with_the_table_words_and_lights_the_detecte
     for name in ["Native", "Nord", "Gruvbox", "Catppuccin Mocha", "Tokyo Night", "Solarized Light"] {
         tile(&ui, "Palette", name);
     }
-    for name in ["No motion", "Normal", "Fast", "Springy"] {
+    for name in ["No motion", "Normal", "Fast", "Springy", "macOS"] {
         tile(&ui, "Motion", name);
     }
 }
@@ -995,7 +995,7 @@ fn each_regrouped_key_is_found_on_its_section_and_nowhere_else() {
     let sections: [(i32, &[&str]); 6] = [
         (0, &[
             "presets.palette", "appearance.background", "appearance.follow-wallpaper", "appearance.ring",
-            "appearance.floating-ring", "appearance.sticky-ring", "appearance.tab-strip", "window.corners",
+            "appearance.floating-ring", "appearance.sticky-ring", "window.inactive-opacity", "appearance.tab-strip", "window.corners",
         ]),
         (1, &[
             "presets.density", "layout.gap", "layout.center-focused-column", "window.default-width",
@@ -1226,6 +1226,22 @@ fn ring_tab_strip_and_the_top_bar_rows_wear_the_table_words_and_say_their_edits(
     said.borrow_mut().push(edit("appearance.ring", text("3")));
     pump.answer(&ui, &said);
     assert_eq!(ring.accessible_value().as_deref(), Some("3"));
+}
+
+#[test]
+fn the_window_opacity_card_slides_both_keys_live_over_20_to_100() {
+    let (ui, said) = window();
+    let mut pump = Pump::new(Config::default());
+    show(&ui, &pump.snapshot());
+    let active = control(&ui, "window.active-opacity", AccessibleRole::Slider);
+    let other = control(&ui, "window.inactive-opacity", AccessibleRole::Slider);
+    assert_eq!((active.accessible_value_minimum(), active.accessible_value_maximum()), (Some(20.0), Some(100.0)));
+    assert_eq!(other.accessible_value().as_deref(), Some("100"));
+    other.set_accessible_value("70");
+    assert_eq!(*said.borrow(), vec![edit("window.inactive-opacity", text("70"))]);
+    assert_eq!(pump.answer(&ui, &said), vec![true]);
+    assert_eq!(other.accessible_value().as_deref(), Some("70"));
+    assert_eq!(active.accessible_value().as_deref(), Some("100"));
 }
 
 #[test]
