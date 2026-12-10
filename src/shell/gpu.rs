@@ -73,6 +73,33 @@ pub struct Gpu {
     /// `ClearRenderTargetView` that the kit replaced.
     pub kit: Kit,
     pub feature_level: D3D_FEATURE_LEVEL,
+    /// What [`raise_gpu_priority`] was granted, for the start-up log line.
+    pub priority: String,
+}
+
+/// **The renderer jumps the GPU queue of a foreground game.** Windows boosts the
+/// foreground process on the GPU; with CS2 in front, every curtain frame of ours waited
+/// 0.6-2.4 s behind the game's work (beat `avg work 654460`, `max 2415315` us, log
+/// 2026-12-10) while the game itself ran smooth. OBS answers the same starvation the same
+/// way: the process class first (realtime needs the elevation NiriWin usually runs
+/// with, so high is the fallback), then the device's own priority on top of it.
+fn raise_gpu_priority(dxgi: &IDXGIDevice) -> String {
+    use windows::Wdk::Graphics::Direct3D::{
+        D3DKMTSetProcessSchedulingPriorityClass, D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH,
+        D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let set = |class| unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), class) }.is_ok();
+    let class = match () {
+        _ if set(D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME) => "realtime",
+        _ if set(D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH) => "high",
+        _ => "normal (refused)",
+    };
+    let thread = match unsafe { dxgi.SetGPUThreadPriority(7) } {
+        Ok(()) => "7".to_string(),
+        Err(e) => format!("0 ({e})"),
+    };
+    format!("gpu priority class {class}, device {thread}")
 }
 
 impl Gpu {
@@ -112,6 +139,7 @@ impl Gpu {
             let device = device.ok_or("D3D11CreateDevice returned no device")?;
 
             let dxgi: IDXGIDevice = device.cast().map_err(|e| format!("no IDXGIDevice: {e}"))?;
+            let priority = raise_gpu_priority(&dxgi);
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
                 .map_err(|e| format!("CreateDXGIFactory2 failed: {e}"))?;
             let composition: IDCompositionDevice = DCompositionCreateDevice(&dxgi)
@@ -136,6 +164,7 @@ impl Gpu {
                 composition,
                 kit: Kit::new(dc)?,
                 feature_level,
+                priority,
             })
         }
     }

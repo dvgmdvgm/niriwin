@@ -223,9 +223,9 @@ enum Command {
 /// Bring the GPU up and start the renderer. Blocks until the device is known to exist,
 /// because a manager that cannot animate must fail at startup and not at the first
 /// scroll (user story 53).
-pub fn start(dir: PathBuf) -> Result<(), String> {
+pub fn start(dir: PathBuf) -> Result<String, String> {
     overlay::note_main_thread();
-    let (tx, rx) = mpsc::channel::<Result<(), String>>();
+    let (tx, rx) = mpsc::channel::<Result<String, String>>();
     std::thread::spawn(move || render_thread(dir, tx));
     rx.recv()
         .unwrap_or_else(|_| Err("the renderer thread died during start-up".into()))
@@ -761,7 +761,7 @@ struct StripWin {
     fresh: bool,
 }
 
-fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<(), String>>) {
+fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
     // The queue first, then the address of it - `PostThreadMessageW` fails on a thread
     // that has never called a message function, so a doorbell published before the
     // queue exists is a doorbell that rings into nothing (the watchdog's own prologue,
@@ -771,7 +771,7 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<(), String>>) {
     RENDER_TID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     let gpu = match Gpu::create(&dir) {
         Ok(g) => {
-            let _ = tx.send(Ok(()));
+            let _ = tx.send(Ok(g.priority.clone()));
             g
         }
         Err(e) => {

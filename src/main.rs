@@ -91,11 +91,13 @@ fn main() {
     // (user story 53). There is no WARP fallback anywhere in the program.
     // Before the first overlay exists, so no ring of ours lies on the pixels it reads.
     log.line(&format!("window corners: {}", corners::sense()));
-    if let Err(e) = curtain::start(dir.clone()) {
-        log.line(&format!("gpu: no hardware D3D11 device: {e}"));
-        gpu::refuse_to_start(&dir, &e);
+    match curtain::start(dir.clone()) {
+        Ok(priority) => log.line(&format!("gpu: hardware D3D11 + DirectComposition up; renderer thread running; {priority}")),
+        Err(e) => {
+            log.line(&format!("gpu: no hardware D3D11 device: {e}"));
+            gpu::refuse_to_start(&dir, &e);
+        }
     }
-    log.line("gpu: hardware D3D11 + DirectComposition up; renderer thread running");
 
     // The safety net, before a single window is moved: the watchdog that brings
     // everything back if we die, the window that hears the session end, and one
