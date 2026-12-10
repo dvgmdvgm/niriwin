@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "niriwin"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "i-slint-backend-testing",
  "i-slint-core",

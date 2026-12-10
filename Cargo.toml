@@ -1,6 +1,6 @@
 ﻿[package]
 name = "niriwin"
-version = "0.4.0"
+version = "0.4.1"
 license = "MIT"
 description = "A scrollable-strip window manager for Windows, in the model of niri."
 edition = "2021"
