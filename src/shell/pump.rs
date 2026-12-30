@@ -14,8 +14,10 @@ use std::path::PathBuf;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowRect, EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND,
+    GetCursorPos, GetForegroundWindow, GetWindowRect, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
     EVENT_SYSTEM_MOVESIZESTART,
 };
@@ -85,6 +87,11 @@ pub fn run(mut log: log::Log, dir: PathBuf) {
         curtains_moving: HashSet::new(),
         deferred_checks: BTreeSet::new(),
         pending_hides: Vec::new(),
+        strays: HashMap::new(),
+        foreign: HashMap::new(),
+        round: 0,
+        calm: 0,
+        touched: 0,
     };
     // Before the first observation: a strip read after adoption had already run would
     // be a second authority over it (ticket 35). A file here means the previous process
@@ -125,6 +132,15 @@ struct Pump {
     /// one per identity) - the configurator's "catches N open windows". Kept here so a
     /// publish never enumerates.
     windows: Vec<Identity>,
+    /// The windows the model has nothing to do with, as the last full read left them: how each looked at a
+    /// glance, and what [`Pump::windows`] lists it as. Emptied when the rules may have changed.
+    foreign: HashMap<WindowId, (win::Glance, Option<Identity>)>,
+    /// Which of [`FULL_EVERY`] rescans this one is.
+    round: u64,
+    /// The rescan's ticks since something happened ([`rescan_due`]): an event of a window, or a hand on the
+    /// keyboard or the mouse, whose last touch is beside it (`GetLastInputInfo`).
+    calm: u32,
+    touched: u32,
     /// The window that held the foreground as of the last foreground event we let
     /// through - what `hold-focus` hands it back to.
     foreground: Option<WindowId>,
@@ -174,6 +190,43 @@ struct Pump {
     deferred_checks: BTreeSet<WindowId>,
     /// Windows asked *hidden* whose drag picture is not on screen yet, with when they were asked.
     pending_hides: Vec<(WindowId, std::time::Instant)>,
+    /// Parked windows seen on a monitor, and whether the log has been told
+    /// ([`Pump::trip_strays`]).
+    strays: HashMap<WindowId, bool>,
+}
+
+/// A foreign window that looks the same is read in full once in this many rescans: what a glance does
+/// not show - a title, a cloak, a place - and no event told of is repaired by then. Every other window
+/// is read each time.
+const FULL_EVERY: u64 = 8;
+
+/// How many ticks of the rescan a desk has to be calm for before some are let go by, and which are not.
+const CALM_AFTER: u32 = 5;
+const CALM_EVERY: u32 = 3;
+
+/// **Whether this second has its rescan.** It is there for an event that was lost; where none was heard and
+/// no one touched anything for [`CALM_AFTER`] seconds, one second in [`CALM_EVERY`] will do. The first event
+/// or touch has it every second again.
+fn rescan_due(calm: u32) -> bool {
+    calm <= CALM_AFTER || calm.is_multiple_of(CALM_EVERY)
+}
+
+/// Whether an event about a window may have more behind it: not the title of any, nor the place of one the
+/// model has nothing to do with - a player's clock, a page that moves its parts.
+fn stirs(event: u32, foreign: bool) -> bool {
+    !(event == EVENT_OBJECT_NAMECHANGE || event == EVENT_OBJECT_LOCATIONCHANGE && foreign)
+}
+
+/// When a hand last touched the keyboard or the mouse, the system's own tick.
+fn last_touch() -> u32 {
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let _ = unsafe { GetLastInputInfo(&mut i) };
+    i.dwTime
+}
+
+/// Whether it is `id`'s turn: the windows take turns, so no rescan pays for all of them.
+fn full_read_due(id: WindowId, round: u64) -> bool {
+    (id.0 / 2).wrapping_add(round).is_multiple_of(FULL_EVERY)
 }
 
 /// How long a scan may take before the mode gives up on it (R7, Q11).
@@ -309,11 +362,17 @@ impl Pump {
         if !was_ours {
             // Waking is a full rescan, never a replay: nothing was recorded while
             // dormant, because nothing happened that the program authored (issue 14).
+            self.foreign.clear();
             self.rescan(now);
         }
 
         match tick {
             observe::Tick::Rescan => {
+                let touched = last_touch();
+                self.calm = if std::mem::replace(&mut self.touched, touched) == touched { self.calm + 1 } else { 0 };
+                if !rescan_due(self.calm) && !lifecycle::resync_asked() {
+                    return;
+                }
                 self.rescan(now);
                 self.watch_wallpaper();
                 self.watch_config(now);
@@ -429,6 +488,13 @@ impl Pump {
             }
             observe::Tick::Event { event, hwnd } => {
                 let id = win::window_id(hwnd);
+                // Something of it changed: the next rescan reads it in full.
+                self.foreign.remove(&id);
+                if stirs(event, self.layout.is_foreign(id)) {
+                    self.calm = 0;
+                }
+                // Where the pointer is as the window is born: `open-on-pointer-monitor` reads it.
+                self.layout.note_pointer_monitor(pointer_monitor());
                 match event {
                     // DESTROY is the only event that means "gone". HIDE and CLOAKED
                     // need no special case: re-running the predicates releases them.
@@ -806,6 +872,40 @@ impl Pump {
         self.desktop.ours()
     }
 
+    /// **The stray tripwire** (the ghost of 2026-12-10): a managed window the model parked
+    /// that stands on a monitor anyway, on two rescans running and with no curtain up -
+    /// under a curtain a held park stands on screen on purpose. One line per stray, with
+    /// what decides who let it through: the automaton's state and whether the park is held.
+    fn trip_strays(&mut self) {
+        if !self.curtains_up.is_empty() {
+            return;
+        }
+        let monitors: Vec<(Rect, bool)> = self.topology.iter().map(|m| (m.bounds, false)).collect();
+        let mut seen = HashMap::new();
+        for id in self.layout.managed_ids() {
+            let Some((state, target)) = self.layout.expectation(id) else { continue };
+            // A float's target is whatever the strip last asked of it: stale by design.
+            if state == crate::model::automaton::WindowState::Floating {
+                continue;
+            }
+            let Some(f) = win::frame_bounds(win::hwnd_of(id)) else { continue };
+            let frame = rect_of(f);
+            if !place::stray(&target, frame, &monitors) {
+                continue;
+            }
+            let told = self.strays.get(&id).copied();
+            if told == Some(false) {
+                let held = self.held.holds(id);
+                self.log.line(&format!(
+                    "stray   {} on screen at {frame:?}; model expects {target:?}, state {state:?}, held={held}",
+                    self.name(id)
+                ));
+            }
+            seen.insert(id, told.is_some());
+        }
+        self.strays = seen;
+    }
+
     /// The mandatory 1 s rescan: a full `EnumWindows` pass re-evaluating every window.
     /// It insures against lost events; it is not a substitute for them.
     fn rescan(&mut self, now: u64) {
@@ -820,9 +920,25 @@ impl Pump {
 
         let mut live: HashSet<WindowId> = HashSet::with_capacity(768);
         let mut listed: Vec<Identity> = Vec::new();
+        self.round += 1;
+        self.layout.note_pointer_monitor(pointer_monitor());
         for hwnd in win::top_level_windows() {
-            live.insert(win::window_id(hwnd));
+            let id = win::window_id(hwnd);
+            live.insert(id);
+            // Hundreds of tooltips and hidden helpers, the same every second: a glance says so.
+            let glance = self.reader.glance(hwnd);
+            let still = self.foreign.get(&id).filter(|f| f.0 == glance && hwnd != foreground && !full_read_due(id, self.round));
+            if let Some((_, open)) = still {
+                if let Some(i) = open.as_ref().filter(|i| !listed.contains(i)) {
+                    listed.push(i.clone());
+                }
+                continue;
+            }
             let seen = self.observed(hwnd, now);
+            match &seen {
+                Some(s) if self.layout.is_foreign(id) => self.foreign.insert(id, (glance, s.3.clone())),
+                _ => self.foreign.remove(&id),
+            };
             if hwnd == foreground {
                 outranked = seen.as_ref().is_some_and(|s| s.2);
             }
@@ -841,6 +957,7 @@ impl Pump {
         let gone: Vec<WindowId> = self.enumerated.difference(&live).copied().collect();
         for id in gone {
             self.identities.remove(&id);
+            self.foreign.remove(&id);
             self.dispatch(DomainEvent::WindowVanished { id, at_ms: now });
         }
         self.enumerated = live;
@@ -864,6 +981,8 @@ impl Pump {
         // this pass enumerated, so `outranked` is simply false, and the surface that
         // would have spoken is not on screen for anyone to read either way.
         tray::set_deaf(outranked, &mut self.log);
+
+        self.trip_strays();
 
         // The rescan is a tick too: an episode whose window went quiet must still be
         // checked, and the model has no clock of its own to notice.
@@ -933,6 +1052,7 @@ impl Pump {
             curtain::close(gone.id);
         }
         self.topology.clone_from(&descs);
+        mouse::set_screens(descs.iter().map(|m| m.bounds).collect());
         let desktop = descs
             .iter()
             .map(|m| m.bounds)
@@ -1042,8 +1162,6 @@ impl Pump {
         if self.held.holds(id) {
             return Some((monitor, has_owner, outranks_us, open));
         }
-        // Where the pointer is as the window is born: `open-on-pointer-monitor` reads it.
-        self.layout.note_pointer_monitor(pointer_monitor());
         self.dispatch(DomainEvent::WindowObserved {
             attrs,
             frame,
@@ -1057,6 +1175,10 @@ impl Pump {
     /// Feed one event, apply what comes back, and keep going while applying produces
     /// more events. This is the whole loop.
     fn dispatch(&mut self, event: DomainEvent) {
+        if matches!(event, DomainEvent::Configured { .. } | DomainEvent::Topology { .. }) {
+            // Every window is judged again by what changed, at the next rescan.
+            self.foreign.clear();
+        }
         let mut queue = VecDeque::from([event]);
         let mut steps = 0usize;
         while let Some(e) = queue.pop_front() {
@@ -1685,7 +1807,7 @@ impl Pump {
             SheetOut::Nothing => {}
             SheetOut::Show(s) => {
                 match self.layout.action_monitor_bounds() {
-                    Some(mon) => chord_sheet::show(&s, mon, &self.config.palette),
+                    Some(mon) => chord_sheet::show(&s, mon, &self.config.desk_palette()),
                     None => chord_sheet::hide(),
                 }
             }
@@ -1708,7 +1830,7 @@ impl Pump {
                     .map(|(r, l)| keytips::Badge { at: *r, text: l.clone(), typed: prefix.len(), centred: false })
                     .collect();
                 self.keytips.notice_until = None;
-                keytips::show(badges, &self.config.palette);
+                keytips::show(badges, &self.config.desk_palette());
             }
             keytip::Out::Click { target, right } => {
                 keytips::hide();
@@ -1718,7 +1840,7 @@ impl Pump {
                 }
             }
             keytip::Out::Empty => {
-                keytips::notice(self.keytips.window, &self.config.palette);
+                keytips::notice(self.keytips.window, &self.config.desk_palette());
                 self.keytips.notice_until = Some(now + KEYTIP_NOTICE_MS);
                 keytips::ring_in(KEYTIP_NOTICE_MS + TICK_SLACK_MS);
             }
@@ -1790,4 +1912,34 @@ fn bar_accent_from_wallpaper() {
 fn palette_from_wallpaper() {
     let palette = settings::palette_from_pixels(&config_ui::wallpaper_pixels());
     config_ui::post(configurator::Intent::ApplyPalette(palette));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_calm_desk_is_scanned_one_second_in_three_and_a_touched_one_every_second() {
+        assert!((0..=CALM_AFTER).all(rescan_due), "calm is not believed at once");
+        let hour = (CALM_AFTER + 1..3600).filter(|c| rescan_due(*c)).count();
+        assert_eq!(hour, 1198);
+        assert!((6..3600).all(|c| (c..c + CALM_EVERY).any(rescan_due)), "never more than three seconds blind");
+    }
+
+    #[test]
+    fn a_title_and_a_strangers_place_stir_nothing() {
+        assert!(!stirs(EVENT_OBJECT_NAMECHANGE, false) && !stirs(EVENT_OBJECT_LOCATIONCHANGE, true));
+        assert!(stirs(EVENT_OBJECT_LOCATIONCHANGE, false) && stirs(EVENT_SYSTEM_FOREGROUND, true));
+    }
+
+    #[test]
+    fn every_window_has_its_turn_and_no_rescan_has_them_all() {
+        let ids: Vec<WindowId> = (0..800).map(|i| WindowId(0x1_0000 + 2 * i)).collect();
+        for id in &ids {
+            assert_eq!((0..FULL_EVERY).filter(|r| full_read_due(*id, *r)).count(), 1);
+        }
+        for round in 0..FULL_EVERY {
+            assert_eq!(ids.iter().filter(|i| full_read_due(**i, round)).count(), 100);
+        }
+    }
 }

@@ -108,6 +108,7 @@ fn main() {
     niriwin::shell::seam::uncut_recorded();
     lifecycle::rescue_scan(&mut log);
 
+    niriwin::shell::swift_thread();
     // Everything from here is the event loop: domain events in, placement intents out.
     pump::run(log, dir);
 }

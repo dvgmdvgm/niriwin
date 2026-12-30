@@ -66,6 +66,7 @@ impl Layout {
     /// expressible otherwise, and a neighbouring screen left showing the strip would
     /// disagree with the picture the user is working in (issue 19).
     pub fn toggle_overview(&mut self, at_ms: u64) -> Vec<PlacementIntent> {
+        self.as_seen.clear();
         self.insert_hint = None; // closing hides the hint; opening starts with none
         if self.overview.open {
             self.close_overview(at_ms)

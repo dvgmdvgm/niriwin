@@ -637,8 +637,7 @@ impl Latch {
 }
 
 impl Applied {
-    /// The latched title verdict joins the live one; the live one's layer, if it named
-    /// one, comes first.
+    /// `l` joins what is already here; the layer already here, if one was named, comes first.
     pub fn fold(&mut self, l: Latch) {
         let mut live = Latch { exclude: self.exclude, floating: self.floating, inhibit_binds: self.inhibit_binds, sticky: self.sticky, hold_focus: self.hold_focus };
         live.merge(l);
@@ -734,7 +733,10 @@ pub fn evaluate(id: &Identity, rules: &[Rule]) -> Applied {
     for rule in rules.iter().filter(|r| r.matches(id)) {
         // A title rule's predicates wait to be latched (`Intake::latch`).
         if rule.reads_title() {
-            out.titled.merge(Latch::of(&rule.properties));
+            let mut said = Latch::of(&rule.properties);
+            // An earlier live rule already named the layer: first writer wins across both kinds.
+            said.floating = said.floating.filter(|_| out.floating.is_none());
+            out.titled.merge(said);
         } else {
             out.fold(Latch::of(&rule.properties));
         }

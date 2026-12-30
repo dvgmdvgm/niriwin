@@ -202,7 +202,8 @@ pub fn spread(cfg: &Config) {
     // brush the ring, the insertion seam and overview's landing marker are painted with is
     // ever made (ticket 25). Live, those brushes exist, and the setter writes every one of
     // them - the one hook the palette costs.
-    overlay::set_accent(cfg.palette.accent);
+    let desk = cfg.desk_palette();
+    overlay::set_accent(desk.accent);
     overlay::set_floating_ring(cfg.floating_ring);
     overlay::set_sticky_ring(cfg.sticky_ring);
     // The three movements' knobs, which reach the springs and nothing else: the model
@@ -210,11 +211,11 @@ pub fn spread(cfg: &Config) {
     motion::set_animations(&cfg.animations);
     // The tab strip wears three of the five now: the backdrop it is drawn on, the
     // accent under the active tab, and the plank's own hairline (ticket look/21).
-    tab_strip::set_colors(&cfg.palette);
+    tab_strip::set_colors(&desk);
     // Overview wears three more of the five - its backdrop, its labels and its two
     // hairlines - and, until ticket arch-5, wore compiled-in colours instead, which made
     // it the one surface a palette edit left in the old theme.
-    overview_ui::set_colors(&cfg.palette);
+    overview_ui::set_colors(&desk);
     clipboard::set_enabled(cfg.shelf.clipboard_history);
 
     // The top bar's switch, its height and the roles it paints with. At startup it lands

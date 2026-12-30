@@ -165,7 +165,7 @@ The presets are set with `width-cycle` in [Layout](./Configuration-Layout.md).
 
 ### System
 
-Nine more actions, none with a default chord. Each shows the on-screen display (a slider for volume and brightness, an on / off glyph for mute and night light, the track title for media). They can be bound to a chord here, and to a widget or an edge zone in the [Shell](./Configuration-Shell.md#zone-bindings).
+Ten more actions, none with a default chord. Each but `next-skin` shows the on-screen display (a slider for volume and brightness, an on / off glyph for mute and night light, the track title for media). They can be bound to a chord here, and to a widget or an edge zone in the [Shell](./Configuration-Shell.md#zone-bindings).
 
 | Action | Description |
 |---|---|
@@ -174,6 +174,7 @@ Nine more actions, none with a default chord. Each shows the on-screen display (
 | `brightness-up`, `brightness-down` | Change the brightness by `step` |
 | `toggle-night-light` | Switch Windows' own night light (Settings shows the same state) |
 | `media-play-pause`, `media-next`, `media-previous` | Drive the session the Media widget shows |
+| `next-skin` | The shell's next [skin](./Configuration-Shell.md#skins), round to the first |
 
 `close-window` and `minimize-window` act on whatever window Windows has in front, managed or not; the program may decline.
 

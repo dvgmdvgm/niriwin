@@ -5,24 +5,25 @@
 REM ----------------------------------------------------------------------
 REM  NiriWin -- one-click release build.
 REM
-REM  Builds in place: target\release\niriwin.exe, which is where the running
-REM  program already lives. NOTHING here deletes anything - no cargo clean,
-REM  no rd, no copy over data\. The folder target\release\data\ holds the
-REM  config, the icons, the log and the persistent strip; cargo only ever
-REM  replaces the exe, the pdb and the .d file beside it.
+REM  cargo builds into target\release\; the exe and its pdb are then copied
+REM  to dist\, which is where the program lives and runs. NOTHING here deletes
+REM  anything - no cargo clean, no rd, no copy over data\. The folder
+REM  dist\data\ holds the config, the icons, the log and the persistent strip.
 REM
-REM  A running NiriWin holds its own exe open, so cargo cannot write it. The
+REM  A running NiriWin holds its own exe open, so it cannot be replaced. The
 REM  script asks before stopping it and stops nothing unasked.
 REM
 REM  The Rust toolchain and the MSVC build tools must be on PATH; this
 REM  script installs nothing.
 REM
-REM  Usage:  build.bat   -- build, then start the freshly built exe
+REM  Usage:  build.bat   -- build, then start dist\niriwin.exe
 REM ----------------------------------------------------------------------
 
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
-set "EXE=%~dp0target\release\niriwin.exe"
+set "BUILT=%~dp0target\release"
+set "DIST=%~dp0dist"
+set "EXE=%DIST%\niriwin.exe"
 
 echo.
 echo ============================================================
@@ -61,7 +62,7 @@ tasklist /fi "imagename eq niriwin.exe" /nh 2>nul | find /i "niriwin.exe" >nul
 if not errorlevel 1 set "RUNNING=1"
 if defined RUNNING (
     echo.
-    echo [warn ] NiriWin is running; it holds target\release\niriwin.exe open.
+    echo [warn ] NiriWin is running; it holds its own exe open.
     set "ANSWER="
     set /p "ANSWER=Stop it and build? [Y/n]: "
     if /I "!ANSWER!"=="n" (
@@ -85,14 +86,33 @@ if errorlevel 1 (
     echo [build] BUILD FAILED.
     goto :fail
 )
-if not exist "%EXE%" (
-    echo [build] ERROR: cargo reported success but %EXE% is missing.
+if not exist "%BUILT%\niriwin.exe" (
+    echo [build] ERROR: cargo reported success but !BUILT!\niriwin.exe is missing.
     goto :fail
+)
+
+if not exist "%DIST%" mkdir "%DIST%"
+REM Up to 0.4.1 the program ran from target\release\. Its data\ moves over once.
+if not exist "%DIST%\data" if exist "%BUILT%\data" (
+    move "%BUILT%\data" "%DIST%\data" >nul
+    if errorlevel 1 (
+        echo [dist ] ERROR: could not move !BUILT!\data to !DIST!\data.
+        goto :fail
+    )
+    echo [dist ] moved target\release\data\ to dist\data\
+)
+REM The pdb goes along: with it a backtrace names file and line.
+for %%f in (niriwin.exe niriwin.pdb) do (
+    copy /y "%BUILT%\%%f" "%DIST%\" >nul
+    if errorlevel 1 (
+        echo [dist ] ERROR: could not copy %%f to !DIST!.
+        goto :fail
+    )
 )
 
 echo.
 for %%f in ("%EXE%") do echo [done ] %%~ff  %%~zf bytes  %%~tf
-if exist "%~dp0target\release\data\niriwin.toml" echo [keep ] target\release\data\ untouched - config, icons and log all still there
+if exist "%DIST%\data\niriwin.toml" echo [keep ] dist\data\ untouched - config, icons and log all still there
 
 REM A build that does not end with the new exe on screen is a build nobody asked for.
 echo [run  ] starting NiriWin

@@ -55,10 +55,11 @@ const DECAY: f32 = 0.85;
 enum Band {
     /// FFT bins `lo..hi`; the bar is the loudest of them.
     Bins(usize, usize),
-    /// A bar narrower than one bin: the windowed DTFT at its centre frequency, as cycles a sample.
+    /// A bar narrower than one bin: the windowed DTFT at its centre frequency, its cosines and
+    /// sines (the window in them) made once - a `sin_cos` a sample was most of the block's cost.
     /// shortcut: one block size for every bar, so below ~250 Hz a tone spreads over the bars
     /// its window's main lobe covers; use a longer block for the bass (as cava does) if that shows.
-    Centre(f32),
+    Centre(Vec<f32>, Vec<f32>),
 }
 
 pub struct Spectrum {
@@ -68,17 +69,41 @@ pub struct Spectrum {
     bars: Vec<f32>,
 }
 
+/// The sum of products over the shorter of the two, eight lanes at a time.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut sum = [0.0f32; 8];
+    for (x, y) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+        for i in 0..8 {
+            sum[i] += x[i] * y[i];
+        }
+    }
+    let rest = a.len().min(b.len()) / 8 * 8;
+    sum.iter().sum::<f32>() + a[rest..].iter().zip(&b[rest..]).map(|(x, y)| x * y).sum::<f32>()
+}
+
 impl Spectrum {
     /// `bars` bars over blocks of `size` samples (a power of two) at `rate` Hz.
     pub fn new(bars: usize, size: usize, rate: u32) -> Spectrum {
-        let window = (0..size).map(|i| 0.5 - 0.5 * (2.0 * PI * i as f32 / size as f32).cos()).collect();
+        let window: Vec<f32> = (0..size).map(|i| 0.5 - 0.5 * (2.0 * PI * i as f32 / size as f32).cos()).collect();
         let hz_per_bin = rate as f32 / size as f32;
         let edge = |i: usize| LOW_HZ * (HIGH_HZ / LOW_HZ).powf(i as f32 / bars as f32);
         let bands = (0..bars)
             .map(|i| {
                 let (lo, hi) = (edge(i) / hz_per_bin, edge(i + 1) / hz_per_bin);
                 let (a, b) = (lo.ceil() as usize, (hi.ceil() as usize).min(size / 2));
-                if a < b { Band::Bins(a, b) } else { Band::Centre((lo * hi).sqrt() / size as f32) }
+                if a < b {
+                    return Band::Bins(a, b);
+                }
+                let f = (lo * hi).sqrt() / size as f32;
+                let (cos, sin) = window
+                    .iter()
+                    .enumerate()
+                    .map(|(t, w)| {
+                        let (s, c) = (2.0 * PI * f * t as f32).sin_cos();
+                        (w * c, w * s)
+                    })
+                    .unzip();
+                Band::Centre(cos, sin)
             })
             .collect();
         Spectrum { size, window, bands, bars: vec![0.0; bars] }
@@ -89,7 +114,6 @@ impl Spectrum {
     pub fn levels(&self, mono: &[f32]) -> Vec<f32> {
         let n = self.size;
         let mut re: Vec<f32> = (0..n).map(|i| mono.get(i).copied().unwrap_or(0.0) * self.window[i]).collect();
-        let windowed = re.clone();
         let mut im = vec![0.0; n];
         fft(&mut re, &mut im);
         // A sine of amplitude `a` peaks at a * n / 4 under a Hann window.
@@ -97,17 +121,10 @@ impl Spectrum {
         let level = |mag: f32| ((20.0 * (mag * scale).log10() + FLOOR_DB) / FLOOR_DB).clamp(0.0, 1.0);
         self.bands
             .iter()
-            .map(|b| match *b {
-                Band::Bins(a, z) => level((a..z).map(|k| re[k].hypot(im[k])).fold(0.0, f32::max)),
-                Band::Centre(f) => {
-                    let (mut r, mut i) = (0.0f32, 0.0f32);
-                    for (t, x) in windowed.iter().enumerate() {
-                        let (s, c) = (2.0 * PI * f * t as f32).sin_cos();
-                        r += x * c;
-                        i -= x * s;
-                    }
-                    level(r.hypot(i))
-                }
+            .map(|b| match b {
+                // The loudest by its square: one root a bar instead of one a bin.
+                Band::Bins(a, z) => level((*a..*z).map(|k| re[k] * re[k] + im[k] * im[k]).fold(0.0, f32::max).sqrt()),
+                Band::Centre(cos, sin) => level(dot(mono, cos).hypot(dot(mono, sin))),
             })
             .collect()
     }

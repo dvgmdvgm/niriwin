@@ -443,6 +443,7 @@ fn log_overview(log: &mut log::Log) {
 
 /// The hook's own thread: install, pump, and reinstall forever.
 fn hook_thread(dir: PathBuf) {
+    crate::shell::swift_thread();
     let mut log = log::Log::open(&dir, "keyboard");
     let mut hook = install();
     log.line(&format!("keyboard hook installed ok={}", hook.is_some()));

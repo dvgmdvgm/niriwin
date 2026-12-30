@@ -1529,7 +1529,8 @@ fn a_reversal_mid_move_continues_from_the_current_camera_and_fade() {
     };
     let t = Some(tuning(1.0, 0.0));
     let mut open = CameraMove::new(cam(1.0), cam(0.3), 0.0, 1.0, t);
-    for _ in 0..6 {
+    // Two thirds of the way: a launched move is all but there, and slow, soon after.
+    for _ in 0..3 {
         open.step(0.016);
     }
     let (before, fade) = (open.camera(), open.fade());
@@ -4173,4 +4174,42 @@ fn a_carry_with_the_pointer_above_the_work_area_still_joins_the_column_under_it(
     };
     assert_eq!(at(4).0, at(1).0, "joined the column, not a column of its own");
     assert!(at(4).1 < at(1).1, "at the top slot");
+}
+
+/// **A veil over an always-on-top window is put down once and left there.** Its window counted as a floor to
+/// get under, the two were swapped on every event of the desktop (measured: 3 700 wake-ups a second).
+#[test]
+#[allow(non_snake_case)]
+fn a_veil_and_the_topmost_window_under_it_do_not_fight() {
+    use niriwin::model::seam_veil::{floor, on_floor};
+    let (BAR, VEIL, OTHER, PIP, APP) = (1isize, 2isize, 3isize, 4isize, 5isize);
+    // What `SetWindowPos(veil, after)` and then "the window goes back under its veil" do.
+    let pass = |z: &mut Vec<(isize, bool)>, veil: isize, window: isize, aside: &[isize]| {
+        let before = z.clone();
+        if !on_floor(z, veil, aside) {
+            let after = floor(z, aside);
+            z.retain(|w| w.0 != veil);
+            let i = after.map_or(0, |a| z.iter().position(|w| w.0 == a).unwrap() + 1);
+            z.insert(i, (veil, true));
+        }
+        let at = |z: &[(isize, bool)], h| z.iter().position(|w| w.0 == h).unwrap();
+        if z[at(z, window)].1 && at(z, window) < at(z, veil) {
+            let w = z.remove(at(z, window));
+            let i = at(z, veil) + 1;
+            z.insert(i, w);
+        }
+        *z != before
+    };
+    let aside = [VEIL, OTHER, PIP];
+    // Its own window under it, another crossing's veil anywhere: nothing to move.
+    let mut z = vec![(BAR, true), (VEIL, true), (OTHER, true), (PIP, true), (APP, false)];
+    assert!(!pass(&mut z, VEIL, PIP, &aside) && !pass(&mut z, OTHER, PIP, &aside));
+    // Over the bars, as a curtain leaves it: one move down, and that is all.
+    let mut z = vec![(VEIL, true), (PIP, true), (BAR, true), (APP, false)];
+    assert!(pass(&mut z, VEIL, PIP, &aside));
+    assert_eq!(z.iter().map(|w| w.0).collect::<Vec<_>>(), [BAR, VEIL, PIP, APP]);
+    assert!(!pass(&mut z, VEIL, PIP, &aside), "the second pass finds nothing to do");
+    // An ordinary window under the veil is no part of the band.
+    assert!(on_floor(&[(BAR, true), (VEIL, true), (APP, false)], VEIL, &aside));
+    assert!(!on_floor(&[(VEIL, true), (BAR, true), (APP, false)], VEIL, &aside));
 }

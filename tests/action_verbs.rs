@@ -234,7 +234,8 @@ fn twenty_one_new_verbs_bring_the_dictionary_to_forty_seven() {
     // `fullscreen-window` (fullscreen-strip) made it fifty-eight.
     // The shell-taskbar system verbs (volume, mute, brightness) made it sixty-three.
     // niri's consume-or-expel pair made it sixty-nine.
-    assert_eq!(names.len(), 69);
+    // `next-skin` (ADR 0019) made it seventy.
+    assert_eq!(names.len(), 70);
 
     let nullary = [
         "move-window-up",

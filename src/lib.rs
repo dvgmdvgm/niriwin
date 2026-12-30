@@ -10,3 +10,10 @@
 
 pub mod model;
 pub mod shell;
+
+// The shared file names this crate as the integration tests do.
+#[cfg(test)]
+extern crate self as niriwin;
+#[cfg(test)]
+#[path = "../tests/headless/mod.rs"]
+mod headless;

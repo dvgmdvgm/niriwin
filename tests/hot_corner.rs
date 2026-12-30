@@ -355,3 +355,33 @@ fn closing_overview_mid_pan_does_not_silence_the_corner_for_good() {
     b.at(TL);
     assert!(b.open(), "the corner works again after the session that held the pan closed");
 }
+
+/// **The hook tells of the moves by a corner alone** (and the first one away): the corner answers them as it
+/// would answer every move, and a hand crossing the desk wakes nobody.
+#[test]
+fn a_corner_told_only_of_the_moves_by_it_answers_the_same() {
+    use niriwin::model::layout::corner_hears;
+    let all = |c: &mut Config| c.hot_corners = Corners(0b1111);
+    let (mut every, mut told) = (Bench::new(all), Bench::new(all));
+    let screens = [Rect::new(0.0, 0.0, 1200.0, 900.0), Rect::new(1200.0, 0.0, 800.0, 600.0)];
+    // A walk of a hand between the corners, the seam, past the edges and the middle, in steps of 7 px.
+    let stops = [MID, TL, (-6.0, -6.0), (3.0, 2.0), TL, MID, (1199.0, 899.0), (1203.0, 905.0), MID, (1199.0, 0.0), (1200.0, 0.0), (1999.0, 0.0), (1990.0, 9.0), (1999.0, 0.0), MID, TL, (17.0, 17.0), TL];
+    let (mut last, mut woken, mut moves) = (true, 0, 0);
+    for leg in stops.windows(2) {
+        let (a, b) = (leg[0], leg[1]);
+        let n = ((b.0 - a.0).hypot(b.1 - a.1) / 7.0).ceil().max(1.0);
+        for i in 1..=n as i32 {
+            let k = i as f64 / n;
+            let p = if i as f64 == n { b } else { (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k) };
+            every.at(p);
+            let hears = corner_hears(p, &screens);
+            if std::mem::replace(&mut last, hears) || hears {
+                told.at(p);
+                woken += 1;
+            }
+            moves += 1;
+            assert_eq!(every.open(), told.open(), "at {p:?}");
+        }
+    }
+    assert!(woken * 5 < moves, "{woken} of {moves} moves woke the pump");
+}

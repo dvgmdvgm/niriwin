@@ -8,6 +8,7 @@
 //! # kind = "bar"               # retired: read, never written (the keys: model::shell_config)
 //!
 //! [frame]                       # logical pixels unless said
+//! skin = "amber"                # amber | glass | notch | drops | showcase | stickers | shade (crate::model::skin)
 //! rounding = 25                 # the hole's corner radius
 //! smoothing = 20
 //! scale = 1.0                   # every size of the frame, times the monitor's DPI
@@ -43,11 +44,12 @@
 
 use toml_edit::Item;
 
+use crate::model::skin::Skin;
 use crate::model::tray_place::{self, Tray};
 
 /// The `[frame]` keys that are the shell's own and keep their name under `[shell]`.
-pub const SHELL_WIDE: [&str; 12] = [
-    "rounding", "smoothing", "scale", "win-opens-launcher", "dangerous-actions", "hide-taskbar", "brightness-schedule",
+pub const SHELL_WIDE: [&str; 13] = [
+    "skin", "rounding", "smoothing", "scale", "win-opens-launcher", "dangerous-actions", "hide-taskbar", "brightness-schedule",
     "brightness-auto", "tray-pinned", "tray-hidden", "tray-order", "step",
 ];
 
@@ -82,6 +84,8 @@ pub const STEP: (f32, f32) = (1.0, 100.0);
 /// Everything `[frame]` says. Sizes are logical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameConfig {
+    /// What the shell is made of ([`crate::model::skin`]).
+    pub skin: Skin,
     pub rounding: f64,
     pub smoothing: f64,
     /// Multiplies every size of the frame (bands, bar, drawers, text) on top of the DPI.
@@ -118,6 +122,7 @@ pub struct FrameConfig {
 impl Default for FrameConfig {
     fn default() -> Self {
         FrameConfig {
+            skin: Skin::Amber,
             rounding: 25.0,
             smoothing: 20.0,
             scale: 1.0,
@@ -181,6 +186,7 @@ impl FrameConfig {
             return read;
         }
         match key {
+            "skin" => text.and_then(Skin::parse).map(|k| self.skin = k),
             "rounding" => num(ROUNDING).map(|n| self.rounding = n),
             "smoothing" => num(SMOOTHING).map(|n| self.smoothing = n),
             "scale" => num(SCALE).map(|n| self.scale = n),

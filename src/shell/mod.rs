@@ -4,6 +4,7 @@
 
 pub mod apps;
 pub mod backdrop;
+pub mod behind;
 pub mod appbars;
 pub mod bar;
 pub mod bar_data;
@@ -19,6 +20,7 @@ pub mod corner_flash;
 pub mod corners;
 pub mod curtain;
 pub mod desktop;
+pub mod dress;
 pub mod frame;
 pub mod gpu;
 pub mod icon_font;
@@ -44,6 +46,7 @@ pub mod place;
 pub mod pump;
 pub mod seam;
 pub mod shelf_panel;
+pub mod skin;
 pub mod sources;
 pub mod thumbnail;
 pub mod single_instance;
@@ -63,6 +66,33 @@ pub mod zorder;
 pub mod osd_hook;
 pub mod sysinfo;
 pub mod visualiser;
+
+/// **This thread answers the hand**: a hook (every key and every mouse move of the whole system waits
+/// for it), the pump, the renderer. Ahead of a busy desktop and never on the frugal cores.
+pub fn swift_thread() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    throttle(false);
+}
+
+/// **This thread only keeps a reading fresh**: the frugal cores at a frugal clock will do.
+pub fn quiet_thread() {
+    throttle(true);
+}
+
+fn throttle(on: bool) {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+    };
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if on { THREAD_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    // Refused by a Windows without it: the thread runs as it always did.
+    let _ = unsafe { SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state as *const _ as *const _, size_of_val(&state) as u32) };
+}
 
 /// **The shell's one "is anything moving" answer** for the bar and the frame together;
 /// the render loop adds its own tenants (curtain, overview) to it.

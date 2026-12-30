@@ -100,7 +100,7 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 /// turned off**: a bar of zero height stays a registered application bar, unlike the ring and the
 /// tab strip.
 fn top_thickness(cfg: &Config) -> u32 {
-    cfg.shell_settings().top_thickness()
+    cfg.worn().top_thickness()
 }
 /// Every colour below is kept in the order a person writes it, `0x00RRGGBB` - the new
 /// renderer's own order (`crate::shell::paint::Kit`), and there is no Win32 brush left on
@@ -153,6 +153,7 @@ impl Atom {
 
 /// What the mock draws from: the draft's own look, palette, colours and snapshot, in the order of the atoms.
 struct Draft {
+    skin: crate::model::skin::Skin,
     look: Look,
     palette: Palette,
     atoms: [u32; 8],
@@ -162,6 +163,11 @@ struct Draft {
 thread_local! {
     /// Set only while [`with_draft`] runs, on the render thread that paints the mock.
     static DRAFT: std::cell::RefCell<Option<Draft>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The skin of the draft being drawn on this thread, if one is.
+pub(crate) fn draft_skin() -> Option<crate::model::skin::Skin> {
+    DRAFT.with(|d| d.borrow().as_ref().map(|d| d.skin))
 }
 
 /// Whether the program can hear the keyboard, as the pump last measured it. Not in the
@@ -266,7 +272,7 @@ pub fn below(bounds: (i32, i32, i32, i32), scale: f64) -> (i32, i32, i32, i32) {
 pub fn configure(cfg: &Config) {
     use crate::model::shell_config::{EdgeState, Side, SIDES};
     // Every layout reads the resolved settings: the top edge is the bar.
-    let shell = cfg.shell_settings();
+    let shell = cfg.worn();
     let top = shell.edge(Side::Top);
     let enabled = top.state.is_on();
     let height = top_thickness(cfg);
@@ -282,11 +288,11 @@ pub fn configure(cfg: &Config) {
     *lock(&CONFIG) = Some(cfg.clone());
     // The bar is the top edge's widgets.
     let widgets: Vec<_> = if top.state == EdgeState::Band { top.widgets.clone() } else { Vec::new() };
-    *lock(&LOOK) = Some(Look { style: cfg.bar_style.clone(), colours, widgets: widgets.clone() });
+    *lock(&LOOK) = Some(Look { style: cfg.frame.skin.dress(&cfg.bar_style), colours, widgets: widgets.clone() });
     // The readings these widgets show are gathered while they are on the bar, and only then.
     crate::shell::bar_data::want(data_groups(&widgets));
     let a = &cfg.animations;
-    crate::shell::bar_panel::set_config_facts(a.strip.enabled && a.workspace.enabled && a.overview.enabled, cfg.bar_preset);
+    crate::shell::bar_panel::set_config_facts(a.strip.enabled && a.workspace.enabled && a.overview.enabled, cfg.bar_preset, cfg.frame.skin);
 
     // **Live application** (ticket 41), and nothing at all before the first [`sync`].
     if !SYNCED.load(Ordering::Relaxed) {
@@ -312,15 +318,47 @@ pub fn configure(cfg: &Config) {
 /// accent that lands meanwhile is never lost.
 pub(crate) fn with_draft<R>(cfg: &Config, shell: &crate::model::shell_config::ShellSettings, sample: BarSnapshot, f: impl FnOnce() -> R) -> R {
     use crate::model::shell_config::{EdgeState, Side};
-    let t = crate::model::shell_palette::resolve(cfg, *lock(&WALLPAPER_ACCENT));
+    let t = tokens(cfg);
     let top = shell.edge(Side::Top);
     let widgets = if top.state == EdgeState::Band { top.widgets.clone() } else { Vec::new() };
     let atoms = [t.background, t.foreground, t.accent, t.muted, t.quiet, t.alarm, t.stroke, t.surface];
-    let look = Look { style: cfg.bar_style.clone(), colours: t.colours(), widgets };
-    DRAFT.with(|d| *d.borrow_mut() = Some(Draft { look, palette: cfg.palette.clone(), atoms, sample }));
+    let look = Look { style: cfg.frame.skin.dress(&cfg.bar_style), colours: t.colours(), widgets };
+    DRAFT.with(|d| *d.borrow_mut() = Some(Draft { skin: cfg.frame.skin, look, palette: cfg.palette.clone(), atoms, sample }));
     let out = f();
     DRAFT.with(|d| *d.borrow_mut() = None);
     out
+}
+
+/// The shell's tokens as they are now: on Stickers' night page the paper is dark and the ink light.
+fn tokens(cfg: &Config) -> crate::model::shell_palette::Tokens {
+    let t = crate::model::shell_palette::resolve(cfg, *lock(&WALLPAPER_ACCENT));
+    if cfg.frame.skin != crate::model::skin::Skin::Stickers {
+        return t;
+    }
+    let c = crate::shell::frame::look::colours_now(cfg.frame.skin);
+    crate::model::shell_palette::Tokens {
+        background: c.ground,
+        foreground: c.ink,
+        accent: c.accent,
+        on_accent: c.on,
+        quiet: c.dim,
+        surface: mix(c.ground, c.ink, 0.08),
+        stroke: mix(c.ground, c.ink, 0.16),
+        muted: mix(c.ground, c.ink, 0.28),
+        ..t
+    }
+}
+
+/// The page was turned to night or back: the tokens again, and a frame.
+pub fn turn_page() {
+    let Some(cfg) = lock(&CONFIG).clone() else { return };
+    let colours = apply_tokens(&cfg);
+    if let Some(l) = lock(&LOOK).as_mut() {
+        l.colours = colours;
+    }
+    // The strips over tabbed columns are pages of the same book.
+    crate::shell::curtain::strip_paint();
+    crate::shell::frame::repaint_all();
 }
 
 /// The config the look was last resolved from, so a new wallpaper accent can resolve it again.
@@ -330,7 +368,7 @@ static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 /// ([`crate::model::shell_palette::resolve`]) stored under the tokens' own names. Returns the
 /// painters' colour roles.
 fn apply_tokens(cfg: &Config) -> Colours {
-    let t = crate::model::shell_palette::resolve(cfg, *lock(&WALLPAPER_ACCENT));
+    let t = tokens(cfg);
     for (atom, token) in [
         (&BACKGROUND, t.background),
         (&FOREGROUND, t.foreground),
@@ -373,6 +411,19 @@ pub fn repaint_all() {
     for monitor in monitors() {
         crate::shell::curtain::bar_paint(monitor);
     }
+}
+
+/// Whether the bands look different with `b` than with `a`. A shell of its own draws the readings its own way:
+/// any of them counts.
+pub(crate) fn draws_apart(a: &crate::shell::bar_data::Data, b: &crate::shell::bar_data::Data) -> bool {
+    let Some(cfg) = lock(&CONFIG).clone() else { return true };
+    if cfg.frame.skin.own() {
+        return true;
+    }
+    let shell = cfg.worn();
+    let edges = crate::model::shell_config::SIDES.into_iter().map(|s| shell.edge(s)).filter(|e| e.state.is_on());
+    let kinds: Vec<WKind> = edges.flat_map(|e| &e.widgets).filter(|w| w.enabled).map(|w| w.kind).collect();
+    crate::shell::bar_data::drawn(a, kinds.iter().copied()) != crate::shell::bar_data::drawn(b, kinds.iter().copied())
 }
 
 /// The groups of readings a widget list shows.
@@ -497,6 +548,10 @@ pub fn tick(crossed: bool) {
         return;
     }
     preset::tick_clock();
+    // Stickers turns its page by the clock.
+    if crate::shell::bar_panel::skin() == crate::model::skin::Skin::Stickers && BACKGROUND.load() != crate::shell::dress::now().c.ground {
+        turn_page();
+    }
     for monitor in monitors() {
         crate::shell::curtain::bar_paint(monitor);
     }
@@ -963,7 +1018,8 @@ fn hover_leave(hwnd: HWND) {
 
 /// The monitors whose bar is drawn on the frame's picture.
 pub(crate) fn hosted_monitors() -> Vec<MonitorId> {
-    monitors()
+    // An edge's widgets move with the top edge off too.
+    crate::shell::frame::monitors()
 }
 
 // -------------------------------------------------------------------------------------

@@ -16,6 +16,7 @@ use crate::model::bar_widgets::{self as bw, Confirm, Panel};
 use crate::model::drawers::Kind;
 use crate::model::ids::MonitorId;
 use crate::model::shell_config::Side;
+use crate::model::skin::{Skin, SKINS};
 use crate::shell::bar_data::{self, Group};
 use crate::shell::frame::panels::Ctl;
 use crate::shell::{frame, overlay};
@@ -25,6 +26,7 @@ static CONFIRM: Mutex<Confirm> = Mutex::new(Confirm::new());
 static MONTH_STEP: AtomicI32 = AtomicI32::new(0);
 static ANIMATIONS_ON: AtomicBool = AtomicBool::new(true);
 static PRESET: AtomicU32 = AtomicU32::new(0);
+static SKIN: AtomicU32 = AtomicU32::new(0);
 
 /// The drawer a widget's panel is.
 pub fn kind_of(p: Panel) -> Kind {
@@ -90,7 +92,8 @@ pub fn changed() {
 }
 
 /// The facts the actions page shows that come from the config.
-pub fn set_config_facts(animations_on: bool, preset: bs::Preset) {
+pub fn set_config_facts(animations_on: bool, preset: bs::Preset, skin: Skin) {
+    SKIN.store(skin as u32, Ordering::Relaxed);
     ANIMATIONS_ON.store(animations_on, Ordering::Relaxed);
     PRESET.store(preset as u32, Ordering::Relaxed);
 }
@@ -101,6 +104,14 @@ pub fn animations_on() -> bool {
 
 pub fn preset() -> usize {
     PRESET.load(Ordering::Relaxed) as usize
+}
+
+/// The skin that is worn; on the thread drawing the configurator's picture, the draft's.
+pub fn skin() -> Skin {
+    if let Some(k) = crate::shell::bar::draft_skin() {
+        return k;
+    }
+    SKINS[SKIN.load(Ordering::Relaxed) as usize]
 }
 
 pub fn month_step() -> i32 {
@@ -165,6 +176,11 @@ pub fn act(what: Ctl) {
         Ctl::Preset(i) => {
             if let Some(p) = bs::PRESETS.get(i as usize) {
                 crate::shell::config_ui::post(Intent::Edit("bar.preset", Value::Chosen(p.word())));
+            }
+        }
+        Ctl::Skin(i) => {
+            if let Some(k) = SKINS.get(i as usize) {
+                frame::choose_skin(*k);
             }
         }
         _ => {}

@@ -16,6 +16,8 @@ It opens at 50 % zoom; change that with `overview-zoom` in [Layout](./Configurat
 The workspace each monitor is showing is live; the others show their last frame.
 While the overview is open no real window moves: your edits are applied in one go when it closes.
 
+It is drawn in the look of the [skin](./Configuration-Shell.md#skins) that is on.
+
 ## Keyboard
 
 | Keys | Action |

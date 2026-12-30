@@ -27,9 +27,9 @@ use std::time::Duration;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, GENERIC_READ, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, GENERIC_READ, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
-use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_DESKTOP};
+use windows::Win32::Graphics::Gdi::{GetSysColor, MonitorFromPoint, COLOR_DESKTOP, MONITOR_DEFAULTTONULL};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
     WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
@@ -38,10 +38,10 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPRO
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SystemParametersInfoW, SPI_GETDESKWALLPAPER,
-    SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE,
+    SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY,
 };
 
 use crate::model::config::{self, Config};
@@ -59,7 +59,8 @@ use crate::shell::{icon_font, icons, keyboard, log, overlay, ui_thread};
 pub fn show(ui: &ConfigWindow, snap: &Snapshot) {
     let cfg = &snap.config;
     // What the window wears - a hovered palette tile's colours while one is hovered.
-    let pal = &snap.palette;
+    // It is one of the shell's own surfaces: it wears what they wear.
+    let pal = &cfg.frame.skin.window_palette(&snap.palette);
     let theme = ui.global::<Theme>();
     theme.set_alarm(rgb(pal.alarm));
     theme.set_background(rgb(pal.background));
@@ -427,6 +428,7 @@ fn rules(ui: &ConfigWindow, snap: &Snapshot) {
     }
     sync(ui.get_rule_conditions(), conditions, |m| ui.set_rule_conditions(m));
     sync(ui.get_rule_any_of(), data(&p.any_of), |m| ui.set_rule_any_of(m));
+    let shown = ui.get_rule_exceptions();
     let exceptions = p
         .exceptions
         .iter()
@@ -450,21 +452,21 @@ fn rules(ui: &ConfigWindow, snap: &Snapshot) {
             if usize::try_from(ui.get_exception_drafting()).is_ok_and(|d| d == xi) {
                 conditions.push(ui.get_exception_draft());
             }
+            // Models compare by pointer: a fresh one would rebuild the card, and a focused field in it.
+            let old = shown.row_data(xi).unwrap_or_default();
             ExceptionData {
-                addable: ModelRc::new(VecModel::from(
-                    rule_editor::exception_effects_available(cfg, &snap.outputs, rule, exception).into_iter().map(entry).collect::<Vec<_>>(),
-                )),
-                conditions: ModelRc::new(VecModel::from(conditions)),
-                any_of: ModelRc::new(VecModel::from(data(&x.any_of))),
-                effects: ModelRc::new(VecModel::from(effects)),
-                choices: effect_choices(snap, &x.shown),
+                addable: kept(old.addable, rule_editor::exception_effects_available(cfg, &snap.outputs, rule, exception).into_iter().map(entry).collect()),
+                conditions: kept(old.conditions, conditions),
+                any_of: kept(old.any_of, data(&x.any_of)),
+                effects: kept(old.effects, effects),
+                choices: kept_choices(old.choices, effect_choices(snap, &x.shown)),
                 note: x.note.as_str().into(),
                 alone: x.alone.as_deref().unwrap_or("").into(),
                 hint: x.hint.unwrap_or("").into(),
             }
         })
         .collect();
-    sync(ui.get_rule_exceptions(), exceptions, |m| ui.set_rule_exceptions(m));
+    sync(shown, exceptions, |m| ui.set_rule_exceptions(m));
 }
 
 /// **What an effect's controls show** for these properties - the rule's own, or an exception's with
@@ -498,6 +500,21 @@ fn effect_choices(snap: &Snapshot, props: &rules::Properties) -> EffectChoices {
             min: i32::from(config::OPACITY.0),
             max: i32::from(config::OPACITY.1),
         },
+    }
+}
+
+/// `new` on the lists `old` already holds, so choices that did not change compare equal.
+fn kept_choices(old: EffectChoices, new: EffectChoices) -> EffectChoices {
+    let choice = |old: ChoiceData, new: ChoiceData| ChoiceData { options: kept(old.options, new.options.iter().collect()), ..new };
+    EffectChoices {
+        workspace: choice(old.workspace, new.workspace),
+        monitor: choice(old.monitor, new.monitor),
+        width: choice(old.width, new.width),
+        column: choice(old.column, new.column),
+        corners: choice(old.corners, new.corners),
+        float: kept(old.float, new.float.iter().collect()),
+        anchor: choice(old.anchor, new.anchor),
+        ..new
     }
 }
 
@@ -1036,6 +1053,7 @@ pub fn wire(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
     ui.window().on_close_requested(move || {
         keyboard::set_ours_foreground(false);
         send(Intent::Closed);
+        retire();
         CloseRequestResponse::HideWindow
     });
 }
@@ -1281,7 +1299,7 @@ pub fn set_preview_image(ui: &ConfigWindow, target: Target, w: u32, h: u32, bgra
 /// Ask the painter for the mock of the draft, when what it draws has changed. `here` keeps the
 /// widgets of the monitor the page shows.
 fn mock_request(ui: &ConfigWindow, cfg: &Config, here: &dyn Fn(&crate::model::bar_widgets::Widget) -> bool) {
-    let mut shell = cfg.shell_settings();
+    let mut shell = cfg.worn();
     shell.edges.iter_mut().for_each(|e| e.widgets.retain(|w| here(w)));
     // The monitor the page shows (the primary one for "All"), drawn at the displayed width times the window's scale.
     let sizes = BAR_SIZES.with(|b| b.borrow().clone());
@@ -1888,8 +1906,9 @@ fn shell_tab(ui: &ConfigWindow, snap: &Snapshot) {
             DrawerData {
                 name: (*name).into(),
                 label: row.label.into(),
-                note: row.note.into(),
-                on: d.on,
+                note: if d.own { "Opens in this shell's own form. Put it on an edge to have it come out of there.".into() } else { row.note.into() },
+                // In the shell's own form it stands on no edge: it is there to be put on one.
+                on: d.on && !d.own,
                 edge: d.edge as i32,
                 zone: d.zone as i32,
                 hovers: matches!(*name, "dashboard" | "osd" | "utilities"),
@@ -1909,6 +1928,7 @@ fn shell_tab(ui: &ConfigWindow, snap: &Snapshot) {
     sync(ui.get_shell_knobs(), shell, |m| ui.set_shell_knobs(m));
     sync(ui.get_behaviour_knobs(), knobs(settings::BEHAVIOUR, cfg), |m| ui.set_behaviour_knobs(m));
     ui.set_frame_units(choice_index("frame.units", cfg));
+    ui.set_frame_skin(choice_index("frame.skin", cfg));
     ui.set_weather_location(cfg.frame.weather_location.as_str().into());
     ui.set_avatar(cfg.frame.avatar.as_str().into());
     show_tray(ui, cfg, &crate::shell::tray_host::icons());
@@ -2085,6 +2105,14 @@ fn sync<T: Clone + PartialEq + 'static>(old: ModelRc<T>, rows: Vec<T>, set: impl
     }
 }
 
+/// [`sync`] for a list inside a row: `old` itself, brought up to `rows`, or a new list when
+/// a row came or went.
+fn kept<T: Clone + PartialEq + 'static>(old: ModelRc<T>, rows: Vec<T>) -> ModelRc<T> {
+    let mut list = old.clone();
+    sync(old, rows, |m| list = m);
+    list
+}
+
 fn strings(list: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(list.into_iter().map(SharedString::from).collect::<Vec<_>>()))
 }
@@ -2129,11 +2157,43 @@ fn hide(ui: &ConfigWindow) {
     // a flag left standing would kill every chord in the program.
     keyboard::set_ours_foreground(false);
     let _ = ui.hide();
+    retire();
+}
+
+/// Where the window was left: its tab, its place and size, whether it filled the screen.
+type Left = (i32, slint::PhysicalPosition, slint::PhysicalSize, bool);
+
+/// **A closed window is taken down, not kept hidden**: Slint goes on running a hidden window's timers and
+/// asking for frames no one paints - 300 wake-ups a second for as long as the program ran, measured after
+/// one look at the Shelf page - and its tree is tens of megabytes. Nothing is lost: what is edited lives in
+/// the session, on the pump. On the loop's next turn, for a caller stands in one of its callbacks.
+fn retire() {
+    slint::Timer::single_shot(Duration::ZERO, || {
+        let gone = UI.with(|slot| slot.borrow_mut().take_if(|ui| !ui.window().is_visible()));
+        let Some(ui) = gone else { return };
+        READY.store(false, Ordering::SeqCst);
+        OWNER.store(0, Ordering::SeqCst);
+        SHOWN.with(|s| *s.borrow_mut() = None);
+        PAINTER.with(|p| *p.borrow_mut() = None);
+        let w = ui.window();
+        LEFT.set(Some((ui.get_tab(), w.position(), w.size(), w.is_maximized())));
+    });
+}
+
+/// A window made again stands where the last one was left, if a monitor is still there.
+fn stand_as_left(ui: &ConfigWindow) {
+    let Some((tab, at, size, maximized)) = LEFT.get() else { return };
+    ui.set_tab(tab);
+    if maximized {
+        ui.window().set_maximized(true);
+    } else if !unsafe { MonitorFromPoint(POINT { x: at.x + size.width as i32 / 2, y: at.y + 16 }, MONITOR_DEFAULTTONULL) }.is_invalid() {
+        ui.window().set_size(size);
+        ui.window().set_position(at);
+    }
 }
 
 // ------------------------------------------------------------------------- the thread
 
-static STARTED: AtomicBool = AtomicBool::new(false);
 /// Raised once the window exists and [`publish`] may post into its event loop.
 static READY: AtomicBool = AtomicBool::new(false);
 /// The newest snapshot. The UI thread reads it on start and on every post, so a
@@ -2148,20 +2208,16 @@ thread_local! {
     /// so it is computed against the records exactly as the model sent them - a slot the
     /// file left unsaid stays unsaid, a monitor not connected stays named.
     static SHOWN: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
+    static LEFT: std::cell::Cell<Option<Left>> = const { std::cell::Cell::new(None) };
 }
 
 /// **Open the window, or bring it forward.** Called from the tray on the pump thread.
-/// The first call has the shared UI thread ([`ui_thread`]) make the window; every later
-/// one posts a bring-forward to it.
+/// The shared UI thread ([`ui_thread`]) makes the window, unless it is up.
 pub fn open() -> bool {
-    if STARTED.swap(true, Ordering::SeqCst) {
-        return ui_thread::post(bring_forward);
-    }
-    let posted = ui_thread::post(create);
-    if !posted {
-        STARTED.store(false, Ordering::SeqCst);
-    }
-    posted
+    ui_thread::post(|| match UI.with(|slot| slot.borrow().is_some()) {
+        true => bring_forward(),
+        false => create(),
+    })
 }
 
 /// **Pump -> UI.** Called after every applied intent, and once at startup.
@@ -2190,12 +2246,12 @@ fn create() {
         Err(e) => {
             log::Log::open(&log::data_dir(), "manager")
                 .line(&format!("configurator: window not created ({e})"));
-            STARTED.store(false, Ordering::SeqCst);
             return;
         }
     };
     wire(&ui, post);
     install_mock_painter();
+    stand_as_left(&ui);
     UI.with(|slot| *slot.borrow_mut() = Some(ui));
     READY.store(true, Ordering::SeqCst);
     refresh();
@@ -2264,6 +2320,9 @@ unsafe extern "system" fn on_message(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(on_message), 1) };
+    }
     if msg == WM_ACTIVATE {
         keyboard::set_ours_foreground((w.0 & 0xFFFF) as u32 != WA_INACTIVE);
     }

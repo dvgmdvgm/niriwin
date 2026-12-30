@@ -209,7 +209,7 @@ fn each_key_sits_on_the_card_of_the_section_map_under_its_old_id() {
         (MOUSE, vec!["mouse.mod", "mouse.px-per-unit", "experimental.native-resize"]),
         (KEYBOARD, vec!["keyboard.keytip-alphabet", "keyboard.chord-sheet", "keyboard.mask-vk"]),
         (CONTENT_DRAG, vec!["content-drag.keyboard", "content-drag.guess", "content-drag.hold-ms"]),
-        (SHELL, vec!["frame.scale"]),
+        (SHELL, vec!["frame.skin", "frame.scale"]),
         (
             FRAME,
             vec!["frame.rounding", "frame.smoothing"],

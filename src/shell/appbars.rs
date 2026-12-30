@@ -193,7 +193,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The config, applied: the layout's edges become registrations at once if the shell is running.
 pub fn configure(cfg: &Config) {
     // Every layout is the resolved settings; the Frame's bands are drawn at `[frame] scale`.
-    let s = cfg.shell_settings();
+    let s = cfg.worn();
     let new = Some((s.clone(), cfg.frame.scale as f32));
     let changed = std::mem::replace(&mut *lock(&SETTINGS), new.clone()) != new;
     if changed && STARTED.load(Ordering::Relaxed) {
@@ -253,6 +253,27 @@ pub fn answered(monitor: MonitorId, side: Side) -> Option<Rc> {
 /// `work` of `monitor` pulled clear of the bands registered there now.
 pub fn clear(monitor: MonitorId, work: Rc) -> Rc {
     clear_of(lock(&ANSWERS).iter().filter(|a| a.0 == monitor).map(|a| (a.1, a.2)), work)
+}
+
+/// `work` (x, y, w, h) and the bands of ours that stand against it, one whole; another program's bar or
+/// the taskbar beside them is no part of it.
+pub fn with_bands(monitor: MonitorId, work: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let bands: Vec<(Side, Rc)> = lock(&ANSWERS).iter().filter(|a| a.0 == monitor).map(|a| (a.1, a.2)).collect();
+    grown(&bands, work)
+}
+
+fn grown(bands: &[(Side, Rc)], (x, y, w, h): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let (mut l, mut t, mut r, mut b) = (x, y, x + w, y + h);
+    for &(side, a) in bands {
+        match side {
+            Side::Top if a.3 == y => t = a.1,
+            Side::Bottom if a.1 == y + h => b = a.3,
+            Side::Left if a.2 == x => l = a.0,
+            Side::Right if a.0 == x + w => r = a.2,
+            _ => {}
+        }
+    }
+    (l, t, r - l, b - t)
 }
 
 /// Every registration given back (exit): the work area returns.
@@ -367,4 +388,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 
 fn explorer() -> isize {
     crate::shell::taskbar::explorer_tray().map_or(0, |h| h.0 as isize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grown, Side};
+
+    #[test]
+    fn a_work_area_is_grown_by_our_bands_and_by_nobody_elses() {
+        let work = (4, 38, 2552, 1322);
+        let bands = [(Side::Top, (0, 0, 2560, 38)), (Side::Left, (0, 0, 4, 1440)), (Side::Right, (2556, 0, 2560, 1440)), (Side::Bottom, (0, 1360, 2560, 1398))];
+        // The taskbar under the bottom band stays out.
+        assert_eq!(grown(&bands, work), (0, 0, 2560, 1398));
+        assert_eq!(grown(&[], work), work);
+        assert_eq!(grown(&[(Side::Bottom, (0, 1402, 2560, 1440))], work), work, "a band that does not touch it");
+    }
 }

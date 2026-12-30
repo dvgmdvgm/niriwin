@@ -1121,7 +1121,7 @@ pub fn edit(cfg: &mut Config, id: &str, value: &Value) -> bool {
         cfg.rules.insert(to, rule);
         return true;
     }
-    let globals = (cfg.active_opacity, cfg.inactive_opacity);
+    let globals = cfg.opacity();
     let Some(parent) = cfg.rules.get_mut(*index) else {
         return false;
     };

@@ -7,10 +7,10 @@
 //! recorded scroll froze for a frame mid-flight and then jumped twice as far. On the
 //! compositor's own grid every frame is the same whole number of refreshes long.
 
-/// The shortest frame the renderer produces, in seconds. A panel faster than this is
-/// served every second (third, ...) refresh, so frames stay even: 120 Hz on a 240 Hz
-/// panel is smooth, 125 Hz on it is a judder.
-pub const MIN_FRAME_S: f64 = 0.006;
+/// The shortest frame the renderer produces, in seconds: every refresh up to 250 Hz. A faster
+/// panel is served every second (third, ...) refresh, so frames stay even. A step takes a tenth
+/// of a 240 Hz refresh; one that misses its refresh lasts two, the frame every step was before.
+pub const MIN_FRAME_S: f64 = 0.0039;
 
 /// How many refreshes one frame spans on a panel whose refresh lasts `period` ticks.
 pub fn stride(period: i64, freq: i64) -> i64 {
@@ -79,8 +79,9 @@ mod tests {
         let freq = 10_000_000;
         assert_eq!(stride(166_667, freq), 1, "60 Hz");
         assert_eq!(stride(69_444, freq), 1, "144 Hz");
-        assert_eq!(stride(41_667, freq), 2, "240 Hz");
-        assert_eq!(stride(27_778, freq), 3, "360 Hz");
+        assert_eq!(stride(41_667, freq), 1, "240 Hz");
+        assert_eq!(stride(27_778, freq), 2, "360 Hz");
+        assert_eq!(stride(20_833, freq), 2, "480 Hz");
     }
 
     /// **A frame whose work ran past its wake keeps its vblank.** Skipping a whole stride

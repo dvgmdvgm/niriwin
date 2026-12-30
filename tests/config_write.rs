@@ -557,7 +557,7 @@ fn every_writable_key_is_drawn_edited_saved_and_read_back() {
     // twenty-one `[frame]` keys (the pill's count and the tray's mode are
     // settings of a widget now), the six hot-corner effects, and the two
     // `window.active-opacity` / `window.inactive-opacity` keys.
-    assert_eq!(keys.len(), 108, "the writable schema");
+    assert_eq!(keys.len(), 109, "the writable schema");
     let mut seen: Vec<&str> = Vec::new();
     for id in &keys {
         assert!(!seen.contains(&&**id), "{id} is declared twice");

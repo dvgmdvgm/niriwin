@@ -122,7 +122,10 @@ pub(crate) fn classify(
     // predicate property is that the window that went fullscreen keeps obeying it.
     let mut caught = rules::evaluate(&attrs.identity, rules);
     // Except what a title rule said: taken in the window's first seconds, then held (`Intake::latch`).
-    caught.fold(intake.latch(attrs.id, caught.titled, at_ms));
+    let held = intake.latch(attrs.id, caught.titled, at_ms);
+    // A title rule's layer is latched only when it stands before every live one (`evaluate`), so it comes first.
+    caught.floating = held.floating.or(caught.floating);
+    caught.fold(held);
     let change = intake.observe(attrs, at_ms, &caught);
     let mut said = Vec::new();
     // `open-on-workspace` outranks `open-on-output` outright: a named workspace already
@@ -428,6 +431,28 @@ mod tests {
         assert_eq!(seen("New tab", 0), Some(IntakeChange::Adopted(Placement::Column)));
         assert_eq!(seen("Picture-in-picture", 1), Some(IntakeChange::Replaced { from: Placement::Column, to: Placement::Floating }));
         assert_eq!(seen("Inbox", 2), None, "held");
+    }
+
+    #[test]
+    fn the_layer_is_the_first_rules_in_file_order_whether_or_not_it_reads_a_title() {
+        // Rusta: the program tiles, its settings window floats - an exception stands before its parent.
+        let exception = |own: &str| format!("[[window-rule]]\nfloating = false\nmatch = {{ exe-ends-with = \"rusta.exe\" }}\n[[window-rule.except]]\n{own}\nmatch = {{ title-contains = \"Settings\" }}\n");
+        let after = "[[window-rule]]\nfloating = false\nmatch = { exe-ends-with = \"rusta.exe\" }\n[[window-rule]]\nfloating = true\nmatch = { title-contains = \"Settings\" }\n";
+        let desk = nowhere();
+        for (toml, want) in [
+            (exception("floating = true"), Placement::Floating),
+            (exception("floating = true\nsticky = true"), Placement::Floating),
+            (after.to_string(), Placement::Column),
+        ] {
+            let flat = rules::flatten(&rules(&toml).rules);
+            let mut intake = Intake::new(64);
+            let mut seen = |t: &str, at| {
+                let dir = Directory { workspaces: &desk, columns: &[], outputs: &[] };
+                classify(&mut intake, &window(1, identity("Zed::Window", r"C:\rusta.exe", t)), &flat, dir, at).change
+            };
+            assert_eq!(seen("Settings", 0), Some(IntakeChange::Adopted(want)), "{toml}");
+            assert_eq!(seen("Rusta", 1), None, "held: {toml}");
+        }
     }
 
     #[test]

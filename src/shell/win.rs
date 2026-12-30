@@ -229,6 +229,15 @@ struct ProcessFacts {
     handle: Option<HANDLE>,
 }
 
+/// [`Reader::glance`]. Visible is a style bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glance {
+    pid: u32,
+    style: isize,
+    ex_style: isize,
+    owner: isize,
+}
+
 pub struct Reader {
     shell_window: HWND,
     self_elevated: bool,
@@ -357,6 +366,23 @@ impl Reader {
             a.is_shell_window = true;
         }
         a
+    }
+
+    /// What costs next to nothing to ask of a window (0.3 us; its rectangle alone is 3): the same twice
+    /// running, and the window is most likely what it was. Its title, its cloak and its place are not in it.
+    pub fn glance(&mut self, hwnd: HWND) -> Glance {
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            // Its process has a window left ([`Reader::begin_rescan`]).
+            self.read.insert(pid);
+            Glance {
+                pid,
+                style: GetWindowLongPtrW(hwnd, GWL_STYLE),
+                ex_style: GetWindowLongPtrW(hwnd, GWL_EXSTYLE),
+                owner: GetWindow(hwnd, GW_OWNER).map_or(0, |o| o.0 as isize),
+            }
+        }
     }
 
     fn unreadable(&self, hwnd: HWND, mut a: WindowAttrs) -> WindowAttrs {

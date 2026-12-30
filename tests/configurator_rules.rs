@@ -1186,14 +1186,14 @@ fn a_value_on_an_inherited_effect_overrides_it_and_clearing_it_returns_the_paren
 }
 
 #[test]
-fn from_a_window_into_an_exception_adds_the_title_condition_only() {
+fn from_a_window_into_an_exception_adds_the_class_and_the_title() {
     let mut cfg = Config::parse(TELEGRAM);
     let mut session = Session::new(&cfg);
     let window = identity("Chat", r"C:\Apps\Telegram.exe", "Media viewer - 2024 photo");
     session.apply(&mut cfg, &Intent::StartPickIntoException(0, 0));
     session.apply(&mut cfg, &Intent::Picked(Some(window.clone())));
     let conditions: Vec<_> = rule_panels(&cfg)[0].exceptions[0].conditions.iter().map(|c| c.needle.clone()).collect();
-    assert_eq!(conditions, ["Media viewer", "Media viewer - 2024 photo"], "the whole title, no program, no class");
+    assert_eq!(conditions, ["Media viewer", "Chat", "Media viewer - 2024 photo"], "the class and the whole title, no program");
     let original = Config::parse(TELEGRAM);
     assert_eq!(cfg.rules[0].exceptions[1], original.rules[0].exceptions[1], "the other exception");
     assert_eq!(cfg.rules[0].criteria, original.rules[0].criteria, "the parent's program stays its own");
@@ -1201,19 +1201,40 @@ fn from_a_window_into_an_exception_adds_the_title_condition_only() {
 
     session.apply(&mut cfg, &Intent::StartPickIntoException(0, 0));
     session.apply(&mut cfg, &Intent::Picked(Some(window)));
-    assert_eq!(rule_panels(&cfg)[0].exceptions[0].conditions.len(), 2, "a title it has adds nothing");
+    assert_eq!(rule_panels(&cfg)[0].exceptions[0].conditions.len(), 3, "what it has adds nothing");
     assert!(session.snapshot(&cfg).pick_note.is_some());
 }
 
 #[test]
-fn a_held_pick_into_an_exception_adds_the_title_condition_on_release() {
+fn a_held_pick_into_an_exception_adds_the_class_and_the_title_on_release() {
     let mut cfg = Config::parse(TELEGRAM);
     let mut session = Session::new(&cfg);
     session.apply(&mut cfg, &Intent::HoldPickIntoException(0, 0));
     assert_eq!(session.apply(&mut cfg, &Intent::DropPick).act, Some(niriwin::model::configurator::Act::PickHere));
     session.apply(&mut cfg, &Intent::Picked(Some(identity("Chat", r"C:\Apps\Telegram.exe", "Media viewer - 2024 photo"))));
     let conditions: Vec<_> = rule_panels(&cfg)[0].exceptions[0].conditions.iter().map(|c| c.needle.clone()).collect();
-    assert_eq!(conditions, ["Media viewer", "Media viewer - 2024 photo"]);
+    assert_eq!(conditions, ["Media viewer", "Chat", "Media viewer - 2024 photo"]);
+}
+
+#[test]
+fn a_pick_into_an_exception_does_not_repeat_the_class_its_rule_already_asks_for() {
+    let toml = "[[window-rule]]\nmatch = { class-equals = \"Chat\" }\n[[window-rule.except]]\nfloating = true\n";
+    let mut cfg = Config::parse(toml);
+    let mut session = Session::new(&cfg);
+    session.apply(&mut cfg, &Intent::StartPickIntoException(0, 0));
+    session.apply(&mut cfg, &Intent::Picked(Some(identity("Chat", r"C:\Apps\Telegram.exe", "Call"))));
+    let conditions: Vec<_> = rule_panels(&cfg)[0].exceptions[0].conditions.iter().map(|c| c.needle.clone()).collect();
+    assert_eq!(conditions, ["Call"]);
+}
+
+#[test]
+fn an_untitled_window_picked_into_an_exception_still_gives_its_class() {
+    let mut cfg = Config::parse(TELEGRAM);
+    let mut session = Session::new(&cfg);
+    session.apply(&mut cfg, &Intent::StartPickIntoException(0, 1));
+    session.apply(&mut cfg, &Intent::Picked(Some(identity("Popup", r"C:\Apps\Telegram.exe", ""))));
+    let conditions: Vec<_> = rule_panels(&cfg)[0].exceptions[1].conditions.iter().map(|c| c.needle.clone()).collect();
+    assert_eq!(conditions, ["Call", "Popup"]);
 }
 
 // --------------------------------------------------------------------------------

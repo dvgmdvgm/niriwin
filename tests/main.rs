@@ -12,8 +12,8 @@ use std::sync::Mutex;
 pub static PROGRAM: Mutex<()> = Mutex::new(());
 
 /// Files that are a binary of their own (`[[test]]` in `Cargo.toml`), not a module here.
-/// `carry_out` drives real mouse and keyboard input on the person's desktop: beside the
-/// other files' windows (`place_batch` opens one where it clicks) its clicks land elsewhere.
+/// `carry_out` runs an OLE drag, which hit-tests the desktop: beside the other files' windows
+/// it would drag over them.
 const OWN_BINARY: [&str; 1] = ["carry_out"];
 
 /// A new `tests/*.rs` that is not declared below would silently never run.
@@ -32,6 +32,8 @@ fn every_test_file_is_a_module() {
         .collect();
     assert!(missing.is_empty(), "declare these in tests/main.rs: {missing:?}");
 }
+
+mod headless;
 
 mod action_verbs;
 mod action_vocabulary;
@@ -151,6 +153,10 @@ mod shell_repaint;
 mod shell_services;
 mod shell_slots;
 mod shell_widgets;
+mod own_edges;
+mod own_shells;
+mod skin_frames;
+mod skins;
 mod sticky;
 mod strip_axis;
 mod strip_carry_drop;

@@ -1179,3 +1179,20 @@ mod pick {
         assert_eq!(cfg.rules[0].properties.floating, Some(true), "the Float rule is still Float");
     }
 }
+
+#[test]
+fn a_choice_made_on_the_shell_is_saved_at_once_but_never_takes_a_draft_with_it() {
+    use niriwin::model::skin::Skin;
+    let skin = |w| Intent::Keep("frame.skin", Value::Chosen(w));
+    let mut cfg = Config::default();
+    let mut session = Session::new(&cfg);
+    let effect = session.apply(&mut cfg, &skin("glass"));
+    assert!(effect.changed && effect.save);
+    assert_eq!((cfg.frame.skin, session.snapshot(&cfg).dirty), (Skin::Glass, 0));
+    assert!(!session.apply(&mut cfg, &skin("wood")).save, "a refused word saves nothing");
+    // With a draft in the window the choice is live and waits for its Save.
+    session.apply(&mut cfg, &gap("24"));
+    let effect = session.apply(&mut cfg, &skin("amber"));
+    assert!(effect.changed && !effect.save);
+    assert_eq!((cfg.frame.skin, session.snapshot(&cfg).dirty), (Skin::Amber, 2));
+}

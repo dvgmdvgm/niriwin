@@ -341,24 +341,35 @@ pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, dpi: u32, s: &
     }
     let radius = 8.0 * (dpi as f32 / 96.0);
     let _ = gpu.draw(surface, 96, |kit| {
-        // The plank (`spec.md` §9): opaque, rounded on its top corners only - it stands
-        // on a column rather than hovering over it - with a hairline along the bottom
-        // edge and no shadow, the rule that holds for every surface outside the
-        // configurator. Foreign icons drawn on it keep their contrast for free: opacity
-        // is what a translucent strip would have cost them.
-        kit.fill_top_round_rect(
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            radius,
-            BACKGROUND.load(Ordering::Relaxed),
-            1.0,
-        );
-        kit.fill_rect(0.0, (h - 1) as f32, w as f32, 1.0, STROKE.load(Ordering::Relaxed), 1.0);
+        let d = crate::shell::dress::now();
+        let u = dpi as f32 / 96.0;
+        if d.on() {
+            crate::shell::dress::strip(kit, &d, w as f32, h as f32, u);
+        } else {
+            // The plank (`spec.md` §9): opaque, rounded on its top corners only - it stands
+            // on a column rather than hovering over it - with a hairline along the bottom
+            // edge and no shadow, the rule that holds for every surface outside the
+            // configurator. Foreign icons drawn on it keep their contrast for free: opacity
+            // is what a translucent strip would have cost them.
+            kit.fill_top_round_rect(
+                0.0,
+                0.0,
+                w as f32,
+                h as f32,
+                radius,
+                BACKGROUND.load(Ordering::Relaxed),
+                1.0,
+            );
+            kit.fill_rect(0.0, (h - 1) as f32, w as f32, 1.0, STROKE.load(Ordering::Relaxed), 1.0);
+        }
 
         for (i, slot) in s.slots.iter().enumerate() {
-            if i == s.active {
+            if d.on() {
+                if i == s.active {
+                    let at = crate::model::frame::Box2::new(slot.left as f32, slot.top as f32, slot.right as f32, slot.bottom as f32);
+                    crate::shell::dress::tab(kit, &d, at, s.focused, u);
+                }
+            } else if i == s.active {
                 kit.fill_rect(
                     slot.left as f32,
                     (slot.bottom - UNDERLINE) as f32,
@@ -368,7 +379,9 @@ pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, dpi: u32, s: &
                     1.0,
                 );
             }
-            let size = (slot.bottom - slot.top - 2 * PADDING).min(slot.right - slot.left - 2 * PADDING);
+            // A dressed strip has air all round and no line at the foot.
+            let (pad, line) = if d.on() { (PADDING + 1, 0) } else { (PADDING, UNDERLINE) };
+            let size = (slot.bottom - slot.top - 2 * pad).min(slot.right - slot.left - 2 * pad);
             if size <= 0 {
                 continue;
             }
@@ -377,7 +390,7 @@ pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, dpi: u32, s: &
                 continue;
             };
             let x = slot.left + (slot.right - slot.left - size) / 2;
-            let y = slot.top + (slot.bottom - slot.top - size) / 2 - UNDERLINE;
+            let y = slot.top + (slot.bottom - slot.top - size) / 2 - line;
             // ponytail: keyed by class-icon handle rather than by executable path (the
             // bar's own key), so `Kit`'s never-evicted upload cache grows one entry per
             // distinct handle seen on the strip rather than one per program. Upgrade

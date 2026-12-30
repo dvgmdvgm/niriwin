@@ -727,6 +727,19 @@ pub fn on_desktop(r: &Rect, monitors: &[(Rect, bool)]) -> bool {
     covers(monitors.iter().map(|(m, _)| overlap(r, m)).sum(), r)
 }
 
+/// **A window the model parked that stands on a monitor anyway** - the pump's tripwire
+/// for the ghost of 2026-12-10, which nothing logged. The target lies on no monitor at
+/// all (a column half past the edge is a strip position, not a park) and the frame shows
+/// on at least one.
+pub fn stray(target: &Target, frame: Rect, monitors: &[(Rect, bool)]) -> bool {
+    let to = match *target {
+        Target::MoveOnly { x, y } => Rect::new(x, y, frame.w, frame.h),
+        Target::MoveAndSize(r) => r,
+    };
+    let shown = |r: &Rect| monitors.iter().any(|(m, _)| overlap(r, m) > 0.0);
+    !shown(&to) && shown(&frame)
+}
+
 /// **Placements held back while a curtain is up** - see [`hold_for`]. Held, the window
 /// stays under the curtain, painting, until the first of: the model's frame-bounds check
 /// for it (deferred by the pump while its curtain still moves), a new target for it, or
@@ -938,5 +951,29 @@ mod tests {
         let out = held.release_all();
         assert_eq!(out, vec![PlacementBatch::new(7, [park(LEAVING)]), PlacementBatch::new(8, [park(ENTERING)])]);
         assert!(held.release_all().is_empty());
+    }
+
+    /// The ghost of 2026-12-10: a browser parked at x = -1266 stood at its own column's
+    /// spot on another workspace, and nothing in the log said so.
+    #[test]
+    fn a_parked_window_standing_on_a_monitor_is_a_stray() {
+        let parked = Target::MoveOnly { x: -1266.0, y: 50.0 };
+        assert!(stray(&parked, Rect::new(16.0, 50.0, 1258.0, 1340.0), &DESK));
+        assert!(stray(&parked, Rect::new(5000.0, 50.0, 1258.0, 1340.0), &DESK), "half on the neighbour is on screen too");
+        assert!(!stray(&parked, Rect::new(-1266.0, 50.0, 1258.0, 1340.0), &DESK), "where it was parked");
+    }
+
+    #[test]
+    fn a_window_meant_for_the_screen_is_never_a_stray() {
+        // A column half past the left edge is a strip position, not a park.
+        let half_off = Target::MoveAndSize(Rect::new(-600.0, 50.0, 1258.0, 1340.0));
+        assert!(!stray(&half_off, Rect::new(16.0, 50.0, 1258.0, 1340.0), &DESK));
+        assert!(!stray(&show(ENTERING).target, Rect::new(16.0, 50.0, 1258.0, 1340.0), &DESK));
+    }
+
+    #[test]
+    fn a_minimized_window_is_not_a_stray() {
+        let parked = Target::MoveOnly { x: -1266.0, y: 50.0 };
+        assert!(!stray(&parked, Rect::new(-32000.0, -32000.0, 160.0, 24.0), &DESK));
     }
 }

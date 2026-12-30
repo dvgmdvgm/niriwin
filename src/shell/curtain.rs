@@ -1,5 +1,5 @@
-//! The curtain, in pixels: a borderless popup per monitor, sized to the **work area**,
-//! composed on the GPU, carrying a live DWM thumbnail of every participant.
+//! The curtain, in pixels: a borderless popup per monitor, sized to the **work area** and our own
+//! bands round it, composed on the GPU, carrying a live DWM thumbnail of every participant.
 //!
 //! Five facts are load-bearing here. Every one of them was measured, and none may be
 //! tidied away:
@@ -12,7 +12,8 @@
 //!   the curtain exists to show. Regions and layered alpha are proven fallbacks, not
 //!   requirements.
 //! * **The work area, never the monitor.** The taskbar is outside the curtain, so it
-//!   cannot blink during a scroll.
+//!   cannot blink during a scroll. Our own bands are inside: they are drawn over the curtain, and one
+//!   sees the desktop slide through them.
 //! * **Live DWM thumbnails.** Chosen by the user over frozen snapshots and over the
 //!   hybrid across seven runs of the issue `09` bench. The price is that nothing can be
 //!   drawn *over* a thumbnail with z-order control, which is why the insertion seam
@@ -31,7 +32,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Condvar, Mutex};
+use std::sync::{mpsc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, BOOL, PCWSTR};
@@ -67,6 +68,10 @@ use crate::shell::overview_scene::SceneTile;
 use crate::shell::overview_ui::{self, Label, Picture};
 use crate::shell::paint::{VAlign, Weight};
 use crate::shell::{corners, monitors, overlay, zorder};
+use crate::model::frame::Box2;
+use crate::model::repaint::Footprints;
+use crate::model::skin::Skin;
+use crate::shell::dress::{self, Dress};
 use crate::shell::tab_strip::{strip_plan, Content, StripSpec};
 
 /// The insert hint's border, in DIP.
@@ -83,6 +88,10 @@ const SEAM_BORDER: f32 = 2.0;
 /// A column leaving the viewport slides out through the edge; past the edge there is
 /// nothing to show.
 const OFFSCREEN_SLACK: i32 = 8;
+
+/// The most a first step makes up for ([`Live::lead`]): a raise that waited longer than this for a
+/// device or a busy card starts late rather than halfway there.
+const LEAD: Duration = Duration::from_millis(32);
 
 /// The shortest frame the renderer will produce - 125 Hz, above every common panel.
 const FRAME_CAP: Duration = Duration::from_micros(8_000);
@@ -132,6 +141,8 @@ enum Command {
         /// spring on. Per episode, so a workspace switch landing on top of a scroll
         /// re-tunes the springs the pictures are already flying on.
         motion: Motion,
+        /// When it was asked for: a first picture starts from there and not from its first frame.
+        asked: Instant,
     },
     Lower {
         monitor: MonitorId,
@@ -159,6 +170,8 @@ enum Command {
     /// surface is made here, on the one device context's thread, and painted.
     FrameSync {
         monitor: MonitorId,
+        /// The layer under the windows, not the picture over them.
+        under: bool,
         hwnd: isize,
         w: i32,
         h: i32,
@@ -173,6 +186,7 @@ enum Command {
     },
     FrameClose {
         monitor: MonitorId,
+        only_under: bool,
     },
     /// **One monitor's tab strips, the whole set it now publishes** (`spec.md` §8/§9,
     /// ticket `look/21`): each the same [`OverlayHint::TabStrip`] rectangle the model
@@ -265,12 +279,39 @@ pub fn raise(
         participants,
         focused,
         motion,
+        asked: Instant::now(),
     });
     if first {
         if let Ok(n) = SHOWN.0.lock() {
             let _ = SHOWN.1.wait_timeout_while(n, SHOW_WAIT, |n| *n <= seen);
         }
     }
+}
+
+fn tell_shown() {
+    if let Ok(mut n) = SHOWN.0.lock() {
+        *n += 1;
+    }
+    SHOWN.1.notify_all();
+}
+
+/// **On screen, not merely shown**: [`tell_shown`] once DWM has composed what was just put up. Waited
+/// for on a thread of its own - a composition or two, in which the renderer draws the first step and
+/// the pump keeps its [`SHOW_WAIT`].
+fn tell_when_composed() {
+    static WAITER: OnceLock<Mutex<mpsc::Sender<()>>> = OnceLock::new();
+    let tx = WAITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new().name("composed".into()).spawn(move || {
+            crate::shell::swift_thread();
+            while rx.recv().is_ok() {
+                let _ = unsafe { DwmFlush() };
+                tell_shown();
+            }
+        });
+        Mutex::new(tx)
+    });
+    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
 }
 
 pub fn lower(monitor: MonitorId) {
@@ -329,8 +370,8 @@ pub fn bar_paint(monitor: MonitorId) {
 }
 
 /// The Frame shell's picture window for `monitor`, opened or moved (ADR 0009).
-pub fn frame_sync(monitor: MonitorId, hwnd: isize, w: i32, h: i32) {
-    push(Command::FrameSync { monitor, hwnd, w, h });
+pub fn frame_sync(monitor: MonitorId, under: bool, hwnd: isize, w: i32, h: i32) {
+    push(Command::FrameSync { monitor, under, hwnd, w, h });
 }
 
 /// Wake the loop to paint whichever frames are marked (`shell::frame` marks them).
@@ -344,13 +385,15 @@ pub fn mock(request: crate::shell::mock::Request, done: impl FnOnce(Result<(Vec<
     push(Command::Mock { request: Box::new(request), done: Box::new(done) });
 }
 
-pub fn frame_close(monitor: MonitorId) {
-    push(Command::FrameClose { monitor });
+/// The pictures of `monitor` go: both, or only the one under the windows.
+pub fn frame_close(monitor: MonitorId, only_under: bool) {
+    push(Command::FrameClose { monitor, only_under });
 }
 
 thread_local! {
-    /// The Frame shell's composed surfaces, one per monitor, on this thread only.
-    static FRAME_SURFACES: std::cell::RefCell<HashMap<MonitorId, (Surface, i32, i32)>> =
+    /// The Frame shell's composed surfaces, on this thread only: one per monitor over the windows, and
+    /// (`true`) one under them where the skin dresses an empty desk.
+    static FRAME_SURFACES: std::cell::RefCell<HashMap<(MonitorId, bool), (Surface, i32, i32)>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -358,8 +401,9 @@ fn paint_frames(gpu: &Gpu, which: &[MonitorId]) {
     FRAME_SURFACES.with(|f| {
         let f = f.borrow();
         for m in which {
-            if let Some((surface, _, _)) = f.get(m) {
-                crate::shell::frame::paint(gpu, surface, *m);
+            if let Some((surface, _, _)) = f.get(&(*m, false)) {
+                // (Said on stderr where it happened; the next pass paints again.)
+                let _ = timed("frame paint", || crate::shell::frame::paint(gpu, surface, f.get(&(*m, true)).map(|u| &u.0), *m));
             }
         }
     });
@@ -490,8 +534,12 @@ fn push(cmd: Command) {
 // The renderer
 // -------------------------------------------------------------------------------------
 
+/// What lies under a ring of glass: its window's corner, the wallpaper, whether it is over other windows.
+type Under = Option<(i32, i32, u32, bool)>;
+
 /// One monitor's overlays and their stand-ins.
 struct Live {
+    monitor: MonitorId,
     curtain: HWND,
     /// The second overlay: above the curtain, below foreign topmost, and on screen only
     /// while there is a hint to draw. In v0 it has no at-rest content and therefore no
@@ -503,7 +551,7 @@ struct Live {
     seam: HWND,
     seam_surface: Surface,
     /// What the hint last drew: its size, the accent and the corner radius.
-    seam_painted: Option<(i32, i32, u32, u32)>,
+    seam_painted: Option<(i32, i32, u32, u32, Dress)>,
     hint: HintGlide,
     /// The window alpha last set on the hint, so a steady hint sets nothing.
     seam_alpha: u8,
@@ -522,17 +570,14 @@ struct Live {
     /// What was last drawn on it: width, height, thickness in device pixels, and the
     /// accent. Equal means nothing to do - which is what keeps a ring travelling with a
     /// stand-in from re-presenting a picture it already shows.
-    ring_painted: Option<(i32, i32, i32, u32, u32, u32)>,
+    ring_painted: Option<(i32, i32, i32, u32, u32, u32, u32, Dress, Under)>,
+    ring_fp: Footprints,
+    /// How much of a dressed ring has come round the window it last arrived at, in 256ths; it may pass it once.
+    ring_came: Spring<1>,
     /// A ring that appears for the window whose picture just left fades in: at rest on 255.
     ring_fade: Fade,
-    /// The window the ring at rest last sat around, and how many more frames its corner is
-    /// looked at again (a square ring paints nothing inside the frame, so the window's own
-    /// corner stays readable): [`corners::look`] retries a read that came too early - an
-    /// opening animation, or DWM not yet composing the window where it now is.
+    /// The window the ring at rest last sat around; its corners are read by [`corners::ring_moved`].
     ring_seen: Option<WindowId>,
-    ring_check: u8,
-    /// The last read of that corner: two equal reads in a row end the checking early.
-    ring_read: Option<bool>,
     /// **The ring while the curtain is up**: a click-through layer the size of the work
     /// area, above the curtain, the ring stroked wherever the focused stand-in is. Never
     /// resized in flight - a resized swap chain shows a frame of undrawn buffer, the grey
@@ -542,14 +587,15 @@ struct Live {
     flight_surface: Surface,
     /// What it last drew: the outer rectangle relative to the work area, thickness,
     /// accent and radius; `None` drawn nothing.
-    flight_painted: Option<(i32, i32, i32, i32, i32, u32, u32)>,
+    flight_painted: Option<(i32, i32, i32, i32, i32, u32, u32, Dress)>,
+    flight_fp: Footprints,
     /// The stand-ins cut out of that ring as last painted, curtain-local device pixels.
     flight_covers: Vec<(i32, i32, i32, i32)>,
     /// **The drag thumbnail's window**: a click-through layer the size of the work area, directly
     /// above the curtain and below the seam, hidden unless a window is in hand. Never moved or
     /// resized in flight: the thumbnail's rectangle inside it is what moves, as with the curtain.
     drag: HWND,
-    drag_surface: Surface,
+    _drag_surface: Surface,
     drag_thumb: Option<DragThumb>,
     /// **The carried picture's dress**: a click-through layer just above `drag`, a margin larger
     /// than the picture on every side, holding the soft shadow, the frame in the target's colour
@@ -575,7 +621,13 @@ struct Live {
     /// This monitor's effective DPI, the scale every logical number here is turned by.
     dpi: u32,
     work: (i32, i32, i32, i32),
+    /// Where the curtain and the ring in flight stand: the work area and our own bands round it
+    /// ([`crate::shell::appbars::with_bands`]). A desktop that slid in the work area alone was torn
+    /// along every band one sees through.
+    area: (i32, i32, i32, i32),
     up: bool,
+    /// When the raise that brought this curtain up was asked for, until its first step.
+    lead: Option<Instant>,
     /// The settle has already been reported; do not report it again until the next
     /// raise. The curtain keeps painting its final frame until the model lowers it.
     reported: bool,
@@ -589,6 +641,9 @@ struct Live {
     /// real windows, which are already on their targets while the pictures still fly;
     /// 0 when the register failed.
     desk: isize,
+    /// The empty desk's shell on it, live (`frame::under`): over the desks, under the stand-ins, and
+    /// standing still while they slide. 0 where the skin has none.
+    dress: isize,
     /// The wallpaper sliding with a workspace switch, while one is up.
     slide: Option<Slide>,
     stand_ins: Vec<StandIn>,
@@ -645,6 +700,14 @@ impl Look {
         // **Transposed back, deliberately.** The overlay colours keep the byte order Win32's
         // brushes want; Direct2D wants it the way the file spells it, and [`overlay::bgr`] is
         // its own inverse - so one call undoes the one `set_accent` made.
+        let own = dress::now();
+        if own.skin.own() {
+            return match (self.floating, self.sticky) {
+                (_, true) => (own.c.third, "\u{E718}"),
+                (true, false) => (own.c.second, "\u{E8A7}"),
+                (false, false) => (own.c.accent, "\u{E80A}"),
+            };
+        }
         let (rgb, glyph) = match (self.floating, self.sticky) {
             (_, true) => (overlay::sticky_ring(), "\u{E718}"),
             (true, false) => (overlay::floating_ring(), "\u{E8A7}"),
@@ -762,6 +825,7 @@ struct StripWin {
 }
 
 fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
+    crate::shell::swift_thread();
     // The queue first, then the address of it - `PostThreadMessageW` fails on a thread
     // that has never called a message function, so a doorbell published before the
     // queue exists is a doorbell that rings into nothing (the watchdog's own prologue,
@@ -803,7 +867,7 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
     // last woke for one - both in QPC ticks.
     let mut present: Option<i64> = None;
     let mut woke: Option<i64> = None;
-    let mut accent = (overlay::accent(), overlay::floating_ring(), overlay::sticky_ring());
+    let mut accent = (overlay::accent(), overlay::floating_ring(), overlay::sticky_ring(), dress::now(), overview_ui::wallpaper_turn());
     // The hot corner's flash, while one plays: its own window, dropped when it runs out.
     let mut flash: Option<crate::shell::corner_flash::Flash> = None;
     loop {
@@ -814,16 +878,29 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
                 flash = crate::shell::corner_flash::start(&gpu, monitor, bounds, corner, effects);
                 continue;
             }
-            apply(&gpu, &mut live, &mut overviews, &mut strips, cmd);
+            let name = match &cmd {
+                Command::Raise { .. } => "raise",
+                Command::Hints { .. } => "hints",
+                // Their steps are named one by one.
+                Command::Lower { .. } | Command::BarPaint { .. } | Command::FrameSync { .. } => {
+                    apply(&gpu, &mut live, &mut overviews, &mut strips, cmd);
+                    continue;
+                }
+                Command::StripPlace { .. } | Command::StripPaint => "strips",
+                Command::OverviewScene { .. } | Command::OverviewPaint { .. } | Command::OverviewClose { .. } => "overview scene",
+                _ => "other command",
+            };
+            timed(name, || apply(&gpu, &mut live, &mut overviews, &mut strips, cmd));
         }
-        pump_own_messages();
+        timed("messages", pump_own_messages);
 
         // **A live palette edit reaches the ring here**, and only here. Every other
         // accent-wearing surface is a class brush, which Windows repaints for us; the
         // ring draws itself, so it has to be told. One integer compare per pass - zero
         // repaints at rest, which is the invariant this could have cost.
-        if (overlay::accent(), overlay::floating_ring(), overlay::sticky_ring()) != accent {
-            accent = (overlay::accent(), overlay::floating_ring(), overlay::sticky_ring());
+        let wears = (overlay::accent(), overlay::floating_ring(), overlay::sticky_ring(), dress::now(), overview_ui::wallpaper_turn());
+        if wears != accent {
+            accent = wears;
             for l in live.values_mut() {
                 let hint = l.ring_hint;
                 show_ring(&gpu, l, hint);
@@ -845,25 +922,11 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
             }
         }
 
-        // After the ring arrives its window's corner is read again until two reads agree:
-        // the first may have caught an opening animation, or DWM not yet composing the
-        // window there. Only under a square ring, which paints nothing inside the frame - a
-        // round one fills the very pixel read. A dragged window is left alone: never settled.
-        for l in live.values_mut().filter(|l| l.ring_check > 0 && !l.up) {
-            l.ring_check -= 1;
-            let Some((id, ..)) = l.ring_hint else { continue };
-            let square = l.ring_painted.is_some_and(|p| p.4 == 0);
-            if follow == id.0 || !square {
-                continue;
-            }
-            let hwnd = crate::shell::win::hwnd_of(id);
-            let before = corners::radius_of(hwnd);
-            let read = corners::look(hwnd);
-            if read.is_some() && read == l.ring_read {
-                l.ring_check = 0;
-            }
-            l.ring_read = read;
-            if corners::radius_of(hwnd) != before {
+        // The corners are read off this thread; what a read changed is drawn here. A dragged
+        // window is left alone: it never stands still under a read.
+        corners::set_covered(follow != 0 || live.values().any(|l| l.up || l.drag_thumb.is_some()));
+        if corners::take_changed() {
+            for l in live.values_mut().filter(|l| !l.up) {
                 let hint = l.ring_hint;
                 show_ring(&gpu, l, hint);
             }
@@ -924,10 +987,17 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
         };
         last = Instant::now();
         // Overview's glides, zooms and camera moves are stepped by the pump, on this beat.
-        crate::shell::observe::pan_frame();
+        timed("pan", crate::shell::observe::pan_frame);
 
         for l in live.values_mut().filter(|l| !l.ring_fade.settled()) {
             l.ring_fade.step(dt);
+            if !l.up {
+                let hint = l.ring_hint;
+                show_ring(&gpu, l, hint);
+            }
+        }
+        for l in live.values_mut().filter(|l| !l.ring_came.settled()) {
+            l.ring_came.step(dt);
             if !l.up {
                 let hint = l.ring_hint;
                 show_ring(&gpu, l, hint);
@@ -946,6 +1016,10 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
                 continue;
             }
             let follow = FOLLOW.load(Ordering::Relaxed);
+            // **The way starts at the press**: covering the windows took a composition or two, and a
+            // first step of one frame would show the hand waiting for it.
+            // Never past the longest step the springs are sound for.
+            let dt = (dt + l.lead.take().map_or(0.0, |asked| asked.elapsed().min(LEAD).as_secs_f32())).min(0.1);
             for s in l.stand_ins.iter_mut() {
                 s.spring.step(dt);
                 if let Some(f) = s.fade.as_mut() {
@@ -965,10 +1039,10 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
             }
             push_slide(l);
             let before_push = qpc_now();
-            push_thumbnails(l);
+            timed("push", || push_thumbnails(l));
             let took = qpc_now() - before_push;
             note_beat(|b| b[7] = b[7].max(took.max(0) as u64 * 1_000_000 / qpc_freq().max(1) as u64));
-            travel_ring(&gpu, l);
+            timed("flight ring", || travel_ring(&gpu, l));
             // **The strip rides the same stand-in as the ring** (`spec.md` §8, ticket
             // `look/21`): no spring of its own and no tuning of its own, only a read of
             // wherever its own column's stand-in has got to this frame. The mechanism is
@@ -986,7 +1060,7 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
                 // The rest ring takes its landing size now, under the curtain: resized as
                 // the curtain came down, it showed a frame of undrawn buffer - a grey sheet.
                 let hint = l.ring_hint;
-                show_ring(&gpu, l, hint);
+                timed("settle: ring", || show_ring(&gpu, l, hint));
                 report_settled(*monitor);
             }
         }
@@ -1007,7 +1081,8 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
         // The bar's band is on its monitor's picture, so its step and the shell's drawers
         // (ADR 0009: timed runs, not springs) ask for the same paint: one per monitor per pass.
         let bars = if crate::shell::widgets::preset::step(dt) { crate::shell::bar::hosted_monitors() } else { Vec::new() };
-        let frames = crate::shell::frame::step(minute);
+        crate::shell::frame::mark_dirty(&bars);
+        let frames = timed("frame step", || crate::shell::frame::step(minute));
         let pass = crate::model::repaint::one_pass(&[&bars, &frames]);
         if !pass.is_empty() {
             paint_frames(&gpu, &pass);
@@ -1056,9 +1131,9 @@ fn take_commands(
     // or an overview with an unsettled spring. Any of them keeps this thread awake, and
     // none has a clock of its own to do it with. (The configurator left this predicate
     // with `configurator-port/03`: its window animates on its own Slint thread.)
-    crate::shell::frame::watch_pointer();
+    timed("pointer", crate::shell::frame::watch_pointer);
     let animating = flashing
-        || live.values().any(|l| l.up || l.drag_thumb.is_some() || l.hint.moving())
+        || live.values().any(|l| l.up || l.drag_thumb.is_some() || l.hint.moving() || !l.ring_came.settled())
         || FOLLOW.load(Ordering::Relaxed) != 0
         || crate::shell::moving()
         || crate::shell::overview_ui::animating()
@@ -1137,10 +1212,26 @@ fn note_beat(f: impl FnOnce(&mut [u64; 11])) {
     }
 }
 
+/// The longest single step of the renderer since the last report, and its name: what a long pass was.
+static LONGEST: Mutex<(u64, &str)> = Mutex::new((0, "none"));
+
+fn timed<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+    let t = Instant::now();
+    let out = f();
+    let us = t.elapsed().as_micros() as u64;
+    if let Ok(mut l) = LONGEST.lock() {
+        if us > l.0 {
+            *l = (us, name);
+        }
+    }
+    out
+}
+
 pub fn beat_report() -> String {
+    let (us, name) = LONGEST.lock().map(|mut l| std::mem::replace(&mut *l, (0, "none"))).unwrap_or_default();
     let b = BEAT.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
     format!(
-        "beat    frames x1 {} x2 {} x3 {} x4+ {}; max us: clock {} work {} oversleep {} push {} commands {}; avg work {}",
+        "beat    frames x1 {} x2 {} x3 {} x4+ {}; max us: clock {} work {} oversleep {} push {} commands {}; avg work {}; longest {name} {us}",
         b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[10], b[8] / b[9].max(1)
     )
 }
@@ -1224,6 +1315,7 @@ fn apply(
             participants,
             focused,
             motion,
+            asked,
         } => {
             let l = match live.entry(monitor) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -1237,30 +1329,31 @@ fn apply(
             // arriving, a resolution change - and animating the stand-ins already on
             // screen through that would show an interpolation between two coordinate
             // systems, which means nothing. `reconfigured` says so to `retarget` below.
-            let reconfigured = l.work != work;
+            let area = crate::shell::appbars::with_bands(monitor, work);
+            let reconfigured = (l.work, l.area) != (work, area);
             if reconfigured {
-                l.work = work;
+                (l.work, l.area) = (work, area);
                 l.dpi = monitors::dpi_of(monitor);
                 l.needs_paint = true;
-                let _ = l.surface.resize(work.2, work.3);
-                let _ = l.flight_surface.resize(work.2, work.3);
-                let _ = l.drag_surface.resize(work.2, work.3);
+                let _ = l.surface.stretch(area.2, area.3);
+                let _ = l.flight_surface.resize(area.2, area.3);
                 l.flight_painted = None;
                 unsafe {
                     let _ = SetWindowPos(l.drag, None, work.0, work.1, work.2, work.3, SWP_NOACTIVATE | SWP_NOZORDER);
                     for h in [l.curtain, l.flight] {
-                        let _ = SetWindowPos(h, None, work.0, work.1, work.2, work.3, SWP_NOACTIVATE);
+                        let _ = SetWindowPos(h, None, area.0, area.1, area.2, area.3, SWP_NOACTIVATE);
                     }
                 }
             }
             // Before `retarget`: DWM stacks thumbnails in registration order, and the desk
             // goes under the stand-ins.
             if !l.up {
-                cover(l);
+                cover(l, monitor);
             } else if reconfigured {
                 push_desk(l);
+                dress(l, monitor);
             }
-            slide(l, motion, motion::tuning(Rider::Mirror(motion)), reconfigured);
+            slide(l, monitor, motion, motion::tuning(Rider::Mirror(motion)), reconfigured);
             retarget(
                 l,
                 &participants,
@@ -1268,12 +1361,15 @@ fn apply(
                 reconfigured,
             );
             l.focused = focused;
-            if !l.up {
+            let fresh = !l.up;
+            if fresh {
                 // The stand-ins go on their start rectangles before anyone can see the
                 // curtain: shown first, it composed a frame of desk alone - every window
                 // gone. A curtain already up pushes them on its next frame anyway.
                 push_thumbnails(l);
+                corners::set_covered(true);
                 l.up = true;
+                l.lead = Some(asked);
                 paint_curtain(gpu, l);
                 // The frame's rounded corners lie inside the work area: the curtain opens just
                 // beneath the frame (clear everywhere else there), never over it, not for a frame.
@@ -1291,19 +1387,15 @@ fn apply(
                     }
                 }
                 show_flight_ring(gpu, l);
-                // On screen, not merely shown: the pump is waiting to move the real
-                // windows underneath (`raise`).
-                unsafe {
-                    let _ = DwmFlush();
-                }
                 // The chord sheet stays over the switch it is held for.
                 crate::shell::chord_sheet::lift();
             }
             l.reported = false;
-            if let Ok(mut n) = SHOWN.0.lock() {
-                *n += 1;
+            if fresh {
+                tell_when_composed();
+            } else {
+                tell_shown();
             }
-            SHOWN.1.notify_all();
         }
         Command::Lower { monitor } => {
             if let Some(l) = live.get_mut(&monitor) {
@@ -1314,18 +1406,20 @@ fn apply(
                 // the *landing* rectangle all along and was put there, under the curtain,
                 // at the settle - so it neither moves nor resizes here.
                 let hint = l.ring_hint;
-                show_ring(gpu, l, hint);
-                unsafe {
+                timed("lower: ring", || show_ring(gpu, l, hint));
+                timed("lower: hide", || unsafe {
                     let _ = ShowWindow(l.seam, SW_HIDE);
                     // Off the screen at once: nothing fades behind a lowered curtain.
                     l.hint.aim(None, false, (1.0, 1.0), (1.0, 1.0));
                     let _ = ShowWindow(l.curtain, SW_HIDE);
                     let _ = ShowWindow(l.flight, SW_HIDE);
-                }
+                });
                 // Thumbnails go only after the curtain is hidden: released first, DWM
                 // composed one frame of a bare black curtain - the switch's flicker.
-                release_thumbnails(l);
-                uncover(l);
+                timed("lower: thumbnails", || {
+                    release_thumbnails(l);
+                    uncover(l);
+                });
             }
             // **The strip's ride ends here, not on a settled spring** (`spec.md` §8):
             // exactly the ring's own timing, one column over. It snaps back to the
@@ -1376,10 +1470,10 @@ fn apply(
             release_overview(overviews, monitor);
         }
         Command::BarPaint { monitor } => paint_frames(gpu, &[monitor]),
-        Command::FrameSync { monitor, hwnd, w, h } => {
+        Command::FrameSync { monitor, under, hwnd, w, h } => {
             FRAME_SURFACES.with(|f| {
                 let mut f = f.borrow_mut();
-                match f.entry(monitor) {
+                match f.entry((monitor, under)) {
                     std::collections::hash_map::Entry::Occupied(mut e) => {
                         let (surface, ow, oh) = e.get_mut();
                         if *ow != w || *oh != h {
@@ -1399,10 +1493,13 @@ fn apply(
         }
         Command::FramePaint => {}
         Command::Mock { request, done } => done(crate::shell::mock::paint_hits(&gpu.kit, &request)),
-        Command::FrameClose { monitor } => {
-            FRAME_SURFACES.with(|f| {
-                f.borrow_mut().remove(&monitor);
-            });
+        Command::FrameClose { monitor, only_under } => {
+            FRAME_SURFACES.with(|f| f.borrow_mut().retain(|k, _| k.0 != monitor || (only_under && !k.1)));
+            if only_under {
+                crate::shell::skin::forget_under(monitor);
+            } else {
+                crate::shell::skin::forget(monitor);
+            }
         }
         Command::StripPlace { monitor, strips: specs } => place_strips(gpu, strips, live, monitor, specs),
         Command::StripPaint => {
@@ -1559,7 +1656,7 @@ fn retarget(l: &mut Live, participants: &[Participant], tuning: (f32, f32), snap
                 let mut s = l.stand_ins.remove(i);
                 match snap {
                     true => s.spring.snap(to),
-                    false => s.spring.retarget(to, tuning),
+                    false => s.spring.relaunch(to, tuning),
                 }
                 s.percent = p.opacity;
                 kept.push(s);
@@ -1573,11 +1670,11 @@ fn retarget(l: &mut Live, participants: &[Participant], tuning: (f32, f32), snap
                 kept.push(StandIn {
                     id: p.id,
                     thumb: thumbs.get(&p.id).copied().unwrap_or(0),
-                    spring: Spring::new(from, to, tuning),
+                    spring: Spring::launched(from, to, tuning),
                     pushed: None,
                     fade: match (snap, p.opening, p.tucking) {
-                        (false, true, _) => Some(Spring::new([0.0], [255.0], tuning)),
-                        (false, _, true) => Some(Spring::new([255.0], [0.0], tuning)),
+                        (false, true, _) => Some(Spring::launched([0.0], [255.0], tuning)),
+                        (false, _, true) => Some(Spring::launched([255.0], [0.0], tuning)),
                         _ => None,
                     },
                     percent: p.opacity,
@@ -1720,10 +1817,9 @@ fn paint_curtain(gpu: &Gpu, l: &mut Live) {
     l.needs_paint = false;
     // A sliding desktop's gap is overview's backdrop, as between two of its rows.
     let gap = l.slide.is_some().then(overview_ui::backdrop);
-    let (w, h) = (l.work.2 as f32, l.work.3 as f32);
-    let _ = gpu.draw(&l.surface, l.dpi, |kit| {
+    let _ = gpu.draw(&l.surface, 96, |kit| {
         if let Some(c) = gap {
-            kit.fill_rect(0.0, 0.0, w, h, c, 1.0);
+            kit.fill_rect(0.0, 0.0, 1.0, 1.0, c, 1.0);
         }
     });
 }
@@ -1744,28 +1840,43 @@ fn register_hwnd(dest: HWND, src: HWND) -> isize {
 
 /// Put the desk under this episode's stand-ins. A failed register leaves the curtain the
 /// hole it always was: the old look, not a blank screen.
-fn cover(l: &mut Live) {
+fn cover(l: &mut Live, monitor: MonitorId) {
     l.desk = register_hwnd(l.curtain, unsafe { GetShellWindow() });
     push_desk(l);
+    dress(l, monitor);
 }
 
-/// Aim the desk at this monitor's work area. The desktop window spans every monitor, so
+/// The empty desk's shell on the desk, registered anew: DWM stacks thumbnails as they were registered.
+fn dress(l: &mut Live, monitor: MonitorId) {
+    release(std::mem::take(&mut l.dress));
+    if let Some((h, origin)) = crate::shell::frame::under(monitor) {
+        l.dress = register_hwnd(l.curtain, h);
+        place_copy(l.dress, l.area, 0, origin);
+    }
+}
+
+/// Aim the desk at the curtain's own rectangle. The desktop window spans every monitor, so
 /// the source is cut out of it in its own coordinates.
 fn push_desk(l: &Live) {
-    place_desk(l.desk, l.work, 0);
+    place_desk(l.desk, l.area, 0);
 }
 
-/// One desk thumbnail, the work area's worth of desktop, its top `y` pixels down the curtain.
+/// One desk thumbnail, the curtain's worth of desktop, its top `y` pixels down the curtain.
 fn place_desk(desk: isize, work: (i32, i32, i32, i32), y: i32) {
+    let mut origin = RECT::default();
+    let _ = unsafe { GetWindowRect(GetShellWindow(), &mut origin) };
+    place_copy(desk, work, y, (origin.left, origin.top));
+}
+
+/// The curtain's worth of a window whose corner is `origin` on the screen.
+fn place_copy(desk: isize, work: (i32, i32, i32, i32), y: i32, origin: (i32, i32)) {
     if desk == 0 {
         return;
     }
-    let mut origin = RECT::default();
-    let _ = unsafe { GetWindowRect(GetShellWindow(), &mut origin) };
     let props = DWM_THUMBNAIL_PROPERTIES {
         dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
         rcDestination: RECT { left: 0, top: y, right: work.2, bottom: y + work.3 },
-        rcSource: desk_source(work, (origin.left, origin.top)),
+        rcSource: desk_source(work, origin),
         opacity: 255,
         fVisible: BOOL::from(true),
         fSourceClientAreaOnly: BOOL::from(false),
@@ -1783,7 +1894,7 @@ fn desk_source(work: (i32, i32, i32, i32), origin: (i32, i32)) -> RECT {
 /// **A workspace switch slides the desktop with its windows** ([`Slide`]). A switch on top
 /// of one in flight goes on from where the copy arriving so far is - now the one leaving -
 /// at its speed; a strip raise leaves a slide alone, and a reconfiguration ends it.
-fn slide(l: &mut Live, motion: Motion, tuning: (f32, f32), snap: bool) {
+fn slide(l: &mut Live, monitor: MonitorId, motion: Motion, tuning: (f32, f32), snap: bool) {
     if snap {
         if let Some(s) = l.slide.take() {
             release(s.desk);
@@ -1797,7 +1908,9 @@ fn slide(l: &mut Live, motion: Motion, tuning: (f32, f32), snap: bool) {
     match l.slide.as_mut() {
         Some(s) => {
             let at = s.offset.pos()[0] - s.dy;
-            s.offset = Spring::with_velocity([at], [dy], s.offset.velocity(), tuning);
+            // The old target stands at nought in the arriving copy's terms: `dy` is what this switch adds.
+            s.offset = Spring::with_velocity([at], [0.0], s.offset.velocity(), tuning);
+            s.offset.relaunch([dy], tuning);
             s.dy = dy;
         }
         // No desk, no slide: the curtain is the hole it was.
@@ -1806,7 +1919,9 @@ fn slide(l: &mut Live, motion: Motion, tuning: (f32, f32), snap: bool) {
             if desk == 0 {
                 return;
             }
-            l.slide = Some(Slide { desk, dy, offset: Spring::new([0.0], [dy], tuning), pushed: None });
+            // The arriving desk was registered over the dress: that goes over both again.
+            dress(l, monitor);
+            l.slide = Some(Slide { desk, dy, offset: Spring::launched([0.0], [dy], tuning), pushed: None });
             l.needs_paint = true;
         }
         None => return,
@@ -1824,21 +1939,16 @@ fn push_slide(l: &mut Live) {
         return;
     }
     s.pushed = Some(at.round() as i32);
-    place_desk(l.desk, l.work, at.round() as i32);
-    place_desk(s.desk, l.work, (at - s.dy).round() as i32);
+    place_desk(l.desk, l.area, at.round() as i32);
+    place_desk(s.desk, l.area, (at - s.dy).round() as i32);
 }
 
 fn uncover(l: &mut Live) {
     if let Some(s) = l.slide.take() {
         release(s.desk);
     }
-    let desk = std::mem::take(&mut l.desk);
-    if desk != 0 {
-        unsafe {
-            let _ = DwmUnregisterThumbnail(desk);
-        }
-        UNREGISTERED.fetch_add(1, Ordering::Relaxed);
-    }
+    release(std::mem::take(&mut l.dress));
+    release(std::mem::take(&mut l.desk));
 }
 
 fn release_thumbnails(l: &mut Live) {
@@ -1861,7 +1971,7 @@ fn release(thumb: isize) {
 /// source window into the destination rectangle; nothing of ours is drawn on top,
 /// because nothing of ours *can* be (issue 09).
 fn push_thumbnails(l: &mut Live) {
-    let work = l.work;
+    let work = l.area;
     for s in l.stand_ins.iter_mut() {
         let (x, y, w, h) = s.spring.rect();
         let local = RECT {
@@ -2025,7 +2135,7 @@ fn fly_drag_thumb(gpu: &Gpu, l: &mut Live, id: WindowId, to: Rect) {
         (Some(t), Some(r)) if t.id == id && motion::animates(Motion::Strip) => {
             let to = [to.x as f32 - work.0 as f32, to.y as f32 - work.1 as f32, to.w as f32, to.h as f32];
             let from = [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32];
-            t.flight = Some(Spring::new(from, to, motion::tuning(Rider::Mirror(Motion::Strip))));
+            t.flight = Some(Spring::launched(from, to, motion::tuning(Rider::Mirror(Motion::Strip))));
             let fade = Tunings::now().fade;
             t.motion.land(true, fade);
         }
@@ -2132,6 +2242,7 @@ fn mark_drag_thumb(gpu: &Gpu, l: &mut Live, rect: Option<RECT>, look: Look) {
     let (pw, ph) = (r.right - r.left, r.bottom - r.top);
     let (w, h) = (pw + 2 * margin, ph + 2 * margin);
     let (rgb, glyph) = look.paint();
+    let d = dress::now();
     if l.mark_painted != Some((pw, ph, look, rgb)) {
         if l.mark_painted.map(|(w, h, ..)| (w, h)) != Some((pw, ph)) {
             let _ = l.mark_surface.resize(w, h);
@@ -2146,9 +2257,13 @@ fn mark_drag_thumb(gpu: &Gpu, l: &mut Live, rect: Option<RECT>, look: Look) {
                 let (f, g) = (1.0 - i as f32 / 10.0, t + i as f32 + 0.5);
                 kit.stroke_round_rect(x - g, y - g, pw + 2.0 * g, ph + 2.0 * g, 4.0 + i as f32, 1.0, 0x000000, 0.28 * f * f);
             }
-            kit.stroke_round_rect(x - t / 2.0, y - t / 2.0, pw + t, ph + t, 4.0, t, rgb, 1.0);
+            if d.on() {
+                dress::ring(kit, &d, dress::Ring { hole: Box2::new(x, y, x + pw, y + ph), radius: 4.0, t, lap: 0.0, rgb, came: 1.0, a: 1.0 }, 1.0);
+            } else {
+                kit.stroke_round_rect(x - t / 2.0, y - t / 2.0, pw + t, ph + t, 4.0, t, rgb, 1.0);
+            }
             kit.fill_round_rect(x, y, 30.0, 30.0, 4.0, rgb, 1.0);
-            kit.text(x, y, 30.0, 30.0, glyph, 16.0, Weight::Icon, VAlign::Middle, 0xFFFFFF, 1.0);
+            kit.text(x, y, 30.0, 30.0, glyph, 16.0, Weight::Icon, VAlign::Middle, if d.skin.own() { d.c.on } else { 0xFFFFFF }, 1.0);
         });
     }
     let at = (l.work.0 + r.left - margin, l.work.1 + r.top - margin);
@@ -2257,16 +2372,20 @@ fn place_hint(gpu: &Gpu, l: &mut Live) {
 /// border and the ring's corner rounding, on a per-pixel-alpha surface like the ring's.
 fn paint_hint(gpu: &Gpu, l: &mut Live, w: i32, h: i32) {
     let (accent, radius) = ring_look(l, false, false);
-    if l.seam_painted == Some((w, h, accent, radius.to_bits())) {
+    let d = dress::now();
+    if l.seam_painted == Some((w, h, accent, radius.to_bits(), d)) {
         return;
     }
     if l.seam_painted.map(|(pw, ph, ..)| (pw, ph)) != Some((w, h)) {
         let _ = l.seam_surface.resize(w, h);
     }
-    l.seam_painted = Some((w, h, accent, radius.to_bits()));
+    l.seam_painted = Some((w, h, accent, radius.to_bits(), d));
     let scale = l.dpi as f32 / 96.0;
     let (wd, hd, t) = (w as f32 / scale, h as f32 / scale, SEAM_BORDER);
     let _ = gpu.draw(&l.seam_surface, l.dpi, |kit| {
+        if d.on() {
+            return dress::hint(kit, &d, wd, hd, radius, accent, 1.0);
+        }
         kit.fill_round_rect(0.0, 0.0, wd, hd, radius, accent, 0.5);
         kit.stroke_round_rect(t / 2.0, t / 2.0, wd - t, hd - t, radius, t, accent, 1.0);
     });
@@ -2307,13 +2426,14 @@ fn travel_ring(gpu: &Gpu, l: &mut Live) {
             let t = overlay::device(thickness, l.dpi).round().max(1.0) as i32;
             let (accent, radius) = ring_look(l, floating, sticky);
             (
-                rect.x.round() as i32 - t - l.work.0,
-                rect.y.round() as i32 - t - l.work.1,
+                rect.x.round() as i32 - t - l.area.0,
+                rect.y.round() as i32 - t - l.area.1,
                 rect.w.round() as i32 + 2 * t,
                 rect.h.round() as i32 + 2 * t,
                 t,
                 accent,
                 radius.to_bits(),
+                dress::now(),
             )
         })
         .filter(|(_, _, w, h, t, ..)| *w > 2 * t && *h > 2 * t);
@@ -2327,7 +2447,7 @@ fn travel_ring(gpu: &Gpu, l: &mut Live) {
             .filter(|s| s.thumb != 0)
             .map(|s| {
                 let (x, y, w, h) = s.spring.rect();
-                (x - l.work.0, y - l.work.1, w, h)
+                (x - l.area.0, y - l.area.1, w, h)
             })
             .collect(),
         _ => Vec::new(),
@@ -2335,10 +2455,35 @@ fn travel_ring(gpu: &Gpu, l: &mut Live) {
     if l.flight_painted == key && l.flight_covers == covers {
         return;
     }
-    l.flight_painted = key;
+    let was = std::mem::replace(&mut l.flight_painted, key);
+    // What a ring has besides its line comes to a window once it has landed.
+    let came = if l.ring_seen == l.focused { 1.0 } else { 0.0 };
     let scale = l.dpi as f32 / 96.0;
+    let glass = |k: Option<(i32, i32, i32, i32, i32, u32, u32, Dress)>| k.is_some_and(|k| k.7.skin == Skin::Glass);
+    if glass(key) || (key.is_none() && glass(was)) {
+        if was.is_some() && !glass(was) {
+            l.flight_surface.forget();
+        }
+        let tube = key.and_then(|(x, y, w, h, t, accent, radius, _)| {
+            let hole = Box2::new((x + t) as f32, (y + t) as f32, (x + w - t) as f32, (y + h - t) as f32);
+            let floating = l.ring_hint.is_some_and(|(_, _, _, floating, sticky)| floating || sticky);
+            tube(l.monitor, (l.area.0, l.area.1), hole, scale, dress::Ring { hole, radius: f32::from_bits(radius), t: t as f32, lap: 0.0, rgb: accent, came, a: 1.0 }, !floating)
+        });
+        let cut: Vec<Box2> = covers.iter().map(|(x, y, w, h)| Box2::new(*x as f32, *y as f32, (x + w) as f32, (y + h) as f32)).collect();
+        let (monitor, size) = (l.monitor, (l.area.2, l.area.3));
+        if tube.is_some() || key.is_none() {
+            let drawn = gpu.draw_shaded(&l.flight_surface, &mut l.flight_fp, |back, stale| crate::shell::skin::ring(gpu, monitor, back, size, stale, tube.as_ref(), &cut));
+            if drawn.is_ok() {
+                l.flight_covers = covers;
+                return;
+            }
+        }
+    }
+    // Drawn whole: nothing the partial paints knew of the buffers holds.
+    l.flight_surface.forget();
+    l.flight_fp = Default::default();
     let _ = gpu.draw(&l.flight_surface, l.dpi, |kit| {
-        let Some((x, y, w, h, t, accent, radius)) = key else {
+        let Some((x, y, w, h, t, accent, radius, d)) = key else {
             return;
         };
         let covered = || {
@@ -2350,32 +2495,22 @@ fn travel_ring(gpu: &Gpu, l: &mut Live) {
         };
         let (x, y, w, h, t) = (x as f32 / scale, y as f32 / scale, w as f32 / scale, h as f32 / scale, t as f32 / scale);
         let radius = f32::from_bits(radius);
-        kit.stroke_round_rect(
-            x + t / 2.0,
-            y + t / 2.0,
-            w - t,
-            h - t,
-            match radius {
-                r if r > 0.0 => r + t / 2.0,
-                _ => 0.0,
-            },
-            t,
-            accent,
-            1.0,
-        );
+        let hole = Box2::new(x + t, y + t, x + w - t, y + h - t);
+        dress::ring(kit, &d, dress::Ring { hole, radius, t, lap: 0.0, rgb: accent, came, a: 1.0 }, 1.0);
         covered();
     });
     l.flight_covers = covers;
 }
 
 /// The flight ring goes up with the curtain, drawn before it shows and above it in the
-/// topmost band. The rest ring stays where it was, under the curtain, until the settle.
+/// topmost band, but under the frame: it crosses the bands behind what stands on them. The rest ring
+/// stays where it was, under the curtain, until the settle.
 fn show_flight_ring(gpu: &Gpu, l: &mut Live) {
     travel_ring(gpu, l);
     unsafe {
         let _ = SetWindowPos(
             l.flight,
-            Some(HWND_TOPMOST),
+            Some(crate::shell::frame::picture(l.monitor).unwrap_or(HWND_TOPMOST)),
             0,
             0,
             0,
@@ -2383,6 +2518,28 @@ fn show_flight_ring(gpu: &Gpu, l: &mut Live) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+}
+
+/// **The ring as a tube of glass** ([`crate::shell::skin::ring`]) on a surface whose corner is at `corner` on the
+/// screen; `q` is in device pixels but for its radius. `None`: this monitor or this card has none.
+fn tube(monitor: MonitorId, corner: (i32, i32), hole: Box2, scale: f32, q: dress::Ring, wall: bool) -> Option<crate::shell::skin::Tube> {
+    if crate::shell::frame::glass_broken() {
+        return None;
+    }
+    let all = monitors::bounds_of(monitor)?;
+    Some(crate::shell::skin::Tube {
+        hole,
+        radius: q.radius * scale,
+        t: q.t,
+        lap: q.lap,
+        rgb: q.rgb,
+        came: q.came,
+        a: q.a,
+        at: (corner.0 - all.left, corner.1 - all.top),
+        screen: ((all.right - all.left) as u32, (all.bottom - all.top) as u32),
+        scale,
+        wall,
+    })
 }
 
 /// The ring's colour as Direct2D wants it, and its corner radius in DIP - one answer for
@@ -2407,9 +2564,9 @@ fn ring_look(l: &Live, floating: bool, sticky: bool) -> (u32, f32) {
 /// `r + t/2` puts the inner curve at `r` and the outer at `r + t`, where `r` is the
 /// window's own rounding as [`corners::radius_of`] saw it on screen (DIP; Direct2D takes
 /// DIP). Square windows get a square ring, outer corner included.
-/// How many frames after the ring arrives a square ring keeps re-reading its window's corner:
-/// long enough to outlast a window's opening animation.
-const RING_CHECK_FRAMES: u8 = 120;
+/// [`Live::ring_came`] all there, and how it comes.
+const CAME: f32 = 256.0;
+const RING_COMES: (f32, f32) = (210.0, 0.58);
 
 fn show_ring(gpu: &Gpu, l: &mut Live, hint: Option<(WindowId, Rect, f64, bool, bool)>) {
     // A window already hidden or gone (closing, its close animation still playing) keeps no
@@ -2421,8 +2578,12 @@ fn show_ring(gpu: &Gpu, l: &mut Live, hint: Option<(WindowId, Rect, f64, bool, b
         .filter(|(_, _, t, ..)| *t > 0.0)
         .filter(|(id, ..)| unsafe { IsWindowVisible(crate::shell::win::hwnd_of(*id)) }.as_bool())
     else {
-        // Gone and back (a workspace away, say) is an arrival again: its corner is read anew.
-        l.ring_seen = None;
+        // Gone and back (a workspace away, say) is an arrival again.
+        let was = l.ring_seen.take().map(crate::shell::win::hwnd_of);
+        corners::set_round_ring(None, was);
+        if was.is_some() && !l.up {
+            corners::ring_moved(was, None);
+        }
         unsafe {
             let _ = ShowWindow(l.ring, SW_HIDE);
         }
@@ -2434,53 +2595,63 @@ fn show_ring(gpu: &Gpu, l: &mut Live, hint: Option<(WindowId, Rect, f64, bool, b
             rect = Rect::from_edges(r.left as f64, r.top as f64, r.right as f64, r.bottom as f64);
         }
     }
-    // **Arriving at a window, its corner is read before the ring moves over it**: the ring
-    // still sits around the last one, so the pixels are the window's own and DWM's.
-    if !l.up && l.ring_seen != Some(id) {
-        l.ring_read = corners::look(crate::shell::win::hwnd_of(id));
-        l.ring_seen = Some(id);
-        l.ring_check = RING_CHECK_FRAMES;
+    let left = (!l.up && l.ring_seen != Some(id)).then(|| l.ring_seen.replace(id).map(crate::shell::win::hwnd_of));
+    if left.is_some() {
+        if motion::animates(Motion::Strip) && !motion::reduced() {
+            l.ring_came.snap([0.0]);
+            l.ring_came.aim([CAME], RING_COMES);
+        }
     }
     let t = overlay::device(thickness, l.dpi).round().max(1.0) as i32;
-    let (w, h) = (rect.w as i32 + 2 * t, rect.h as i32 + 2 * t);
-    if w <= 2 * t || h <= 2 * t {
+    let d = dress::now();
+    // What this shell's ring has past its line, in device pixels: the window it is drawn on is larger by it.
+    let m = t + overlay::device(dress::reach(d.skin) as f64, l.dpi).ceil() as i32;
+    let (w, h) = (rect.w as i32 + 2 * m, rect.h as i32 + 2 * m);
+    if w <= 2 * m || h <= 2 * m {
         unsafe {
             let _ = ShowWindow(l.ring, SW_HIDE);
         }
         return;
     }
     let (accent, radius) = ring_look(l, floating, sticky);
+    let hwnd = crate::shell::win::hwnd_of(id);
+    corners::set_round_ring((radius > 0.0).then_some(hwnd), left.flatten().or(Some(hwnd)));
     let alpha = l.ring_fade.byte(255) as f32 / 255.0;
-    if l.ring_painted != Some((w, h, t, accent, radius.to_bits(), alpha.to_bits())) {
+    let came = if d.on() { l.ring_came.pos()[0] / CAME } else { 1.0 };
+    // Glass shows what it lies over: another place or another wallpaper is another picture.
+    let glass = d.skin == Skin::Glass;
+    let under = glass.then(|| (rect.x as i32, rect.y as i32, crate::shell::overview_ui::wallpaper_turn(), floating || sticky));
+    let key = (w, h, t, accent, radius.to_bits(), alpha.to_bits(), came.to_bits(), d, under);
+    if l.ring_painted != Some(key) {
         // ponytail: the swap chain is resized to the ring, so a ring travelling with a
         // stand-in reallocates two buffers a frame for the length of an episode. Measured
         // against nothing yet; the upgrade if it shows is a buffer that only ever grows.
         if l.ring_painted.map(|(pw, ph, ..)| (pw, ph)) != Some((w, h)) {
             let _ = l.ring_surface.resize(w, h);
         }
-        l.ring_painted = Some((w, h, t, accent, radius.to_bits(), alpha.to_bits()));
+        let was = l.ring_painted.replace(key);
         let scale = l.dpi as f32 / 96.0;
-        let (t_dip, wd, hd) = (t as f32 / scale, w as f32 / scale, h as f32 / scale);
+        let made = glass && {
+            if was.is_some_and(|k| k.7.skin != Skin::Glass) {
+                l.ring_surface.forget();
+            }
+            let hole = Box2::new(m as f32, m as f32, (w - m) as f32, (h - m) as f32);
+            tube(l.monitor, (rect.x as i32 - m, rect.y as i32 - m), hole, scale, dress::Ring { hole, radius, t: t as f32, lap: 1.0, rgb: accent, came, a: alpha }, !(floating || sticky)).is_some_and(|q| {
+                let monitor = l.monitor;
+                gpu.draw_shaded(&l.ring_surface, &mut l.ring_fp, |back, stale| crate::shell::skin::ring(gpu, monitor, back, (w, h), stale, Some(&q), &[])).is_ok()
+            })
+        };
+        let (t_dip, m, wd, hd) = (t as f32 / scale, m as f32 / scale, w as f32 / scale, h as f32 / scale);
         // The window's outermost device pixel is DWM's translucent border: the stroke reaches
         // one pixel in over it (the ring sits right above the window), else it reads as a gap.
-        let o = 1.0 / scale;
-        let s = t_dip + o;
-        let _ = gpu.draw(&l.ring_surface, l.dpi, |kit| {
-            kit.stroke_round_rect(
-                s / 2.0,
-                s / 2.0,
-                wd - s,
-                hd - s,
-                match radius {
-                    // Inner curve at r - o, outer still at r + t: concentric with the window.
-                    r if r > 0.0 => (r - o).max(0.0) + s / 2.0,
-                    _ => 0.0,
-                },
-                s,
-                accent,
-                alpha,
-            );
-        });
+        let lap = 1.0 / scale;
+        if !made {
+            l.ring_surface.forget();
+            l.ring_fp = Default::default();
+            let _ = gpu.draw(&l.ring_surface, l.dpi, |kit| {
+                dress::ring(kit, &d, dress::Ring { hole: Box2::new(m, m, wd - m, hd - m), radius, t: t_dip, lap, rgb: accent, came, a: alpha }, 1.0);
+            });
+        }
     }
     // **Where the ring sits in the stack**, and the whole of ticket's defect 4: while
     // the curtain is up it rides on it and must be topmost with it, but at rest it
@@ -2497,14 +2668,18 @@ fn show_ring(gpu: &Gpu, l: &mut Live, hint: Option<(WindowId, Rect, f64, bool, b
         let _ = SetWindowPos(
             l.ring,
             Some(anchor),
-            rect.x as i32 - t,
-            rect.y as i32 - t,
+            rect.x as i32 - m,
+            rect.y as i32 - m,
             w,
             h,
             // Shown by the same call: a hidden window shown after its placement goes to the
             // top of the topmost band (measured, `seam.rs`), over the chord sheet.
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+    }
+    // Asked once the ring is where it goes: the window it left is bare from here on.
+    if let Some(left) = left {
+        corners::ring_moved(left, (radius <= 0.0).then_some(hwnd));
     }
     crate::shell::chord_sheet::lift();
 }
@@ -2706,6 +2881,7 @@ const SEAM_CLASS: PCWSTR = w!("NiriWinSeam");
 const RING_CLASS: PCWSTR = w!("NiriWinRing");
 
 fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<Live> {
+    let area = crate::shell::appbars::with_bands(monitor, work);
     // Three windows of the overlay family, and the whole of what makes them different:
     // the curtain and the ring own no redirection bitmap (DirectComposition draws them,
     // issue 21) and have no class brush at all; the seam has no `WM_PAINT` anywhere in
@@ -2721,7 +2897,7 @@ fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<L
         Some(wnd_proc),
         overlay::Brush::None,
         overlay::EX_CLICK_THROUGH | WS_EX_NOREDIRECTIONBITMAP,
-        work,
+        area,
     )?;
     let seam = overlay::open(
         SEAM_CLASS,
@@ -2745,7 +2921,7 @@ fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<L
         Some(wnd_proc),
         overlay::Brush::None,
         overlay::EX_CLICK_THROUGH | WS_EX_NOREDIRECTIONBITMAP,
-        work,
+        area,
     )?;
     let mark = overlay::open(
         RING_CLASS,
@@ -2781,15 +2957,19 @@ fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<L
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
-        let surface = gpu.surface(Kind::Curtain, curtain, work.2, work.3).ok()?;
+        // One colour or none: a pixel of it, stretched. Two screens of nothing at the size of a 1440p
+        // work area were 56 MB of the card's memory a monitor.
+        let surface = gpu.surface(Kind::Curtain, curtain, 1, 1).ok()?;
+        surface.stretch(area.2, area.3).ok()?;
         let ring_surface = gpu.surface(Kind::Ring, ring, 1, 1).ok()?;
         let seam_surface = gpu.surface(Kind::Ring, seam, 1, 1).ok()?;
-        let flight_surface = gpu.surface(Kind::Ring, flight, work.2, work.3).ok()?;
+        let flight_surface = gpu.surface(Kind::Ring, flight, area.2, area.3).ok()?;
         // Painted once, empty: a hole for the thumbnail to show through, as the curtain is.
-        let drag_surface = gpu.surface(Kind::Curtain, drag, work.2, work.3).ok()?;
+        let drag_surface = gpu.surface(Kind::Curtain, drag, 1, 1).ok()?;
         let _ = gpu.draw(&drag_surface, monitors::dpi_of(monitor), |_| {});
         let mark_surface = gpu.surface(Kind::Ring, mark, 1, 1).ok()?;
         Some(Live {
+            monitor,
             mark,
             mark_surface,
             mark_painted: None,
@@ -2804,16 +2984,17 @@ fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<L
             ring,
             ring_surface,
             ring_painted: None,
+            ring_fp: Default::default(),
             ring_fade: Fade::at(255.0),
+            ring_came: Spring::new([CAME], [CAME], RING_COMES),
             ring_seen: None,
-            ring_check: 0,
-            ring_read: None,
             flight,
             flight_surface,
             flight_painted: None,
+            flight_fp: Default::default(),
             flight_covers: Vec::new(),
             drag,
-            drag_surface,
+            _drag_surface: drag_surface,
             drag_thumb: None,
             ring_corners: CornerShape::Round,
             ring_hint: None,
@@ -2821,10 +3002,13 @@ fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<L
             surface,
             dpi: monitors::dpi_of(monitor),
             work,
+            area,
             up: false,
+            lead: None,
             reported: false,
             needs_paint: true,
             desk: 0,
+            dress: 0,
             slide: None,
             stand_ins: Vec::new(),
         })

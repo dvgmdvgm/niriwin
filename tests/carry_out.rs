@@ -1,24 +1,32 @@
 //! **A carry-out ends** (`.scratch/shelf-panel/issues/01`): a press on one of our windows,
 //! handed to `carry::start` the way the pump does it, must end its OLE drag when the button
 //! comes up - otherwise the "carrying" flag stays set and drag and drop stops working
-//! system-wide. Drives real mouse input (`SendInput`) for well under a second.
+//! system-wide. On the private desktop (`tests/headless`) no real input exists, so the press is
+//! the key state of the pump's thread: the drag's thread sees it only once the two queues share
+//! input state, which is what the carry-out has to arrange.
+
+mod headless;
 
 use std::time::{Duration, Instant};
 
 use niriwin::model::events::{LoadItem, ShelfItem};
 use niriwin::shell::carry;
 use windows::core::w;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SendInput, SetCapture, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEINPUT, MOUSE_EVENT_FLAGS, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_ESCAPE,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, SetKeyboardState, VK_ESCAPE, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-fn click(flag: MOUSE_EVENT_FLAGS) {
-    let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flag, ..Default::default() } } };
-    unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
+/// The left button as this thread's input state has it.
+fn button(down: bool) {
+    let mut keys = [0u8; 256];
+    keys[VK_LBUTTON.0 as usize] = if down { 0x80 } else { 0 };
+    unsafe { SetKeyboardState(&keys) }.unwrap();
+}
+
+/// A message to the window the running drag captured the mouse with.
+fn tell_drag(m: u32, w: usize) {
+    unsafe { PostMessageW(Some(GetCapture()), m, WPARAM(w), LPARAM(0)) }.unwrap();
 }
 
 /// Run this thread's messages for `ms`, or until `stop` says so.
@@ -42,7 +50,7 @@ fn pump(ms: u64, mut stop: impl FnMut(&MSG) -> bool) {
     }
 }
 
-unsafe extern "system" fn proc(h: HWND, m: u32, w: windows::Win32::Foundation::WPARAM, l: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> windows::Win32::Foundation::LRESULT {
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
@@ -51,23 +59,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: windows::Win32::Foundation::W
 fn carry_ended_by(end: impl FnOnce()) -> bool {
     static ONE_MOUSE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE_MOUSE.lock().unwrap_or_else(|e| e.into_inner());
-    // Another thread's window in the foreground, as in the product: the shelf never activates.
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let fg_stop = stop.clone();
-    let fg = std::thread::spawn(move || unsafe {
-        let hi = GetModuleHandleW(None).unwrap().into();
-        let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, lpszClassName: w!("NiriWinCarryTestFg"), ..Default::default() };
-        RegisterClassW(&class);
-        let h = CreateWindowExW(WS_EX_TOPMOST, w!("NiriWinCarryTestFg"), w!("fg"), WS_POPUP | WS_VISIBLE, 400, 400, 100, 100, None, None, Some(hi), None).unwrap();
-        pump(60_000, |_| fg_stop.load(std::sync::atomic::Ordering::Relaxed));
-        let _ = DestroyWindow(h);
-    });
-    unsafe { SetCursorPos(450, 450).unwrap() };
-    pump(200, |_| false);
-    click(MOUSEEVENTF_LEFTDOWN);
-    click(MOUSEEVENTF_LEFTUP);
-    pump(300, |_| false);
-
     let hwnd: HWND = unsafe {
         let hi = GetModuleHandleW(None).unwrap().into();
         let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, lpszClassName: w!("NiriWinCarryTest"), ..Default::default() };
@@ -75,12 +66,8 @@ fn carry_ended_by(end: impl FnOnce()) -> bool {
         CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("NiriWinCarryTest"), w!("t"), WS_POPUP | WS_VISIBLE, 100, 100, 200, 200, None, None, Some(hi), None)
             .unwrap()
     };
-    unsafe { SetCursorPos(150, 150).unwrap() };
-    pump(100, |_| false);
-
     // The press, on a window of this (the pump) thread, which holds the capture.
-    click(MOUSEEVENTF_LEFTDOWN);
-    pump(1000, |m| m.message == WM_LBUTTONDOWN);
+    button(true);
     unsafe { SetCapture(hwnd) };
 
     // The pump's CarryOut: let go of the capture, start the drag.
@@ -89,34 +76,30 @@ fn carry_ended_by(end: impl FnOnce()) -> bool {
     // The drag runs once DoDragDrop holds the capture (seen here: the queues are attached). Under a
     // loaded machine its thread takes seconds to get there; an end sent before is lost.
     pump(10_000, |_| !unsafe { GetCapture() }.is_invalid());
-    unsafe { SetCursorPos(180, 180).unwrap() };
     pump(200, |_| false);
+    assert!(carry::active(), "the drag must be running before it is ended");
 
     end();
     pump(3000, |m| m.message == 0 && !carry::active());
     let ended = !carry::active();
 
-    click(MOUSEEVENTF_LEFTUP);
-    pump(100, |_| false);
+    button(false);
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = fg.join();
     ended
 }
 
 #[test]
 fn a_carry_out_ends_when_the_button_comes_up() {
-    assert!(carry_ended_by(|| click(MOUSEEVENTF_LEFTUP)), "still running 3 s after the button came up");
+    let up = || {
+        button(false);
+        tell_drag(WM_LBUTTONUP, 0);
+    };
+    assert!(carry_ended_by(up), "still running 3 s after the button came up");
 }
 
 #[test]
 fn a_carry_out_ends_on_escape() {
-    let key = |up: bool| {
-        let f = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
-        let i = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: f, ..Default::default() } } };
-        unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
-    };
-    assert!(carry_ended_by(|| { key(false); pump(150, |_| false); key(true) }), "still running 3 s after Esc");
+    assert!(carry_ended_by(|| tell_drag(WM_KEYDOWN, VK_ESCAPE.0 as usize)), "still running 3 s after Esc");
 }

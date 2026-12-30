@@ -46,6 +46,8 @@ pub enum Ctl {
     Reload,
     /// A preset, by its place in [`bs::PRESETS`].
     Preset(u8),
+    /// A skin, by its place in [`crate::model::skin::SKINS`].
+    Skin(u8),
     /// The calendar a month back (-1) or on (1).
     Month(i32),
     /// A keyboard layout, by its place in the list.
@@ -359,6 +361,13 @@ pub fn plan(kind: Kind, widget_text: &str) -> Plan {
             b.text(r, "Presets", 12.0, false, true, Align::Start);
             let chosen = bar_panel::preset();
             b.line(32.0, 4.0, bs::PRESETS.iter().enumerate().map(|(i, p)| (p.letter().to_string(), Ctl::Preset(i as u8), None, *p as usize == chosen, false)).collect());
+            let r = b.row(22.0);
+            b.text(r, "Skin", 12.0, false, true, Align::Start);
+            let worn = bar_panel::skin();
+            // The two that stand on the user's edges, then the five that draw all of themselves.
+            for (from, row) in [(0, &crate::model::skin::SKINS[..2]), (2, &crate::model::skin::SKINS[2..5]), (5, &crate::model::skin::SKINS[5..])] {
+                b.line(32.0, 4.0, row.iter().enumerate().map(|(i, k)| (k.title().to_string(), Ctl::Skin((from + i) as u8), None, *k == worn, false)).collect());
+            }
             b.done()
         }
         Kind::Overflow => {
@@ -445,7 +454,7 @@ impl Look {
         Look { c }
     }
     fn tile(&self) -> f32 {
-        4.0
+        if crate::shell::skin::drawing().is_some() { 12.0 } else { 4.0 }
     }
 }
 
@@ -602,7 +611,7 @@ pub fn click(c: Ctl) {
         Ctl::Previous => bar_data::command(Command::Previous),
         Ctl::PlayPause => bar_data::command(Command::PlayPause),
         Ctl::Next => bar_data::command(Command::Next),
-        Ctl::Overview | Ctl::Animations | Ctl::Configurator | Ctl::Reload | Ctl::Preset(_) => bar_panel::act(c),
+        Ctl::Overview | Ctl::Animations | Ctl::Configurator | Ctl::Reload | Ctl::Preset(_) | Ctl::Skin(_) => bar_panel::act(c),
         Ctl::Month(delta) => bar_panel::step_month(delta),
         Ctl::Layout(i) => {
             if let Some((code, _)) = d.layouts.unwrap_or_default().get(i as usize) {

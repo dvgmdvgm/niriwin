@@ -172,6 +172,24 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
     // What the hover rules test against.
     m.zones.hole = hole;
     let mut placed = fixed_placed(m, &sizes, &hole, s, now);
+    // A skin's panels stand on its grid: off their edge and off the screen's sides.
+    let floats = crate::shell::skin::drawing().is_some();
+    let stand = |p: &mut Placed| {
+        if floats {
+            let gap = crate::model::skin::GAP * s;
+            let r = p.rest;
+            let along = |a: f32, b: f32, lo: f32, hi: f32| (lo + gap - a).max(0.0) + (hi - gap - b).min(0.0);
+            let (dx, dy) = match p.edge {
+                Edge::Top => (along(r.l, r.r, hole.l, hole.r), gap),
+                Edge::Bottom => (along(r.l, r.r, hole.l, hole.r), -gap),
+                Edge::Left => (gap, along(r.t, r.b, hole.t, hole.b)),
+                Edge::Right => (-gap, along(r.t, r.b, hole.t, hole.b)),
+            };
+            p.rest = Box2::new(r.l + dx, r.t + dy, r.r + dx, r.b + dy);
+            // Where it takes the mouse and the hover: whole, from the start.
+            p.now = p.rest;
+        }
+    };
     m.zones.dashboard = placed[0].rest;
     m.zones.osd = placed[3].rest;
     m.zones.utilities = placed[4].rest;
@@ -183,7 +201,9 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
         placed.push(Placed { kind: w.kind, rest, edge, shown, now: fr::slid(&rest, edge, shown, s) });
     }
     placed.extend(notif_placed(m, &sizes, &hole));
-    placed.retain(|p| p.shown > 0.001);
+    let own = |k: Kind| crate::model::shell_config::DRAWERS_KINDS.iter().zip(&st.settings.shell.drawers).any(|(d, x)| *d == k && x.own);
+    placed.retain(|p| p.shown > 0.001 && !own(p.kind));
+    placed.iter_mut().for_each(stand);
     // The preset's drawer: an 8 px fillet and corner, as the canvas draws it; the shell's corners
     // where two edges meet are `[shell] rounding`.
     let r = 8.0 * s;
@@ -192,8 +212,33 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
     measure.corners = fr::fused_corners(&hole, &screen, &measure, &[]);
     let (style, colours) = crate::shell::bar::style_now();
     let radii = fr::fused_corners(&hole, &screen, &measure, &placed.iter().map(|p| p.now).collect::<Vec<_>>());
-    let corners = fused_corners(kit, &hole, &screen, &radii, &colours, style.hairline);
-    st.mons[idx].region.extend(corners);
+    // On a skinned frame the shader makes the corners and every drawer's body, and moves what is
+    // written on it: the writing itself is laid where the drawer rests.
+    let skinned = crate::shell::skin::shaded();
+    // A skin without the shader: the same place, a body of its own ([`crate::shell::dress`]).
+    let dress = (floats && !skinned).then(crate::shell::dress::now);
+    if !floats {
+        let corners = fused_corners(kit, &hole, &screen, &radii, &colours, style.hairline);
+        st.mons[idx].region.extend(corners);
+    }
+    if skinned {
+        let m = &st.mons[idx];
+        let outs = placed
+            .iter()
+            .map(|p| {
+                let side = match p.edge {
+                    Edge::Top => 0,
+                    Edge::Left => 1,
+                    Edge::Right => 2,
+                    Edge::Bottom => 3,
+                };
+                // It opens across a breath before it opens away from its edge.
+                let deep = if p.kind == Kind::Notifications { 1.0 } else { m.drawers.get(p.kind).shown.at(now - 45.0) as f32 };
+                crate::shell::skin::Out { kind: p.kind, rest: p.rest, from: crate::shell::frame::grown_from(m, &st.settings.shell, p.kind, &p.rest, side), side, wide: p.shown, deep, round: crate::model::skin::PANEL_RADIUS * m.scale }
+            })
+            .collect();
+        st.mons[idx].outs = outs;
+    }
     if placed.is_empty() {
         return;
     }
@@ -201,41 +246,54 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
     let mut ctx = Ctx { kit, c: amber_scheme(st.scheme, &colours), s, now, dx: 0.0, dy: 0.0, hits: Vec::new(), hover: st.mons[idx].hover.clone(), live: true };
     let mut region = Vec::new();
     for p in &placed {
-        if let Some(o) = fr::drawer(&p.now, &hole, &measure) {
-            // Clipped to the hole and the band's own hairline, so the drawer and the band are one
-            // shape while its feet into the band never cover the bar's widgets.
-            gfx::clip(kit, hole.grow(s.ceil()), || {
-                if let Some(g) = gfx::geometry(kit, &o, false) {
-                    gfx::fill_geometry(kit, &g, colours.background, 1.0);
-                }
-                gfx::stroke_outline(kit, &o, 1.0, colours.stroke, 1.0);
+        if let Some(d) = &dress {
+            // It comes out of its edge as everything here does: from a little smaller, past its size, back.
+            let r = p.rest;
+            let (ox, oy) = match p.edge {
+                Edge::Top => ((r.l + r.r) / 2.0, r.t),
+                Edge::Bottom => ((r.l + r.r) / 2.0, r.b),
+                Edge::Left => (r.l, (r.t + r.b) / 2.0),
+                Edge::Right => (r.r, (r.t + r.b) / 2.0),
+            };
+            ctx.live = p.shown > 0.95;
+            gfx::layer(kit, (p.shown * 1.7).clamp(0.0, 1.0), None, || {
+                gfx::transformed(kit, 0.0, 0.0, 0.86 + 0.14 * p.shown, ox, oy, || {
+                    crate::shell::dress::drawer(kit, d, r, s);
+                    content(&mut ctx, st, idx, p, &look);
+                })
             });
+        } else {
+            if let Some(o) = fr::drawer(&p.now, &hole, &measure).filter(|_| !floats) {
+                // Clipped to the hole and the band's own hairline, so the drawer and the band are one
+                // shape while its feet into the band never cover the bar's widgets.
+                gfx::clip(kit, hole.grow(s.ceil()), || {
+                    if let Some(g) = gfx::geometry(kit, &o, false) {
+                        gfx::fill_geometry(kit, &g, colours.background, 1.0);
+                    }
+                    gfx::stroke_outline(kit, &o, 1.0, colours.stroke, 1.0);
+                });
+            }
+            if !p.now.intersect(&hole).is_empty() {
+                (ctx.dx, ctx.dy) = if skinned { (0.0, 0.0) } else { fr::content_offset(&p.rest, &p.now, p.edge) };
+                ctx.live = p.shown > 0.95;
+                gfx::clip(kit, if skinned { p.rest } else { p.now.intersect(&hole) }, || {
+                    gfx::layer(kit, if skinned { 1.0 } else { p.shown.clamp(0.0, 1.0) }, None, || {
+                        gfx::transformed(kit, ctx.dx, ctx.dy, 1.0, 0.0, 0.0, || content(&mut ctx, st, idx, p, &look));
+                    });
+                });
+            }
         }
-        let visible = p.now.intersect(&hole);
+        let visible = if dress.is_some() { p.rest } else { p.now.intersect(&hole) };
         if visible.is_empty() {
             continue;
         }
-        (ctx.dx, ctx.dy) = fr::content_offset(&p.rest, &p.now, p.edge);
-        ctx.live = p.shown > 0.95;
-        gfx::clip(kit, visible, || {
-            gfx::layer(kit, p.shown.clamp(0.0, 1.0), None, || {
-                gfx::transformed(kit, ctx.dx, ctx.dy, 1.0, 0.0, 0.0, || {
-                    if crate::shell::frame::panels::is_panel(p.kind) {
-                        let text = st.mons[idx].widget.as_ref().map(|w| w.text.clone()).unwrap_or_default();
-                        crate::shell::frame::panels::paint(&mut ctx, p.kind, &text, p.rest, &look);
-                    } else {
-                        crate::shell::frame::drawers_paint::paint(&mut ctx, st, idx, p);
-                    }
-                });
-            });
-        });
         if ctx.live {
             ctx.hits.insert(0, (visible, Hit::Inert));
         }
         ctx.dx = 0.0;
         ctx.dy = 0.0;
         ctx.live = true;
-        region.push(visible.grow(r));
+        region.push(if dress.is_some() { visible } else { visible.grow(r) });
         // Where a widget's drawer stands: what a press "on it" is measured by.
         if let Some(w) = st.mons[idx].widget.as_mut().filter(|w| w.kind == p.kind) {
             w.at = visible;
@@ -244,6 +302,16 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
     let m = &mut st.mons[idx];
     m.hits.extend(ctx.hits);
     m.region.extend(region);
+}
+
+/// What is written on a drawer, by its own painter.
+fn content(ctx: &mut Ctx, st: &mut State, idx: usize, p: &Placed, look: &crate::shell::frame::panels::Look) {
+    if crate::shell::frame::panels::is_panel(p.kind) {
+        let text = st.mons[idx].widget.as_ref().map(|w| w.text.clone()).unwrap_or_default();
+        crate::shell::frame::panels::paint(ctx, p.kind, &text, p.rest, look);
+    } else {
+        crate::shell::frame::drawers_paint::paint(ctx, st, idx, p);
+    }
 }
 
 /// **The shell's fused corners** (fused-edges): each corner of `hole` with a radius is filled with
@@ -292,8 +360,25 @@ fn fused_corners(kit: &Kit, hole: &Box2, screen: &Box2, radii: &[f32; 4], c: &cr
 
 /// The roles the drawers' painters read, set to the preset's colours (Amber).
 fn amber_scheme(base: Scheme, c: &crate::model::bar_style::Colours) -> Scheme {
+    // The roles Amber leaves to the base table are the skin's own on a skin.
+    let glass = crate::shell::skin::drawing().is_some_and(|(k, _)| k == crate::model::skin::Skin::Glass);
+    let base = match crate::shell::skin::drawing() {
+        None => base,
+        Some(_) => Scheme {
+            surface_container_high: gfx::mix(c.background, c.foreground, 0.09),
+            // A slider's track has to show on glass that a white window lights from below.
+            surface_container_highest: gfx::mix(c.background, c.foreground, if glass { 0.40 } else { 0.24 }),
+            inverse_surface: c.foreground,
+            inverse_on_surface: c.background,
+            primary_container: gfx::mix(c.background, c.accent, 0.34),
+            on_primary_container: c.foreground,
+            tertiary: gfx::mix(c.accent, c.foreground, 0.55),
+            ..base
+        },
+    };
+    // Over glass the accent is also an ink, and red on a blurred red has to read: a step lighter.
     Scheme {
-        primary: c.accent,
+        primary: if glass { gfx::mix(c.accent, c.foreground, 0.22) } else { c.accent },
         on_primary: c.on_accent,
         on_surface: c.foreground,
         on_surface_variant: c.muted,

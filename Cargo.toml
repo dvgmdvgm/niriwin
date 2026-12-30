@@ -1,6 +1,6 @@
 ﻿[package]
 name = "niriwin"
-version = "0.4.1"
+version = "0.5.0"
 license = "MIT"
 description = "A scrollable-strip window manager for Windows, in the model of niri."
 edition = "2021"
@@ -138,6 +138,12 @@ features = [
     "Wdk_Graphics_Direct3D",
     "Win32_Storage_FileSystem",
     "Win32_Devices_Bluetooth",
+    # What moves behind the glass (`shell::behind`): Windows' own capture of one window, on the
+    # card, and the two doors between WinRT's Direct3D and ours. The same crate, no new one.
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
 ]
 
 # `#[implement]` expands to `::windows_core::...`, so the crate has to be nameable.

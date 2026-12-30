@@ -17,7 +17,7 @@ cargo build --release
 ```
 
 The exe lands in `target\release\niriwin.exe`.
-`build.bat` does the same build, checks that the right linker is on `PATH`, offers to stop a running NiriWin (which holds its own exe open), and starts the new build.
+`build.bat` does the same build, checks that the right linker is on `PATH`, offers to stop a running NiriWin (which holds its own exe open), copies the exe to `dist\` and starts it from there. Its `data\` folder is then `dist\data\`.
 
 For the smallest and fastest exe, use the shipping profile:
 

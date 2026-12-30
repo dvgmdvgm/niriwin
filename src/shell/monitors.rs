@@ -122,6 +122,12 @@ fn edid_at(path: &[u16]) -> Option<Vec<u8>> {
 ///
 /// 96 when the handle is stale, which is a monitor that has just been unplugged: the
 /// surface about to be drawn on it is about to be taken down anyway.
+/// The whole of a monitor, in virtual-desktop device coordinates; `None` for one that is gone.
+pub fn bounds_of(id: MonitorId) -> Option<RECT> {
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(HMONITOR(id.0 as usize as *mut core::ffi::c_void), &mut info) }.as_bool().then_some(info.rcMonitor)
+}
+
 pub fn dpi_of(id: MonitorId) -> u32 {
     let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
     let handle = HMONITOR(id.0 as usize as *mut core::ffi::c_void);
@@ -141,6 +147,15 @@ pub fn enumerate() -> Vec<MonitorInfo> {
             LPARAM(&mut out as *mut Vec<MonitorInfo> as isize),
         );
     }
+    // Who they are is asked of the system once: it reads every monitor's EDID from its device's key, and the
+    // pump asks every second. The same handles at the same places are the same monitors until told otherwise.
+    let desk: Desk = out.iter().map(|m| (m.id, m.device.clone(), m.bounds)).collect();
+    if let Some((_, names)) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|k| k.0 == desk) {
+        for (m, (k, label)) in out.iter_mut().zip(names) {
+            (m.key, m.label) = (k.clone(), label.clone());
+        }
+        return out;
+    }
     let paths = device_paths();
     let raw: Vec<_> = out
         .iter()
@@ -151,10 +166,25 @@ pub fn enumerate() -> Vec<MonitorInfo> {
         .zip(&out)
         .map(|(b, m)| (b, rect_of(m.bounds)))
         .collect();
-    for (m, (k, label)) in out.iter_mut().zip(edid::keys(&raw)) {
+    let names = edid::keys(&raw);
+    // One that did not answer is asked again: a monitor that wakes may be slow to say who it is.
+    if !names.is_empty() && names.iter().all(|n| n.0.is_some()) {
+        *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((desk, names.clone()));
+    }
+    for (m, (k, label)) in out.iter_mut().zip(names) {
         (m.key, m.label) = (k, label);
     }
     out
+}
+
+type Desk = Vec<(MonitorId, String, RECT)>;
+
+/// The monitors last seen and what [`edid::keys`] made of them.
+static KNOWN: std::sync::Mutex<Option<(Desk, Vec<(Option<String>, Option<String>)>)>> = std::sync::Mutex::new(None);
+
+/// The system said that the monitors, or anything about them, changed: they are asked who they are again.
+pub fn forget() {
+    *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 unsafe extern "system" fn collect(

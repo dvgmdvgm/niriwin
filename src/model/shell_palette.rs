@@ -2,8 +2,9 @@
 //! shell: the preset's (today's tokens; a token written beside it still wins). Icons and fonts are
 //! tokens too. Pure.
 
-use crate::model::bar_style::Font;
-use crate::model::config::Config;
+use crate::model::bar_style::{BarStyle, Font, Tint};
+use crate::model::config::{Config, Palette};
+use crate::model::skin::Skin;
 use crate::model::material;
 use crate::model::shell_config::resolve as settings;
 
@@ -53,7 +54,15 @@ impl Tokens {
 /// The shell's tokens. `wallpaper` is the wallpaper's colour, what a preset token asking for it takes.
 pub fn resolve(cfg: &Config, wallpaper: Option<u32>) -> Tokens {
     let s = settings(cfg);
-    let c = s.tokens.colours(&cfg.palette, wallpaper);
+    let skin = cfg.frame.skin;
+    let palette = skin.palette(&cfg.palette);
+    let mut style = skin.dress(&s.tokens);
+    if skin != Skin::Amber {
+        // The matter has its own ground; the user's accent is the one colour that crosses over.
+        let accent = Tint::Rgb(skin.palette(&Palette { accent: style.accent.resolve(cfg.palette.accent, wallpaper), ..cfg.palette }).accent);
+        style = BarStyle { background: Tint::Palette, foreground: Tint::Palette, muted: Tint::Palette, surface: Tint::Palette, accent, ..style };
+    }
+    let c = style.colours(&palette, wallpaper);
     Tokens {
         background: c.background,
         foreground: c.foreground,
@@ -62,8 +71,8 @@ pub fn resolve(cfg: &Config, wallpaper: Option<u32>) -> Tokens {
         stroke: c.stroke,
         on_accent: c.on_accent,
         quiet: c.muted,
-        muted: cfg.palette.muted,
-        alarm: cfg.palette.alarm,
+        muted: palette.muted,
+        alarm: palette.alarm,
         icons: IconSet::Segoe,
         font: if s.tokens.font == Font::Mono { SEGOE_MONO } else { SEGOE },
     }

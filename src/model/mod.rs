@@ -55,6 +55,8 @@ pub mod rule_editor;
 pub mod resync;
 pub mod rules;
 pub mod settings;
+pub mod figure;
+pub mod skin;
 pub mod spring;
 pub mod strip;
 pub mod tabbed;

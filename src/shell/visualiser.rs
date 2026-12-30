@@ -15,6 +15,8 @@ use crate::model::spectrum::Spectrum;
 /// Samples per analysis block: 43 ms at 48 kHz.
 const SIZE: usize = 2048;
 const TICK: Duration = Duration::from_millis(10);
+/// The same while nothing sounds and every bar is down: soon enough for a sound's first beat.
+const QUIET_TICK: Duration = Duration::from_millis(40);
 
 static BARS: Mutex<Vec<f32>> = Mutex::new(Vec::new());
 static RUNNING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
@@ -27,6 +29,7 @@ pub fn start(bars: usize, wake: fn()) {
     *lock(&RUNNING) = Some(stop.clone());
     let _ = std::thread::Builder::new().name("visualiser".into()).spawn(move || {
         crate::shell::sources::thread_init();
+        crate::shell::quiet_thread();
         while !stop.load(Ordering::Relaxed) {
             // Returns on any capture error (the device went away, the default changed and the
             // old one was invalidated): open the default again after a breath.
@@ -42,6 +45,11 @@ pub fn stop() {
         s.store(true, Ordering::Relaxed);
     }
     lock(&BARS).iter_mut().for_each(|b| *b = 0.0);
+}
+
+/// Whether the sound is being captured.
+pub fn listening() -> bool {
+    lock(&RUNNING).is_some()
 }
 
 /// The bars as they stand, 0..1 each; empty before the first [`start`].
@@ -75,8 +83,9 @@ fn capture(bars: usize, wake: fn(), stop: &AtomicBool) -> Option<()> {
         let mut ring: VecDeque<f32> = std::iter::repeat_n(0.0, SIZE).collect();
         let quiet_tick = (rate as usize / 100).max(1);
         let mut out = Some(());
+        let mut quiet = false;
         while !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(TICK);
+            std::thread::sleep(if quiet { QUIET_TICK } else { TICK });
             let mut got = 0;
             loop {
                 let Ok(n) = cap.GetNextPacketSize() else {
@@ -114,6 +123,11 @@ fn capture(bars: usize, wake: fn(), stop: &AtomicBool) -> Option<()> {
             }
             while ring.len() > SIZE {
                 ring.pop_front();
+            }
+            // Silence through and through, and the bars already down: there is nothing to work out.
+            quiet = spectrum.bars().iter().all(|b| *b == 0.0) && ring.iter().all(|x| *x == 0.0);
+            if quiet {
+                continue;
             }
             let new = spectrum.feed(ring.make_contiguous()).to_vec();
             let started = {

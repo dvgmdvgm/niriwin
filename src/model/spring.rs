@@ -68,6 +68,11 @@ pub fn tuning(speed: f32, bounce: f32) -> (f32, f32) {
     (STIFFNESS * speed * speed, DAMPING_RATIO - 0.4 * bounce)
 }
 
+/// How much of `sqrt(k) * distance` - the most a critically damped spring may start with and never
+/// pass its target - a gesture gives its picture at once. At 0.7 half the way takes 52 ms instead
+/// of 93 (`speed = 0.6`), and a bounce overshoots by about 1 % more at most settings (4 at the loosest).
+pub const LAUNCH: f32 = 0.7;
+
 /// The longest step the integrator takes. A frame the OS stole (a rescan, a swap chain
 /// stall) must not be able to explode the spring.
 const MAX_SUB_STEP: f32 = 0.004;
@@ -126,6 +131,25 @@ impl<const N: usize> Spring<N> {
     /// A spring that starts already moving: a flick let go with speed.
     pub fn with_velocity(from: [f32; N], to: [f32; N], vel: [f32; N], tuning: (f32, f32)) -> Self {
         Spring { vel, ..Spring::new(from, to, tuning) }
+    }
+
+    /// **A gesture answered at once**: born at `from`, already going at [`LAUNCH`] of the fastest
+    /// start critical damping holds without passing the target. From rest the first frames cross
+    /// next to nothing, and that ease-in is what the eye calls lag.
+    pub fn launched(from: [f32; N], to: [f32; N], tuning: (f32, f32)) -> Self {
+        let mut s = Spring::new(from, from, tuning);
+        s.relaunch(to, tuning);
+        s
+    }
+
+    /// [`retarget`](Spring::retarget) by a gesture: the speed carries, and the way the target
+    /// moved adds its own launch - so an aim repeated adds nothing, and a held key's presses add up.
+    pub fn relaunch(&mut self, to: [f32; N], tuning: (f32, f32)) {
+        let kick = tuning.0.sqrt() * LAUNCH;
+        for i in 0..N {
+            self.vel[i] += (to[i] - self.target[i]) * kick;
+        }
+        self.retarget(to, tuning);
     }
 
     /// How fast the spring is going this frame, in its own units per second.
@@ -444,6 +468,46 @@ mod tests {
             assert!(s.pos()[0] <= near + POS_EPS, "overshot to {}", s.pos()[0]);
         }
         assert!(s.settled());
+    }
+
+    /// **A gesture's first frame already moves, and nothing is paid for it**: half the way in under
+    /// two thirds of the time, no overshoot without a bounce, no later landing.
+    #[test]
+    fn a_launched_spring_answers_sooner_and_never_passes_the_target() {
+        let run = |mut s: Spring<1>| {
+            let (mut half, mut end, mut peak) = (0, 0, 0.0f32);
+            for frame in 1..=600 {
+                s.step(1.0 / 240.0);
+                peak = peak.max(s.pos()[0]);
+                if half == 0 && s.pos()[0] >= 500.0 {
+                    half = frame;
+                }
+                if end == 0 && s.settled() {
+                    end = frame;
+                }
+            }
+            (half, end, peak)
+        };
+        let (rest, going) = (run(Spring::new([0.0], [1000.0], CRITICAL)), run(Spring::launched([0.0], [1000.0], CRITICAL)));
+        assert!(going.0 * 3 <= rest.0 * 2, "half way after {} frames, {} from rest", going.0, rest.0);
+        assert!(going.1 <= rest.1, "it lands no later: {} and {}", going.1, rest.1);
+        assert!(going.2 <= 1000.0 + POS_EPS, "overshot to {}", going.2);
+    }
+
+    /// An aim repeated is not a gesture, and one on the heels of another adds to its speed.
+    #[test]
+    fn a_relaunch_adds_only_what_the_target_moved() {
+        let mut s = Spring::launched([0.0], [500.0], CRITICAL);
+        s.step(1.0 / 120.0);
+        let v = s.vel[0];
+        s.relaunch([500.0], CRITICAL);
+        assert_eq!(s.vel[0], v, "the same target: nothing new was asked");
+        s.relaunch([900.0], CRITICAL);
+        assert!(s.vel[0] > v, "a second press is felt at once");
+        while !s.settled() {
+            s.step(1.0 / 120.0);
+            assert!(s.pos()[0] <= 900.0 + POS_EPS, "overshot to {}", s.pos()[0]);
+        }
     }
 
     /// **The generalization, asserted as the thing it claims to be**: one integrator, not

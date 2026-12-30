@@ -222,6 +222,8 @@ pub enum Action {
     MediaPlayPause,
     MediaNext,
     MediaPrevious,
+    /// The shell's next skin (`model::skin`), round to the first; the shell answers it.
+    NextSkin,
     /// **System levels, the shell's whole** (`.scratch/shell-taskbar/spec.md`): the shell
     /// changes the default output's volume and mute, and the brightness the OSD slider
     /// acts on, by the shell-wide `step` percent, and shows the OSD. The model never
@@ -340,6 +342,7 @@ pub const ALL: &[Action] = &[
     Action::MediaPlayPause,
     Action::MediaNext,
     Action::MediaPrevious,
+    Action::NextSkin,
     Action::VolumeUp,
     Action::VolumeDown,
     Action::ToggleMute,
@@ -421,6 +424,7 @@ impl Action {
             Action::ToggleSession => "toggle-session",
             Action::ToggleUtilities => "toggle-utilities",
             Action::ToggleNightLight => "toggle-night-light",
+            Action::NextSkin => "next-skin",
             Action::MediaPlayPause => "media-play-pause",
             Action::MediaNext => "media-next",
             Action::MediaPrevious => "media-previous",

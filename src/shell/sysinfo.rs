@@ -20,7 +20,7 @@ use windows::core::{GUID, PCSTR, PCWSTR};
 use windows::Win32::Foundation::HANDLE;
 
 use crate::model::weather::{self, Weather};
-use crate::shell::bar_data::Battery;
+use crate::shell::bar_data::{self, Battery};
 use crate::shell::sources as s;
 
 // ------------------------------------------------------------------------------ readings
@@ -140,6 +140,13 @@ pub fn want(groups: u32, wake: fn()) {
     }
 }
 
+/// Everything shown is read again, now; nothing is while the collector has not been needed.
+pub(crate) fn poke() {
+    if let Some(tx) = COLLECTOR.get() {
+        let _ = lock(tx).send(Job::Poke);
+    }
+}
+
 fn wanted(g: Group) -> bool {
     WANTED.load(Ordering::Relaxed) & g as u32 != 0
 }
@@ -184,7 +191,7 @@ pub fn set_power_mode(m: PowerMode) {
 pub fn wifi_connect(ssid: &str) {
     let ssid = ssid.to_string();
     command(Group::Wifi, move || {
-        let _ = wlan(|h, iface| unsafe {
+        let _ = s::wlan(|h, iface| unsafe {
             use windows::Win32::NetworkManagement::WiFi::{wlan_connection_mode_profile, WlanConnect, WLAN_CONNECTION_PARAMETERS};
             let Some(n) = available(h, iface).into_iter().flatten().find(|n| ssid_of(n) == ssid && n.dwFlags & 2 != 0) else { return Some(()) };
             let p = WLAN_CONNECTION_PARAMETERS {
@@ -201,7 +208,7 @@ pub fn wifi_connect(ssid: &str) {
 /// Asks every Wi-Fi interface to scan; the list refreshes as the scan lands.
 pub fn wifi_scan() {
     command(Group::Wifi, || {
-        let _ = wlan(|h, iface| unsafe {
+        let _ = s::wlan(|h, iface| unsafe {
             windows::Win32::NetworkManagement::WiFi::WlanScan(h, iface, None, None, None);
             None::<()>
         });
@@ -275,7 +282,7 @@ fn command(g: Group, f: impl FnOnce() + Send + 'static) {
     send(Job::Command(g, Box::new(f)));
 }
 
-/// How often a shown reading is refreshed, and the weather.
+/// How often a shown reading is refreshed (`bar_data::due`: one nobody sees, seldom), and the weather.
 const PERIOD: Duration = Duration::from_millis(2000);
 const WEATHER_PERIOD: Duration = Duration::from_secs(30 * 60);
 const WEATHER_RETRY: Duration = Duration::from_secs(2 * 60);
@@ -289,6 +296,7 @@ struct Worker {
     tx: Sender<Box<dyn FnOnce() + Send>>,
     busy: Arc<AtomicBool>,
     since: Option<Instant>,
+    read: Option<Instant>,
 }
 
 impl Worker {
@@ -296,11 +304,12 @@ impl Worker {
         let (tx, rx) = channel::<Box<dyn FnOnce() + Send>>();
         let _ = std::thread::Builder::new().name(format!("frame-data-{group:?}")).spawn(move || {
             s::thread_init();
+            crate::shell::quiet_thread();
             while let Ok(job) = rx.recv() {
                 job();
             }
         });
-        Worker { group, tx, busy: Default::default(), since: None }
+        Worker { group, tx, busy: Default::default(), since: None, read: None }
     }
 
     /// Runs `job` unless the last one is still running; one that outlives its timeout has
@@ -324,6 +333,7 @@ impl Worker {
 }
 
 fn collect(rx: Receiver<Job>) {
+    crate::shell::quiet_thread();
     let mut workers: Vec<Worker> = GROUPS.into_iter().map(Worker::new).collect();
     let mut weather_at: Option<Instant> = None;
     let weather_ok = Arc::new(AtomicBool::new(false));
@@ -332,8 +342,9 @@ fn collect(rx: Receiver<Job>) {
         let job = if WANTED.load(Ordering::Relaxed) == 0 {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            rx.recv_timeout(PERIOD)
+            rx.recv_timeout(if WANTED.load(Ordering::Relaxed) & bar_data::watched_sys() != 0 { PERIOD } else { bar_data::KEPT })
         };
+        let asked = matches!(job, Ok(_));
         match job {
             Err(RecvTimeoutError::Disconnected) => return,
             Ok(Job::Command(g, f)) => {
@@ -346,7 +357,7 @@ fn collect(rx: Receiver<Job>) {
             Ok(Job::Poke) | Err(RecvTimeoutError::Timeout) => {}
         }
         for w in workers.iter_mut() {
-            if !wanted(w.group) {
+            if !wanted(w.group) || !bar_data::due(asked, bar_data::watched_sys() & w.group as u32 != 0, &mut w.read) {
                 continue;
             }
             match w.group {
@@ -864,26 +875,6 @@ fn https_get(host: &str, path: &str) -> Option<Vec<u8>> {
 
 // --------------------------------------------------------------------------- Wi-Fi, BT
 
-/// Runs `f` on each WLAN interface until it answers `Some`.
-fn wlan<T>(mut f: impl FnMut(HANDLE, &GUID) -> Option<T>) -> Option<T> {
-    use windows::Win32::NetworkManagement::WiFi::*;
-    unsafe {
-        let (mut version, mut h) = (0u32, HANDLE::default());
-        if WlanOpenHandle(2, None, &mut version, &mut h) != 0 {
-            return None;
-        }
-        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
-        let mut out = None;
-        if WlanEnumInterfaces(h, None, &mut list) == 0 && !list.is_null() {
-            let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), (*list).dwNumberOfItems as usize);
-            out = items.iter().find_map(|i| f(h, &i.InterfaceGuid));
-            WlanFreeMemory(list as *const _);
-        }
-        WlanCloseHandle(h, None);
-        out
-    }
-}
-
 /// `None` when WLAN refuses (on Windows 11 24H2 and later, when location access is off for
 /// desktop apps).
 unsafe fn available(h: HANDLE, iface: &GUID) -> Option<Vec<windows::Win32::NetworkManagement::WiFi::WLAN_AVAILABLE_NETWORK>> {
@@ -909,7 +900,7 @@ fn ssid_of(n: &windows::Win32::NetworkManagement::WiFi::WLAN_AVAILABLE_NETWORK) 
 fn networks() -> Option<Vec<WifiNetwork>> {
     let mut out: Vec<WifiNetwork> = Vec::new();
     let mut refused = false;
-    wlan(|h, iface| {
+    s::wlan(|h, iface| {
         let Some(list) = (unsafe { available(h, iface) }) else {
             refused = true;
             return None::<()>;

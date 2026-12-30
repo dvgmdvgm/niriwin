@@ -41,7 +41,7 @@ use crate::model::ids::{MonitorId, WindowId};
 use crate::model::intents::{OverlayHint, PlacementIntent};
 use crate::model::events::MonitorDesc;
 use crate::model::rescue;
-use crate::model::seam_veil::{cover_first, crop, region, sources, stays, veils};
+use crate::model::seam_veil::{cover_first, crop, floor, on_floor, region, sources, stays, veils};
 use crate::shell::win::rect_of;
 use crate::shell::{desktop, overlay, win};
 
@@ -80,6 +80,8 @@ thread_local! {
     /// Every crossing window (handle, its own monitor), as `sources` reads it; retaken by each
     /// entry point before it paints.
     static CROSSING: RefCell<Vec<(isize, Rect)>> = const { RefCell::new(Vec::new()) };
+    /// Every veil that is up.
+    static VEILS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Retake [`CROSSING`] from the crossings on record plus `extra` (a pass's new ones).
@@ -310,6 +312,7 @@ fn open_veil(at: Rect) -> HWND {
     unsafe {
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), overlay::CLICK_THROUGH_ALPHA, LWA_ALPHA);
     }
+    VEILS.with_borrow_mut(|v| v.push(hwnd.0 as isize));
     hwnd
 }
 
@@ -318,6 +321,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 }
 
 fn drop_veil(v: Veil) {
+    VEILS.with_borrow_mut(|all| all.retain(|h| *h != v.hwnd.0 as isize));
     for t in v.thumbs {
         unsafe {
             let _ = DwmUnregisterThumbnail(t);
@@ -333,22 +337,33 @@ fn drop_veil(v: Veil) {
 /// topmost bit sits right under the top of the band (measured), and stopping there put the
 /// veil above the bars and the taskbar.
 fn bottom_of_topmost(me: HWND) -> Option<HWND> {
-    let mut last = None;
+    let last = floor(&topmost_band(), &aside(me));
+    Some(last.map_or(HWND_TOPMOST, |h| HWND(h as *mut core::ffi::c_void)))
+}
+
+/// The visible windows down to the first ordinary one, that one included.
+fn topmost_band() -> Vec<(isize, bool)> {
+    let mut out = Vec::new();
     let mut cur = unsafe { GetTopWindow(None) }.ok();
     while let Some(h) = cur {
-        if !unsafe { IsWindowVisible(h) }.as_bool() {
-            cur = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
-            continue;
-        }
-        if unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST == 0 {
-            break;
-        }
-        if h != me {
-            last = Some(h);
+        if unsafe { IsWindowVisible(h) }.as_bool() {
+            let topmost = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
+            out.push((h.0 as isize, topmost));
+            if !topmost {
+                break;
+            }
         }
         cur = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
     }
-    last.or(Some(HWND_TOPMOST))
+    out
+}
+
+/// The windows a veil's depth is not measured by ([`floor`]).
+fn aside(me: HWND) -> Vec<isize> {
+    let mut out = vec![me.0 as isize];
+    CROSSING.with_borrow(|c| out.extend(c.iter().map(|c| c.0)));
+    VEILS.with_borrow(|v| out.extend(v));
+    out
 }
 
 /// Rebuild the veil's picture: the desktop, then every ordinary window under it bottom first
@@ -457,18 +472,11 @@ pub fn refresh() {
     });
 }
 
-/// No visible topmost window is below `veil`. Something at the start of a curtain episode
+/// No visible topmost window is below `veil` but the ones it lies over ([`floor`]). Something at the start of a curtain episode
 /// leaves the veil at the top of the band, over the bars and the taskbar (z-order dump), so
 /// [`refresh`] checks and puts it back.
 fn lowest_topmost(veil: HWND) -> bool {
-    let mut cur = unsafe { GetWindow(veil, GW_HWNDNEXT) }.ok();
-    while let Some(h) = cur {
-        if unsafe { IsWindowVisible(h) }.as_bool() {
-            return unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST == 0;
-        }
-        cur = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
-    }
-    true
+    on_floor(&topmost_band(), veil.0 as isize, &aside(veil))
 }
 
 /// `a` is above `b` in the topmost band's walk. Only a topmost window can be above the veil.

@@ -14,6 +14,8 @@
 //! Placing  --same, within grace-------------> Placing   (re-apply, S unchanged)
 //! Placing  --still at the frame it rested
 //!            at, within 6 s patience--------> Placing   (re-apply, S unchanged: slow)
+//! Placing  --same, fullscreen or tiled by
+//!            a rule-------------------------> Placing   (re-apply, S unchanged)
 //! Placing  --shell finds it hung------------> Placing   (nothing written, patience restarts)
 //! any      --our whole MoveAndSize rect-----> ours      (a size arriving after the move)
 //! Placing  --single-window fallback failed--> same strike scale as above
@@ -52,7 +54,7 @@
 //! one by [`PlacementAutomaton::assign_all`] and its only initiative is asking for the
 //! same target again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::episode::{
     settled_matches, target_matches, Episode, DRAG_TIMEOUT_MS, EPISODE_CHECK_MS,
@@ -104,9 +106,6 @@ struct Window {
     /// fights a window that is not on the desktop to fight over.
     minimized: bool,
     last_frame: Option<Rect>,
-    /// In application fullscreen: moving back over its monitor after we moved it is
-    /// the application's habit, not resistance. It is sent back to its target, never struck.
-    fullscreen: bool,
     /// Where the window stood when the open episode asked it to move. Found still
     /// there, it has not answered yet: slow, not resisting - until the patience runs out.
     origin_frame: Option<Rect>,
@@ -121,6 +120,9 @@ struct Window {
 pub struct PlacementAutomaton {
     windows: BTreeMap<WindowId, Window>,
     generation: u64,
+    /// Windows whose own moves are never struck - see [`Self::set_unstruck`]. Beside the
+    /// windows and not on them: it is said before the first target registers the window.
+    unstruck: BTreeSet<WindowId>,
 }
 
 impl PlacementAutomaton {
@@ -132,6 +134,12 @@ impl PlacementAutomaton {
     /// dragged window is the user's, a floating one is nobody's to place.
     pub fn state(&self, id: WindowId) -> Option<WindowState> {
         self.windows.get(&id).map(|w| w.state)
+    }
+
+    /// The state and the target last asked for: what the shell's stray tripwire compares
+    /// reality against.
+    pub fn expectation(&self, id: WindowId) -> Option<(WindowState, Target)> {
+        self.windows.get(&id).map(|w| (w.state, w.target))
     }
 
     /// The model gives one window a target. First assign is also the adoption.
@@ -225,16 +233,21 @@ impl PlacementAutomaton {
         }
     }
 
-    /// The model reads this window as in application fullscreen (or no longer does).
-    pub fn set_fullscreen(&mut self, id: WindowId, on: bool) {
-        if let Some(w) = self.windows.get_mut(&id) {
-            w.fullscreen = on;
-        }
+    /// **A window that belongs in its column whatever it does with itself**: one that covers,
+    /// or opened covering, its monitor (snapping back is the application's habit), or one a
+    /// rule tiles by name. It is sent back to its target, never struck for moving. A write
+    /// that *fails* still counts: re-applying that at once would never end.
+    pub fn set_unstruck(&mut self, id: WindowId, on: bool) {
+        match on {
+            true => self.unstruck.insert(id),
+            false => self.unstruck.remove(&id),
+        };
     }
 
     /// The window is gone, or was released by the predicate: out of the model.
     pub fn forget(&mut self, id: WindowId) {
         self.windows.remove(&id);
+        self.unstruck.remove(&id);
     }
 
     /// Events in, intents out. Everything else in this module is reached from here.
@@ -382,14 +395,12 @@ impl PlacementAutomaton {
             }
             // `Settled --foreign move, outside frame--> Placing (episode: S=1)`. The
             // new episode opens already carrying the strike it opened for.
-            WindowState::Settled => {
-                let fullscreen = self.windows.get(&id).is_some_and(|w| w.fullscreen);
-                self.open_and_apply(id, u32::from(!fullscreen), at_ms)
-            }
+            WindowState::Settled => self.open_and_apply(id, u32::from(!self.unstruck.contains(&id)), at_ms),
             // `Placing --same, within grace--> Placing (re-apply, S unchanged)`.
             WindowState::Placing if in_grace => self.reapply(id, at_ms),
             // A slow window is asked again and never struck while the patience lasts.
             WindowState::Placing if lagging => self.reapply(id, at_ms),
+            WindowState::Placing if self.unstruck.contains(&id) => self.reapply(id, at_ms),
             WindowState::Placing => self.strike(id, at_ms),
         }
     }
@@ -510,9 +521,6 @@ impl PlacementAutomaton {
             let Some(w) = self.windows.get_mut(&id) else {
                 return Vec::new();
             };
-            if w.fullscreen {
-                return self.reapply(id, at_ms);
-            }
             match w.episode.as_mut() {
                 Some(e) => e.strike(),
                 None => return Vec::new(),
@@ -622,7 +630,6 @@ impl Window {
             drag_since_ms: 0,
             minimized: false,
             last_frame: None,
-            fullscreen: false,
             origin_frame: None,
             patient_since_ms: at_ms,
         }

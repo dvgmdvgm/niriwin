@@ -413,3 +413,18 @@ fn shelf_is_available_in_every_layout_and_says_nothing_about_the_bar() {
         }
     }
 }
+
+#[test]
+fn a_skin_is_chosen_by_its_word() {
+    let (ui, said) = window();
+    let mut cfg = Config::default();
+    cfg.frame.skin = niriwin::model::skin::Skin::Glass;
+    show(&ui, &snapshot(&cfg));
+    assert_eq!(one(&ui, "glass", AccessibleRole::RadioButton).accessible_checked(), Some(true));
+    one(&ui, "amber", AccessibleRole::RadioButton).invoke_accessible_default_action();
+    assert_eq!(said.borrow().last(), Some(&Intent::Edit("frame.skin", Value::Chosen("amber"))));
+    // Every skin the program has can be chosen here.
+    for word in niriwin::model::skin::SKIN_WORDS {
+        one(&ui, word, AccessibleRole::RadioButton);
+    }
+}

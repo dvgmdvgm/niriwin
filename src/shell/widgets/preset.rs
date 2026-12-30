@@ -54,6 +54,8 @@ pub struct Preset {
     pub widgets: Vec<Widget>,
     /// Whether the zones of an open content drag stand on this edge: the one the Shelf stands on.
     pub zones: bool,
+    /// On a band a shell of its own already stands on: the free stretches of it, along the edge.
+    pub free: Option<Vec<(f32, f32)>>,
     pub band: std::cell::Cell<(i32, i32, i32)>,
 }
 
@@ -427,7 +429,7 @@ fn paint_band_in(kit: &Kit, p: &Preset, scale: f32) -> (i32, i32, i32) {
         look.widgets = p.widgets.clone();
     }
     // The system's acrylic is only known on a board that fixes the colour behind the bar.
-    if let Some(spots) = draw_bar(kit, &look, w, h, monitor, scale, p.side, snapshot.as_ref(), desk.is_some(), open, p.zones) {
+    if let Some(spots) = draw_bar(kit, &look, w, h, monitor, scale, p.side, snapshot.as_ref(), desk.is_some(), open, p.zones, p.free.as_deref()) {
         keep_spots(monitor, p.side, origin, spots, &look.widgets);
     }
     unsafe { dc.SetTransform(&before) };
@@ -536,6 +538,7 @@ fn draw_bar(
     open: Option<usize>,
     // Whether an open content drag puts its zones on this edge.
     zones_here: bool,
+    free: Option<&[(f32, f32)]>,
 ) -> Option<Vec<Spot>> {
     let edge = (monitor, side);
     let g = geo(&look.style, w, h, scale, side);
@@ -582,7 +585,8 @@ fn draw_bar(
         }
         None => (0, snap),
     };
-    let laid = lay_out(kit, look, &g, &m, edge, snap, &data, (&key, &device, primary));
+    let laid = lay_out(kit, look, &g, &m, edge, snap, &data, (&key, &device, primary), free);
+    dress_band(kit, side, w, h, scale, &laid.items, free.is_some());
     // Only the top bar keeps the shapes of the old presets; every other edge is a plank.
     if side == Side::Top {
         paint_backdrop(kit, look, &g, &m, w, h, &laid.items, alpha);
@@ -612,6 +616,24 @@ fn draw_bar(
         paint_widget(kit, edge, &g, it, *at, snap, open == Some(it.index));
     }
     Some(spots)
+}
+
+/// **A body to each zone that holds something**, where no shader makes it: a shell of its own, and the
+/// configurator's picture of any skin ([`crate::shell::dress`]).
+fn dress_band(kit: &Kit, side: Side, w: i32, h: i32, scale: f32, items: &[(Item, RECT)], home: bool) {
+    if crate::shell::skin::drawing().is_none() || crate::shell::skin::shaded() {
+        return;
+    }
+    let v = matches!(side, Side::Left | Side::Right);
+    let spans: Vec<(f32, f32)> = [WZone::Left, WZone::Center, WZone::Right]
+        .into_iter()
+        .filter_map(|z| {
+            let along = |at: &RECT| if v { (at.top as f32, at.bottom as f32) } else { (at.left as f32, at.right as f32) };
+            items.iter().filter(|(it, _)| it.zone == z).map(|(_, at)| along(at)).filter(|(a, b)| b - a > 1.0).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)))
+        })
+        .collect();
+    let (bw, bh) = if v { (h, w) } else { (w, h) };
+    crate::shell::dress::band(kit, &crate::shell::dress::now(), side, Box2::new(0.0, 0.0, bw as f32, bh as f32), &spans, home, scale);
 }
 
 /// The clock. Returns the leftmost pixel it claimed - the wall the pills stop at.
@@ -781,7 +803,9 @@ fn geo(style: &BarStyle, w: i32, h: i32, scale: f32, side: Side) -> Geo {
 /// The metrics for one style. A's are exactly the old ones: everything derived from the
 /// band's height, the pill's radius 8.
 fn metrics_for(style: &BarStyle, ch: i32, scale: f32) -> Metrics {
-    let mut m = metrics(ch, scale);
+    // A shell of its own writes in one size, however deep the edge.
+    let own = crate::shell::skin::drawing().is_some_and(|(k, _)| k.own());
+    let mut m = metrics(if own { ch.min((34.0 * scale).round() as i32) } else { ch }, scale);
     if style.font_size > 0 {
         m.font = style.font_size as f32 * scale;
     }
@@ -795,7 +819,11 @@ fn own_look(look: &Look, w: &Widget, g: &Geo, m: &Metrics) -> (Look, Metrics) {
     if w.look.is_empty() {
         return (Look { widgets: Vec::new(), ..look.clone() }, *m);
     }
-    let style = bw::look_of(&look.style, w);
+    let mut style = bw::look_of(&look.style, w);
+    // An override says how a widget looks, not what the skin leaves to the shader.
+    if let Some((skin, _)) = crate::shell::skin::drawing() {
+        style = skin.dress(&style);
+    }
     let colours = bw::colours_of(look.colours, &look.style, &style, &crate::shell::bar::palette_now(), crate::shell::bar::wallpaper_accent());
     let wm = metrics_for(&style, g.ch, g.scale);
     (Look { style, colours, widgets: Vec::new() }, wm)
@@ -1083,6 +1111,7 @@ fn lay_out(
     snap: &BarSnapshot,
     data: &crate::shell::bar_data::Data,
     (key, device, primary): (&str, &str, bool),
+    free: Option<&[(f32, f32)]>,
 ) -> Laid {
     let side = edge.1;
     let v = g.v;
@@ -1165,7 +1194,24 @@ fn lay_out(
         Box2::new(g.inset as f32, g.top as f32, (w_total - g.inset) as f32, g.bottom as f32)
     };
     let which = WhichMonitor { key, device, primary };
-    let mut laid_slots = edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content);
+    // Between the things of a shell's own, the left zone has the first free stretch and the other two the last.
+    let place = || {
+        let within = |(a, b): (f32, f32), only: &dyn Fn(WZone) -> bool| {
+            let r = if v { Box2::new(rect.l, a, rect.r, b) } else { Box2::new(a, rect.t, b, rect.b) };
+            edge_slots(side, r, &look.widgets, &Measure { look, g, m, kit }, which, &|w: &Widget, vertical| if only(w.zone) { content(w, vertical) } else { None })
+        };
+        match free {
+            None => edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content),
+            Some([]) => Vec::new(),
+            Some([one]) => within(*one, &|_| true),
+            Some([first, .., last]) => {
+                let mut all = within(*first, &|z| z == WZone::Left);
+                all.extend(within(*last, &|z| z != WZone::Left));
+                all
+            }
+        }
+    };
+    let mut laid_slots = place();
     // **Overflow, first step**: a Tasks widget with titles that is cut gives every title up before any task goes.
     let cut: Vec<usize> = laid_slots
         .iter()
@@ -1177,9 +1223,9 @@ fn lay_out(
         .collect();
     if !cut.is_empty() {
         *collapse.borrow_mut() = cut;
-        laid_slots = edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content);
+        laid_slots = place();
     }
-    let collapsed = collapse.into_inner();
+    let collapsed = collapse.borrow().clone();
     // The widgets that did not fit stand behind their zone's "+N" pill, which is an item of its own.
     items = laid_slots
         .iter()
@@ -1399,6 +1445,10 @@ fn lay_pills(
 /// The plank under an open content drag and under a bar with no snapshot yet: the style's
 /// background over the whole window, whatever the shape.
 fn paint_plank(kit: &Kit, look: &Look, side: Side, w: i32, h: i32, alpha: f32) {
+    // A skin makes its own band.
+    if crate::shell::skin::drawing().is_some() {
+        return;
+    }
     let (bw, bh) = if matches!(side, Side::Left | Side::Right) { (h, w) } else { (w, h) };
     kit.fill_rect(0.0, 0.0, bw as f32, bh as f32, look.colours.background, alpha);
     if look.style.hairline {
@@ -1545,6 +1595,10 @@ fn open_box(kit: &Kit, look: &Look, g: &Geo, m: &Metrics, at: RECT) -> bool {
     let c = &look.colours;
     let (bx, by, bw_, bh) = pad_box(g, m, at);
     let mut on_accent = false;
+    // On a skin its panel grows out of it: that is mark enough.
+    if crate::shell::skin::drawing().is_some() {
+        return false;
+    }
     {
         match look.style.active {
             ActiveMark::Stripe => {
@@ -1780,7 +1834,8 @@ fn paint_widget(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, snap: &B
     if it.kind == WKind::Clock {
         let text = shown();
         let wdt = kit.text_width(&text, m.font, tw);
-        kit.text(at.right as f32 - wdt, y, wdt, h, &say(&look.style, &text), m.font, tw, VAlign::Middle, colour(Ink::Fg), 1.0);
+        // (A hair wider than measured: a face with old-style figures would lose its last to an ellipsis.)
+        kit.text(at.right as f32 - wdt, y, wdt + 2.0, h, &say(&look.style, &text), m.font, tw, VAlign::Middle, colour(Ink::Fg), 1.0);
         return;
     }
     for p in &it.parts {
@@ -2093,6 +2148,7 @@ fn draw(
     }
     if let Some((top, bottom)) = band {
         match look.style.active {
+            // On a skin the mark lies under the pills whatever its form.
             ActiveMark::Fill => {}
             mark => paint_mark(kit, monitor, top, bottom, m, look, mark, v),
         }
@@ -2165,6 +2221,10 @@ fn paint_mark(kit: &Kit, monitor: Edge, top: i32, bottom: i32, m: &Metrics, look
     let h = (bottom - top) as f32;
     let accent = look.colours.accent;
     let b = |along: f32, across: f32, a: f32, c: f32| tr(v, along, across, a, c);
+    let whole = b(x, top as f32, w, h);
+    if crate::shell::skin::mark(kit, whole.0, whole.1, whole.2, whole.3) {
+        return;
+    }
     match mark {
         ActiveMark::Stripe => {
             let (cx, cy, cw, ch) = b(x, top as f32 + h - m.stripe, w, m.stripe);
@@ -2263,7 +2323,7 @@ fn paint_pill(kit: &Kit, pill: &Pill, at: RECT, m: &Metrics, hover: f32, moving:
     let hover = hover.clamp(0.0, 1.0);
     // A's every pill wears the surface tone; a style without it fills only the lifted
     // active pill (C) and lets the accent slab carry the active one (B, D, E).
-    let surface = if pill.active { look.style.active != ActiveMark::Fill } else { look.style.inactive_fill };
+    let surface = crate::shell::skin::drawing().is_none() && if pill.active { look.style.active != ActiveMark::Fill } else { look.style.inactive_fill };
     if surface {
         let fill = mix(SURFACE.load(), FOREGROUND.load(), 0.07 * hover);
         kit.fill_round_rect(at.left as f32, at.top as f32, w, h, m.radius, fill, 1.0);

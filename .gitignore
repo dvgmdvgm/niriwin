@@ -1,4 +1,6 @@
 /target
+# The working copy build.bat runs: exe, pdb and the live data\.
+/dist
 /data/*
 !/data/.gitkeep
 

@@ -24,7 +24,9 @@ pub struct Sizes {
 
 pub fn sizes(st: &mut State, idx: usize, s: f32, now: f64) -> Sizes {
     let dashboard = dash::size(&st.mons[idx], s, now);
-    let launcher = launcher_ui::size(st, s);
+    // Closed, it lists nothing: every program of the machine was ranked for each frame of the bands.
+    let shown = &st.mons[idx].drawers.launcher.shown;
+    let launcher = if shown.target() > 0.0 || shown.at(now) != 0.0 { launcher_ui::size(st, s) } else { launcher_ui::closed_size(s) };
     let m = &mut st.mons[idx];
     // The schedule panel goes with the OSD: hidden, it is closed for next time.
     if m.drawers.osd.shown.target() <= 0.0 {
@@ -103,7 +105,7 @@ pub fn paint(ctx: &mut Ctx, st: &mut State, idx: usize, p: &Placed) {
 
 // ------------------------------------------------------------------------------ session
 
-const SESSION: [(&str, &str); 4] = [("logout", "Sign out"), ("power_settings_new", "Shut down"), ("downloading", "Hibernate"), ("cached", "Restart")];
+pub const SESSION: [(&str, &str); 4] = [("logout", "Sign out"), ("power_settings_new", "Shut down"), ("downloading", "Hibernate"), ("cached", "Restart")];
 
 fn session(ctx: &mut Ctx, st: &State, r: Box2) {
     let c = ctx.c;

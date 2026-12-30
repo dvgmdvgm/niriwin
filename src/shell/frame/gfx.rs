@@ -71,7 +71,7 @@ struct Fonts {
 
 thread_local! {
     static FONTS: RefCell<Option<Fonts>> = const { RefCell::new(None) };
-    static FORMATS: RefCell<HashMap<(Face, u32, u16, u8), IDWriteTextFormat>> = RefCell::new(HashMap::new());
+    static FORMATS: RefCell<HashMap<(Face, u32, u16, u8, u32), IDWriteTextFormat>> = RefCell::new(HashMap::new());
     static BITMAPS: RefCell<Vec<(String, ID2D1Bitmap1)>> = const { RefCell::new(Vec::new()) };
     static ROUND_CAP: RefCell<Option<ID2D1StrokeStyle>> = const { RefCell::new(None) };
 }
@@ -168,12 +168,15 @@ const fn axis(t: &[u8; 4]) -> DWRITE_FONT_AXIS_TAG {
 }
 
 fn format(kit: &Kit, font: Font, align: Align, wrap: bool) -> Option<IDWriteTextFormat> {
-    let key = (font.face, (font.size * 4.0).round() as u32, font.weight, (align as u8) | ((wrap as u8) << 4) | ((font.fill as u8) << 5));
+    let key = (font.face, (font.size * 4.0).round() as u32, font.weight, (align as u8) | ((wrap as u8) << 4) | ((font.fill as u8) << 5), crate::shell::skin::drawing().map_or(0, |(k, _)| k as u32));
     if let Some(f) = FORMATS.with(|m| m.borrow().get(&key).cloned()) {
         return Some(f);
     }
     let dwrite = kit.dwrite();
+    let worn = crate::shell::skin::drawing().map(|d| d.0);
     let made = with_fonts(dwrite, |fonts| -> Option<IDWriteTextFormat> {
+        // Stickers is typed on one machine throughout.
+        let font = if worn == Some(crate::model::skin::Skin::Stickers) && font.face != Face::Icons { Font { face: Face::Mono, ..font } } else { font };
         let (family, private) = match font.face {
             Face::Sans => (fonts.sans, fonts.sans != "Segoe UI Variable Text"),
             Face::Rubik => (fonts.rubik, fonts.rubik == "Rubik"),
@@ -187,10 +190,13 @@ fn format(kit: &Kit, font: Font, align: Align, wrap: bool) -> Option<IDWriteText
                 }
             }
         };
-        let collection = if private { fonts.private.clone() } else { None };
+        // On a skin a panel is set in the bar's own face, figures and all: one shell, one hand.
+        let own = worn.filter(|k| !k.own() && matches!(font.face, Face::Sans | Face::Rubik | Face::Segoe)).map(|_| if font.size > 26.0 { "Segoe UI Variable Display" } else { "Segoe UI Variable Text" });
+        let collection = if private && own.is_none() { fonts.private.clone() } else { None };
+        let family = HSTRING::from(own.unwrap_or(family));
         let fmt = unsafe {
             dwrite.CreateTextFormat(
-                &HSTRING::from(family),
+                &family,
                 collection.as_ref(),
                 DWRITE_FONT_WEIGHT(font.weight as i32),
                 DWRITE_FONT_STYLE_NORMAL,
@@ -234,9 +240,7 @@ fn format(kit: &Kit, font: Font, align: Align, wrap: bool) -> Option<IDWriteText
 }
 
 fn layout(kit: &Kit, s: &str, font: Font, align: Align, w: f32, h: f32, wrap: bool) -> Option<IDWriteTextLayout> {
-    let fmt = format(kit, font, align, wrap)?;
-    let units: Vec<u16> = s.encode_utf16().collect();
-    unsafe { kit.dwrite().CreateTextLayout(&units, &fmt, w.max(1.0), h.max(1.0)) }.ok()
+    kit.laid(s, &format(kit, font, align, wrap)?, w.max(1.0), h.max(1.0))
 }
 
 // ------------------------------------------------------------------------------ colour
@@ -346,48 +350,158 @@ pub fn fill_outline(kit: &Kit, outline: &Outline, rgb: u32, alpha: f32) {
     }
 }
 
-/// **The frame's drop shadow**: the union of shapes, blurred, in `rgb` at `alpha`, under
-/// everything. Drawn at half resolution - a blur hides the difference and it quarters the
-/// cost of the one full-screen effect the frame has.
-pub fn shadow(kit: &Kit, shapes: &[ID2D1PathGeometry], w: f32, h: f32, blur: f32, rgb: u32, alpha: f32) {
-    let _ = (|| -> windows::core::Result<()> {
+/// A name for a shape and what is made of it ([`Kit::effect`]).
+pub fn key_of(outlines: &[&Outline], with: &[f32]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    let mut put = |v: &[f32]| v.iter().for_each(|x| x.to_bits().hash(&mut h));
+    for o in outlines {
+        for c in o.iter() {
+            match *c {
+                Cmd::Move(x, y) => put(&[0.0, x, y]),
+                Cmd::Line(x, y) => put(&[1.0, x, y]),
+                Cmd::Arc { x, y, r, cw } => put(&[2.0, x, y, r, cw as u8 as f32]),
+                Cmd::Close => put(&[3.0]),
+            }
+        }
+        put(&[4.0]);
+    }
+    put(with);
+    h.finish()
+}
+
+/// The card keeps what `e` made of its input rather than making it again for each frame.
+fn keep(e: &windows::Win32::Graphics::Direct2D::ID2D1Effect) -> windows::core::Result<()> {
+    use windows::Win32::Graphics::Direct2D::{D2D1_PROPERTY_CACHED, D2D1_PROPERTY_TYPE_BOOL};
+    unsafe { e.SetValue(D2D1_PROPERTY_CACHED.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1i32.to_le_bytes()) }
+}
+
+/// **A shape's drop shadow**: `shape` blurred, in `rgb` at `alpha`, under everything. Drawn at half
+/// resolution - a blur hides the difference and it quarters the cost - and only over `area` (device px),
+/// which bounds the shape and its blur. `key` names the shape ([`key_of`]).
+pub fn shadow(kit: &Kit, key: u64, shape: impl FnOnce() -> Option<ID2D1PathGeometry>, area: Box2, blur: f32, rgb: u32, alpha: f32) {
+    // On whole cells of the half-size picture.
+    let area = Box2::new((area.l / 2.0).floor() * 2.0, (area.t / 2.0).floor() * 2.0, (area.r / 2.0).ceil() * 2.0, (area.b / 2.0).ceil() * 2.0);
+    if area.is_empty() {
+        return;
+    }
+    let dc = kit.dc();
+    let made = kit.effect(key, || unsafe {
+        let Some(shape) = shape() else { return Ok(Vec::new()) };
+        let (hw, hh) = (area.w() / 2.0, area.h() / 2.0);
+        let mask = dc.CreateCompatibleRenderTarget(
+            Some(&D2D_SIZE_F { width: hw, height: hh }),
+            Some(&D2D_SIZE_U { width: hw as u32, height: hh as u32 }),
+            None,
+            D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+        )?;
+        let ink = mask.CreateSolidColorBrush(&colour(0xFFFFFF, 1.0), None)?;
+        mask.BeginDraw();
+        mask.Clear(None);
+        mask.SetTransform(&Matrix3x2 { M11: 0.5, M12: 0.0, M21: 0.0, M22: 0.5, M31: -area.l / 2.0, M32: -area.t / 2.0 });
+        mask.FillGeometry(&shape, &ink, None);
+        mask.EndDraw(None, None)?;
+        let effect = dc.CreateEffect(&CLSID_D2D1Shadow)?;
+        effect.SetInput(0, &mask.GetBitmap()?, true);
+        let sd = blur / 2.0 / 2.0;
+        effect.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sd.to_le_bytes())?;
+        let c = colour(rgb, alpha);
+        effect.SetValue(
+            D2D1_SHADOW_PROP_COLOR.0 as u32,
+            D2D1_PROPERTY_TYPE_VECTOR4,
+            std::slice::from_raw_parts(&c as *const D2D1_COLOR_F as *const u8, std::mem::size_of::<D2D1_COLOR_F>()),
+        )?;
+        keep(&effect)?;
+        Ok(vec![(effect.GetOutput()?, v(area.l / 2.0, area.t / 2.0))])
+    });
+    for (picture, at) in made.unwrap_or_default() {
         unsafe {
-            let dc = kit.dc();
-            let (hw, hh) = ((w / 2.0).ceil(), (h / 2.0).ceil());
+            let mut old = Matrix3x2::default();
+            dc.GetTransform(&mut old);
+            dc.SetTransform(&Matrix3x2 { M11: 2.0, M12: 0.0, M21: 0.0, M22: 2.0, M31: old.M31, M32: old.M32 });
+            dc.DrawImage(&picture, Some(&at), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            dc.SetTransform(&old);
+        }
+    }
+}
+
+/// **Shapes that run together like drops**: all of them as one body of `rgb`, their edges drawn to each
+/// other where they come near, with a thin lighter rim and a soft shadow. `area` (device px) bounds them;
+/// `pull` is how far they reach for each other; `key` names the shapes ([`key_of`]).
+#[allow(clippy::too_many_arguments)]
+pub fn drops(kit: &Kit, key: u64, shapes: impl Fn() -> Vec<ID2D1PathGeometry>, area: Box2, pull: f32, rgb: u32, rim: u32, shade: f32) {
+    use windows::Win32::Graphics::Direct2D::{
+        CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur, D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+        D2D1_PROPERTY_TYPE_BOOL, D2D1_PROPERTY_TYPE_MATRIX_5X4,
+    };
+    let area = Box2::new(area.l.floor(), area.t.floor(), area.r.ceil(), area.b.ceil());
+    if area.is_empty() {
+        return;
+    }
+    let dc = kit.dc();
+    let made = kit.effect(key, || {
+        let mut out = Vec::new();
+        unsafe {
             let mask = dc.CreateCompatibleRenderTarget(
-                Some(&D2D_SIZE_F { width: hw, height: hh }),
-                Some(&D2D_SIZE_U { width: hw as u32, height: hh as u32 }),
+                Some(&D2D_SIZE_F { width: area.w(), height: area.h() }),
+                Some(&D2D_SIZE_U { width: area.w() as u32, height: area.h() as u32 }),
                 None,
                 D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
             )?;
             let ink = mask.CreateSolidColorBrush(&colour(0xFFFFFF, 1.0), None)?;
             mask.BeginDraw();
             mask.Clear(None);
-            let half = Matrix3x2 { M11: 0.5, M12: 0.0, M21: 0.0, M22: 0.5, M31: 0.0, M32: 0.0 };
-            mask.SetTransform(&half);
-            for g in shapes {
-                mask.FillGeometry(g, &ink, None);
-            }
+            mask.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: -area.l, M32: -area.t });
+            shapes().iter().for_each(|g| mask.FillGeometry(g, &ink, None));
             mask.EndDraw(None, None)?;
-            let effect = dc.CreateEffect(&CLSID_D2D1Shadow)?;
-            effect.SetInput(0, &mask.GetBitmap()?, true);
-            let sd = blur / 2.0 / 2.0;
-            effect.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sd.to_le_bytes())?;
-            let c = colour(rgb, alpha);
-            effect.SetValue(
-                D2D1_SHADOW_PROP_COLOR.0 as u32,
-                D2D1_PROPERTY_TYPE_VECTOR4,
-                std::slice::from_raw_parts(&c as *const D2D1_COLOR_F as *const u8, std::mem::size_of::<D2D1_COLOR_F>()),
-            )?;
-            let mut old = Matrix3x2::default();
-            dc.GetTransform(&mut old);
-            let double = Matrix3x2 { M11: 2.0, M12: 0.0, M21: 0.0, M22: 2.0, M31: old.M31, M32: old.M32 };
-            dc.SetTransform(&double);
-            dc.DrawImage(&effect.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-            dc.SetTransform(&old);
-            Ok(())
+            let soft = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            soft.SetInput(0, &mask.GetBitmap()?, true);
+            soft.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &pull.to_le_bytes())?;
+            // What is more than half there is all there: the blur's half line is the shapes' own edge, and
+            // between two that are near it is a neck. `out` moves the line outward, in shares of the ramp.
+            let body = |rgb: u32, out: f32| -> windows::core::Result<windows::Win32::Graphics::Direct2D::ID2D1Effect> {
+                let e = dc.CreateEffect(&CLSID_D2D1ColorMatrix)?;
+                e.SetInput(0, &soft.GetOutput()?, true);
+                let c = colour(rgb, 1.0);
+                let k = 1.9 * pull;
+                #[rustfmt::skip]
+                let m: [f32; 20] = [
+                    0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, k,
+                    c.r, c.g, c.b, (1.0 - k) / 2.0 + out,
+                ];
+                let bytes: Vec<u8> = m.iter().flat_map(|v| v.to_le_bytes()).collect();
+                e.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &bytes)?;
+                e.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1i32.to_le_bytes())?;
+                keep(&e)?;
+                Ok(e)
+            };
+            let solid = body(rgb, 0.0)?;
+            let at = v(area.l, area.t);
+            if shade > 0.0 {
+                let e = dc.CreateEffect(&CLSID_D2D1Shadow)?;
+                e.SetInput(0, &solid.GetOutput()?, true);
+                e.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(pull * 1.1).to_le_bytes())?;
+                let c = colour(0, shade);
+                e.SetValue(D2D1_SHADOW_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, std::slice::from_raw_parts(&c as *const D2D1_COLOR_F as *const u8, std::mem::size_of::<D2D1_COLOR_F>()))?;
+                keep(&e)?;
+                out.push((e.GetOutput()?, v(at.X, at.Y + pull * 0.6)));
+            }
+            for e in [body(rim, 0.95)?, solid] {
+                out.push((e.GetOutput()?, at));
+            }
         }
-    })();
+        Ok(out)
+    });
+    match made {
+        Ok(made) => made.iter().for_each(|(picture, at)| unsafe {
+            dc.DrawImage(picture, Some(at), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        }),
+        // A card that will not take the effect gets the shapes as they are.
+        Err(_) => shapes().iter().for_each(|g| fill_geometry(kit, g, rgb, 1.0)),
+    }
 }
 
 /// **The union of `shapes`**, one path: filled translucent, overlapping shapes would show
@@ -421,13 +535,35 @@ pub fn outside(kit: &Kit, shape: &ID2D1PathGeometry, w: f32, h: f32) -> Option<I
     path.cast().ok()
 }
 
+/// **A card on a skin**, for a fill in its surface colour: a breath of light on the glass, and along
+/// its edge the same light the glass has.
+fn plate(kit: &Kit, b: &Box2, r: f32) -> bool {
+    if crate::shell::skin::drawing().is_none() {
+        return false;
+    }
+    if crate::shell::skin::shaded() {
+        raw_rrect(kit, b, r, 0xFFFFFF, 0.07);
+        crate::shell::dress::lip(kit, *b, r, 0.40);
+    } else {
+        crate::shell::dress::card(kit, &crate::shell::dress::now(), *b, r);
+    }
+    true
+}
+
 pub fn fill_rrect(kit: &Kit, b: Box2, radius: f32, rgb: u32, alpha: f32) {
     if b.is_empty() || alpha <= 0.0 {
         return;
     }
     let r = radius.min(b.w() / 2.0).min(b.h() / 2.0).max(0.0);
+    let card = alpha >= 1.0 && crate::shell::skin::drawing().is_some_and(|(_, c)| c.surface == rgb);
+    if !(card && plate(kit, &b, r)) {
+        raw_rrect(kit, &b, r, rgb, alpha);
+    }
+}
+
+fn raw_rrect(kit: &Kit, b: &Box2, r: f32, rgb: u32, alpha: f32) {
     if let Some(br) = brush(kit.dc(), rgb, alpha) {
-        let rr = D2D1_ROUNDED_RECT { rect: rect(&b), radiusX: r, radiusY: r };
+        let rr = D2D1_ROUNDED_RECT { rect: rect(b), radiusX: r, radiusY: r };
         unsafe { kit.dc().FillRoundedRectangle(&rr, &br) };
     }
 }
@@ -520,8 +656,10 @@ pub fn layer(kit: &Kit, opacity: f32, mask: Option<&ID2D1Geometry>, draw: impl F
         draw();
         return;
     }
+    // No larger than what it is cut to: without bounds a layer is the whole monitor's, cleared and laid over.
+    let all = D2D_RECT_F { left: -1.0e6, top: -1.0e6, right: 1.0e6, bottom: 1.0e6 };
     let params = D2D1_LAYER_PARAMETERS1 {
-        contentBounds: D2D_RECT_F { left: -1.0e6, top: -1.0e6, right: 1.0e6, bottom: 1.0e6 },
+        contentBounds: mask.and_then(|m| unsafe { m.GetBounds(None) }.ok()).unwrap_or(all),
         geometricMask: std::mem::ManuallyDrop::new(mask.cloned()),
         maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         maskTransform: Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 },
@@ -536,6 +674,30 @@ pub fn layer(kit: &Kit, opacity: f32, mask: Option<&ID2D1Geometry>, draw: impl F
         // The geometry handed to the layer is ours to release.
         let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
     }
+}
+
+/// **Draw `draw` grown or shrunk by `k` about `about`, at `opacity`, as a picture of itself**: drawn at its
+/// own size, where its letters are already cut, and resized by the card. Drawn straight at each frame's
+/// own size every letter was cut anew, half of a frame with a dozen things on their way. `area` (device
+/// px) holds all it draws. No clip or layer may be open. `false`: the card has no room, nothing is drawn.
+pub fn pictured(kit: &Kit, id: (&'static str, usize), area: Box2, opacity: f32, k: f32, about: (f32, f32), draw: &mut dyn FnMut()) -> bool {
+    let area = Box2::new(area.l.floor(), area.t.floor(), area.r.ceil(), area.b.ceil());
+    let dc = kit.dc();
+    let (Some(canvas), Ok(target)) = (kit.canvas(id, area.w().max(1.0) as u32, area.h().max(1.0) as u32), unsafe { dc.GetTarget() }) else { return false };
+    unsafe {
+        let mut old = Matrix3x2::default();
+        dc.GetTransform(&mut old);
+        dc.SetTarget(&canvas);
+        dc.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: -area.l, M32: -area.t });
+        dc.Clear(None);
+        draw();
+        dc.SetTarget(&target);
+        dc.SetTransform(&old);
+    }
+    transformed(kit, 0.0, 0.0, k, about.0, about.1, || unsafe {
+        dc.DrawBitmap(&canvas, Some(&rect(&area)), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+    });
+    true
 }
 
 /// Draw `draw` clipped to a rounded rectangle.

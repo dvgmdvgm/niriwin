@@ -25,6 +25,7 @@ use crate::model::bar_style::{self, BarStyle, Preset};
 use crate::model::actions::Action;
 use crate::model::bar_widgets::{self, Button, Widget};
 use crate::model::config::Config;
+use crate::model::skin::Skin;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
@@ -159,6 +160,9 @@ pub struct Drawer {
     pub trigger_area: (f64, f64),
     /// ms; `None`: the shell's.
     pub hover_delay: Option<f64>,
+    /// It opens as the form a shell with an anatomy of its own has for it, not out of an edge
+    /// (never on Amber and Glass; ADR 0022).
+    pub own: bool,
 }
 
 /// The whole shell's settings, resolved.
@@ -172,6 +176,8 @@ pub struct ShellSettings {
     pub hover_delay: f64,
     pub preset: Preset,
     pub tokens: BarStyle,
+    /// What a shell with an anatomy of its own shows without a widget of the user's: it is read as if placed.
+    pub shows: Vec<bar_widgets::Kind>,
 }
 
 impl ShellSettings {
@@ -213,7 +219,7 @@ impl ShellSettings {
 
     /// Whether an enabled widget of `kind` stands on an edge that is on.
     pub fn placed(&self, kind: bar_widgets::Kind) -> bool {
-        self.edges.iter().any(|e| e.state.is_on() && e.widgets.iter().any(|w| w.enabled && w.kind == kind))
+        self.shows.contains(&kind) || self.edges.iter().any(|e| e.state.is_on() && e.widgets.iter().any(|w| w.enabled && w.kind == kind))
     }
 }
 
@@ -273,15 +279,25 @@ pub struct Retired {
 }
 
 /// The old keys and the new keys, folded onto the default shell: a top band with the default
-/// widgets, the other edges off, no fixed drawers.
+/// widgets, the other edges off, no fixed drawers. For a shell with an anatomy of its own, its table
+/// folded onto that anatomy ([`resolve_as`]).
 pub fn resolve(cfg: &Config) -> ShellSettings {
-    let file = &cfg.shell_file;
-    let all = cfg.widgets();
+    resolve_as(cfg, cfg.frame.skin)
+}
+
+/// [`resolve`] as if `skin` were worn. Amber and Glass stand on the same edges; every other shell on the
+/// ones its own table says (ADR 0022): its bands with nothing added to them, and its drawers in its own forms.
+pub fn resolve_as(cfg: &Config, skin: Skin) -> ShellSettings {
+    let own = skin.own();
+    let file = cfg.edges_of(skin);
+    let all = if own { Vec::new() } else { cfg.widgets() };
     let edges = SIDES.map(|s| {
         let i = s as usize;
+        let home = skin.home(s);
+        let state = if home.is_some() || (s == Side::Top && !own) { EdgeState::Band } else { EdgeState::Off };
         Edge {
-            state: file.state[i].unwrap_or(if s == Side::Top { EdgeState::Band } else { EdgeState::Off }),
-            thickness: file.thickness[i],
+            state: file.state[i].unwrap_or(state),
+            thickness: file.thickness[i].or(home),
             widgets: file.widgets[i].clone().unwrap_or_else(|| all.iter().filter(|w| w.edge == s).cloned().collect()),
             zones: {
                 let mut z = default_zones(s);
@@ -295,12 +311,13 @@ pub fn resolve(cfg: &Config) -> ShellSettings {
         }
     });
     let drawers = std::array::from_fn(|i| Drawer {
-        on: file.drawer_on[i].unwrap_or(false),
-        edge: file.drawer_edge[i].unwrap_or(DRAWER_EDGES[i]),
+        on: file.drawer_on[i].unwrap_or(own && DRAWERS_KINDS[i] != crate::model::drawers::Kind::Utilities),
+        edge: file.drawer_edge[i].unwrap_or(if own { Side::Top } else { DRAWER_EDGES[i] }),
         zone: file.drawer_zone[i].unwrap_or(bar_widgets::Zone::Center),
         trigger: file.drawer_trigger[i].unwrap_or_default(),
         trigger_area: file.drawer_trigger_area[i].unwrap_or_default(),
         hover_delay: file.drawer_hover_delay[i],
+        own: own && file.drawer_edge[i].is_none() && DRAWERS_KINDS[i] != crate::model::drawers::Kind::Utilities,
     });
     ShellSettings {
         edges,
@@ -308,6 +325,7 @@ pub fn resolve(cfg: &Config) -> ShellSettings {
         hover_delay: file.hover_delay.unwrap_or(HOVER_DELAY_DEFAULT),
         preset: cfg.bar_preset,
         tokens: cfg.bar_style.clone(),
+        shows: Vec::new(),
     }
 }
 
@@ -316,32 +334,79 @@ fn drawer_switch(f: &mut crate::model::frame_config::FrameConfig, i: usize) -> &
 }
 
 impl Config {
+    /// What the file said of the edges and drawers `skin` stands on.
+    fn edges_of(&self, skin: Skin) -> &ShellFile {
+        if skin.own() { &self.own_files[skin as usize] } else { &self.shell_file }
+    }
+
+    /// [`Config::edges_of`] the shell that is on: what every edit writes.
+    fn edges_mut(&mut self) -> &mut ShellFile {
+        let skin = self.frame.skin;
+        if skin.own() { &mut self.own_files[skin as usize] } else { &mut self.shell_file }
+    }
+
+    /// **The windows' opacity, focused and not** (whole percent): `[window]`'s on Amber, on any other shell
+    /// its table's, and what the shell is made for where that says nothing.
+    pub fn opacity(&self) -> (u8, u8) {
+        let skin = self.frame.skin;
+        if skin == Skin::Amber {
+            return (self.active_opacity, self.inactive_opacity);
+        }
+        let ((a, b), said) = (skin.opacity(), self.own_opacity[skin as usize]);
+        (said[0].unwrap_or(a), said[1].unwrap_or(b))
+    }
+
+    /// The palette of what stands round the windows: the user's on Amber, the shell's own on any other.
+    pub fn desk_palette(&self) -> crate::model::config::Palette {
+        self.frame.skin.palette(&self.palette)
+    }
+
+    /// The other half of [`Config::opacity`]: which of the two (0 focused, 1 not), on the shell that is on.
+    pub fn set_opacity(&mut self, which: usize, percent: u8) {
+        let skin = self.frame.skin;
+        if skin != Skin::Amber {
+            self.own_opacity[skin as usize][which] = Some(percent);
+        } else if which == 0 {
+            self.active_opacity = percent;
+        } else {
+            self.inactive_opacity = percent;
+        }
+    }
+
     /// The shell's settings, resolved ([`resolve`]).
     pub fn shell_settings(&self) -> ShellSettings {
         resolve(self)
     }
 
+    /// **The shell's settings as they are worn**: with the bands of a skin that has an anatomy of its own
+    /// ([`crate::model::skin::Skin::wear`]). What runs reads this; what edits reads [`Config::shell_settings`].
+    pub fn worn(&self) -> ShellSettings {
+        let mut s = resolve(self);
+        self.frame.skin.wear(&mut s);
+        s
+    }
+
     /// Whether a tray widget stands on an edge that is on.
     pub fn tray_placed(&self) -> bool {
-        resolve(self).placed(bar_widgets::Kind::Tray)
+        self.worn().placed(bar_widgets::Kind::Tray)
     }
 
     /// Sets the file's widget list for `side` from a resolved one.
     fn write_list(&mut self, side: Side, list: Vec<Widget>) {
-        self.shell_file.widgets[side as usize] = Some(list.into_iter().map(|w| Widget { edge: side, ..w }).collect());
+        self.edges_mut().widgets[side as usize] = Some(list.into_iter().map(|w| Widget { edge: side, ..w }).collect());
     }
 
     /// **One walk over every widget of `kind`**, resolved: `patch` returns whether it changed the
     /// widget; an edge is written to the file only when something on it changed.
     fn patch_kind(&mut self, kind: bar_widgets::Kind, mut patch: impl FnMut(&mut Widget) -> bool) {
-        for (side, e) in SIDES.into_iter().zip(resolve(self).edges) {
+        for (side, e) in SIDES.into_iter().zip(resolve_as(self, Skin::Amber).edges) {
             let mut list = e.widgets;
             let mut changed = false;
             for w in list.iter_mut().filter(|w| w.kind == kind) {
                 changed |= patch(w);
             }
             if changed {
-                self.write_list(side, list);
+                self.shell_file.widgets[side as usize] = Some(list.into_iter().map(|w| Widget { edge: side, ..w }).collect());
             }
         }
     }
@@ -432,6 +497,10 @@ impl Config {
     /// **"Reset"**: the shell back to its default - the top band with the default widgets, the
     /// other edges off, no fixed drawers.
     pub fn reset_shell(&mut self) {
+        if self.frame.skin.own() {
+            *self.edges_mut() = ShellFile::default();
+            return;
+        }
         self.shell_file = ShellFile::default();
         self.bar_widgets = None;
         let mut shipped = crate::model::frame_config::FrameConfig::default();
@@ -443,7 +512,7 @@ impl Config {
     /// **Puts a placement back**: `list` (`None`: the layout's own) says where the widgets stand, and
     /// what the old widgets carried is put onto the new ones.
     pub fn place_widgets(&mut self, list: Option<Vec<Widget>>) {
-        let old = resolve(self).flat();
+        let old = resolve_as(self, Skin::Amber).flat();
         self.put_widgets(old, list);
     }
 
@@ -451,7 +520,7 @@ impl Config {
         self.bar_widgets = list;
         self.shell_file.widgets = Default::default();
         let mut taken = Vec::new();
-        for (side, e) in SIDES.into_iter().zip(resolve(self).edges) {
+        for (side, e) in SIDES.into_iter().zip(resolve_as(self, Skin::Amber).edges) {
             let mut list = e.widgets;
             let mut changed = false;
             for w in &mut list {
@@ -539,18 +608,6 @@ impl Config {
             } else if let Some(i) = drawer(key) {
                 // The table's row for the drawer reads the frame's switch: both say the same.
                 value.as_bool().map(|b| (self.shell_file.drawer_on[i], *drawer_switch(&mut self.frame, i)) = (Some(b), b)).is_some()
-            } else if let Some(i) = key.strip_suffix("-edge").and_then(drawer) {
-                text.and_then(Side::parse).map(|s| self.shell_file.drawer_edge[i] = Some(s)).is_some()
-            } else if let Some(i) = key.strip_suffix("-zone").and_then(drawer) {
-                text.and_then(bar_widgets::Zone::parse).map(|z| self.shell_file.drawer_zone[i] = Some(z)).is_some()
-            } else if let Some(i) = key.strip_suffix("-trigger-area").and_then(drawer).filter(|i| HOVERS[*i]) {
-                area_of(value).map(|a| self.shell_file.drawer_trigger_area[i] = Some(a)).is_some()
-            } else if let Some(i) = key.strip_suffix("-trigger").and_then(drawer).filter(|i| HOVERS[*i]) {
-                text.and_then(Trigger::parse).map(|t| self.shell_file.drawer_trigger[i] = Some(t)).is_some()
-            } else if let Some(i) = key.strip_suffix("-hover-delay").and_then(drawer).filter(|i| HOVERS[*i]) {
-                delay_of(value).map(|n| self.shell_file.drawer_hover_delay[i] = Some(n)).is_some()
-            } else if key == "hover-delay" {
-                delay_of(value).map(|n| self.shell_file.hover_delay = Some(n)).is_some()
             } else if key == "tokens" {
                 self.read_bar(&format!("{at}.{key}"), value, false);
                 true
@@ -560,16 +617,10 @@ impl Config {
                 self.frame.read(key, value)
             } else if let Some(k) = key.strip_prefix("dashboard-").filter(|k| fc::DASHBOARD.contains(k)) {
                 self.frame.read(k, value)
-            } else if let Some(side) = Side::parse(key).filter(|_| key == key.to_ascii_lowercase()) {
-                match value.as_table_like() {
-                    Some(e) => {
-                        self.read_edge_table(&format!("{at}.{key}"), side, e);
-                        true
-                    }
-                    None => false,
-                }
+            } else if let Some(skin) = Skin::parse(key).filter(|k| *k != Skin::Amber && key == k.word()) {
+                self.read_own(&format!("{at}.{key}"), skin, value)
             } else {
-                false
+                self.read_placed(at, key, value)
             };
             if !ok {
                 self.ignore(format!("{at}.{key}"));
@@ -588,28 +639,61 @@ impl Config {
                 continue;
             };
             let keep = std::mem::take(&mut self.shell_file);
-            let drawer = |name: &str| DRAWERS.iter().position(|d| *d == name);
-            for (key, value) in t.iter() {
-                let f = &mut self.shell_file;
-                let ok = if let Some(i) = drawer(key) {
-                    value.as_bool().map(|b| f.drawer_on[i] = Some(b)).is_some()
-                } else if let Some(i) = key.strip_suffix("-edge").and_then(drawer) {
-                    value.as_str().and_then(Side::parse).map(|s| f.drawer_edge[i] = Some(s)).is_some()
-                } else if let Some(i) = key.strip_suffix("-zone").and_then(drawer) {
-                    value.as_str().and_then(bar_widgets::Zone::parse).map(|z| f.drawer_zone[i] = Some(z)).is_some()
-                } else if let (Some(side), Some(e)) = (Side::parse(key).filter(|_| key == key.to_ascii_lowercase()), value.as_table_like()) {
-                    self.read_edge_table(&format!("{at}.{key}"), side, e);
-                    true
-                } else {
-                    false
-                };
-                if !ok {
-                    self.ignore(format!("{at}.{key}"));
-                }
-            }
+            self.read_table(&at, t);
             self.shell_retired.stashes[old_slot(kind)] = Some(std::mem::replace(&mut self.shell_file, keep));
         }
         true
+    }
+
+    /// `[shell.<skin>]`: the edges and drawers of a shell with an anatomy of its own, in the shape of
+    /// `[shell]`'s, and any skin's window opacity. Read through `shell_file`, put back after.
+    fn read_own(&mut self, at: &str, skin: Skin, item: &Item) -> bool {
+        let Some(t) = item.as_table_like() else { return false };
+        let keep = std::mem::replace(&mut self.shell_file, std::mem::take(&mut self.own_files[skin as usize]));
+        for (key, value) in t.iter() {
+            if let Some(which) = OPACITY_KEYS.iter().position(|k| *k == key) {
+                self.own_opacity[skin as usize][which] = self.read_opacity(at, key, value);
+            } else if !(skin.own() && self.read_placed(at, key, value)) {
+                self.ignore(format!("{at}.{key}"));
+            }
+        }
+        self.own_files[skin as usize] = std::mem::replace(&mut self.shell_file, keep);
+        true
+    }
+
+    fn read_table(&mut self, at: &str, t: &dyn TableLike) {
+        for (key, value) in t.iter() {
+            if !self.read_placed(at, key, value) {
+                self.ignore(format!("{at}.{key}"));
+            }
+        }
+    }
+
+    /// One key of a table that says where things stand: a drawer's, the hover delay, an edge's table.
+    fn read_placed(&mut self, at: &str, key: &str, value: &Item) -> bool {
+        let text = value.as_str();
+        let drawer = |name: &str| DRAWERS.iter().position(|d| *d == name);
+        let f = &mut self.shell_file;
+        if let Some(i) = drawer(key) {
+            value.as_bool().map(|b| f.drawer_on[i] = Some(b)).is_some()
+        } else if let Some(i) = key.strip_suffix("-edge").and_then(drawer) {
+            text.and_then(Side::parse).map(|s| f.drawer_edge[i] = Some(s)).is_some()
+        } else if let Some(i) = key.strip_suffix("-zone").and_then(drawer) {
+            text.and_then(bar_widgets::Zone::parse).map(|z| f.drawer_zone[i] = Some(z)).is_some()
+        } else if let Some(i) = key.strip_suffix("-trigger-area").and_then(drawer).filter(|i| HOVERS[*i]) {
+            area_of(value).map(|a| f.drawer_trigger_area[i] = Some(a)).is_some()
+        } else if let Some(i) = key.strip_suffix("-trigger").and_then(drawer).filter(|i| HOVERS[*i]) {
+            text.and_then(Trigger::parse).map(|t| f.drawer_trigger[i] = Some(t)).is_some()
+        } else if let Some(i) = key.strip_suffix("-hover-delay").and_then(drawer).filter(|i| HOVERS[*i]) {
+            delay_of(value).map(|n| f.drawer_hover_delay[i] = Some(n)).is_some()
+        } else if key == "hover-delay" {
+            delay_of(value).map(|n| f.hover_delay = Some(n)).is_some()
+        } else if let (Some(side), Some(e)) = (Side::parse(key).filter(|_| key == key.to_ascii_lowercase()), value.as_table_like()) {
+            self.read_edge_table(&format!("{at}.{key}"), side, e);
+            true
+        } else {
+            false
+        }
     }
 
     fn read_edge_table(&mut self, at: &str, side: Side, t: &dyn TableLike) {
@@ -634,6 +718,9 @@ impl Config {
         }
     }
 }
+
+/// A skin's table's two keys that are not about edges, focused and not.
+pub const OPACITY_KEYS: [&str; 2] = ["active-opacity", "inactive-opacity"];
 
 /// `left-wheel-up`: a zone binding's key, as (zone, button) places.
 fn zone_key(key: &str) -> Option<(usize, usize)> {
@@ -711,6 +798,11 @@ enum Slot {
     Zone(Side, usize, usize),
 }
 
+/// The file's tables a save walks, with what each is of: `shell` and one for every shell with an anatomy of its own.
+pub fn tables() -> impl Iterator<Item = (Skin, String)> {
+    std::iter::once((Skin::Amber, "shell".to_string())).chain(crate::model::skin::SKINS.into_iter().filter(|k| k.own()).map(|k| (k, format!("shell.{}", k.word()))))
+}
+
 fn slot(id: &str) -> Option<Slot> {
     let rest = id.strip_prefix("shell.")?;
     let drawer = |n: &str| DRAWERS.iter().position(|d| *d == n);
@@ -748,9 +840,9 @@ fn quoted(s: &str) -> String {
     crate::model::config::spell_string(s)
 }
 
-/// What the file said for `id`, spelled for the file. `None`: it said nothing.
-pub fn file_value(cfg: &Config, id: &str) -> Option<String> {
-    let f = &cfg.shell_file;
+/// What the file said for `id` of the shell `skin`, spelled for the file. `None`: it said nothing.
+pub fn file_value(cfg: &Config, skin: Skin, id: &str) -> Option<String> {
+    let f = cfg.edges_of(skin);
     match slot(id)? {
         Slot::On(i) => f.drawer_on[i].map(|b| b.to_string()),
         Slot::DrawerEdge(i) => f.drawer_edge[i].map(|s| quoted(s.word())),
@@ -795,12 +887,15 @@ pub fn edit(cfg: &mut Config, id: &str, text: &str) -> bool {
     }
     // A blank drawer delay is "the shell's".
     if let (Slot::DrawerDelay(i), true) = (&slot, text.trim().is_empty()) {
-        cfg.shell_file.drawer_hover_delay[*i] = None;
+        cfg.edges_mut().drawer_hover_delay[*i] = None;
         return true;
     }
-    let f = &mut cfg.shell_file;
+    if let Slot::On(i) = slot {
+        return text.trim().parse().ok().map(|b| switch(cfg, i, b)).is_some();
+    }
+    let f = cfg.edges_mut();
     match slot {
-        Slot::On(i) => text.trim().parse().ok().map(|b| (f.drawer_on[i], *drawer_switch(&mut cfg.frame, i)) = (Some(b), b)).is_some(),
+        Slot::On(_) => false,
         Slot::DrawerEdge(i) => Side::parse(text).map(|s| f.drawer_edge[i] = Some(s)).is_some(),
         Slot::DrawerZone(i) => bar_widgets::Zone::parse(text).map(|z| f.drawer_zone[i] = Some(z)).is_some(),
         Slot::DrawerTrigger(i) | Slot::DrawerArea(i) | Slot::DrawerDelay(i) if !HOVERS[i] => false,
@@ -844,14 +939,22 @@ pub fn drop_alias(cfg: &mut Config, id: &str) {
     }
 }
 
+/// A drawer's switch: the shell's that is on, and on the user's edges the table's old row with it.
+fn switch(cfg: &mut Config, i: usize, on: bool) {
+    cfg.edges_mut().drawer_on[i] = Some(on);
+    if !cfg.frame.skin.own() {
+        *drawer_switch(&mut cfg.frame, i) = on;
+    }
+}
+
 fn clear_thickness(cfg: &mut Config, side: Side) {
-    cfg.shell_file.thickness[side as usize] = None;
+    cfg.edges_mut().thickness[side as usize] = None;
 }
 
 /// A whole widget list for one edge, replacing what the file said.
 pub fn set_widgets(cfg: &mut Config, id: &str, list: &[Widget]) -> bool {
     let Some(Slot::Widgets(s)) = slot(id) else { return false };
-    cfg.shell_file.widgets[s as usize] = Some(list.iter().cloned().map(|w| Widget { edge: s, ..w }).collect());
+    cfg.edges_mut().widgets[s as usize] = Some(list.iter().cloned().map(|w| Widget { edge: s, ..w }).collect());
     true
 }
 
@@ -892,8 +995,10 @@ pub fn edit_widgets(cfg: &mut Config, op: &WidgetEdit) -> bool {
     use WidgetEdit::*;
     if *op == ResetAll {
         let clear = |l: &mut Vec<Widget>| l.iter_mut().for_each(Widget::reset_look);
-        cfg.bar_widgets.as_mut().map(clear);
-        cfg.shell_file.widgets.iter_mut().flatten().for_each(clear);
+        if !cfg.frame.skin.own() {
+            cfg.bar_widgets.as_mut().map(clear);
+        }
+        cfg.edges_mut().widgets.iter_mut().flatten().for_each(clear);
         return true;
     }
     if let PlaceDrawer { drawer: k, .. } | RemoveDrawer(k) = op {
@@ -968,13 +1073,20 @@ pub fn edit_widgets(cfg: &mut Config, op: &WidgetEdit) -> bool {
 /// [`WidgetEdit::PlaceDrawer`] and [`WidgetEdit::RemoveDrawer`] on drawer `i` (`None`: not a fixed drawer).
 fn edit_drawer(cfg: &mut Config, op: &WidgetEdit, i: Option<usize>) -> bool {
     let Some(i) = i else { return false };
-    let on = matches!(op, WidgetEdit::PlaceDrawer { .. });
-    (cfg.shell_file.drawer_on[i], *drawer_switch(&mut cfg.frame, i)) = (Some(on), on);
+    // Back from an edge to the form the shell has for it; from there, off.
+    if matches!(op, WidgetEdit::RemoveDrawer(_)) && cfg.frame.skin.own() && !resolve(cfg).drawers[i].own {
+        let f = cfg.edges_mut();
+        (f.drawer_on[i], f.drawer_edge[i], f.drawer_zone[i]) = (None, None, None);
+        return true;
+    }
+    switch(cfg, i, matches!(op, WidgetEdit::PlaceDrawer { .. }));
     if let WidgetEdit::PlaceDrawer { edge, zone, .. } = op {
-        cfg.shell_file.drawer_edge[i] = Some(*edge);
-        cfg.shell_file.drawer_zone[i] = Some(*zone);
-        if !resolve(cfg).edge(*edge).state.is_on() {
-            cfg.shell_file.state[*edge as usize] = Some(EdgeState::Rim);
+        let on = resolve(cfg).edge(*edge).state.is_on();
+        let f = cfg.edges_mut();
+        f.drawer_edge[i] = Some(*edge);
+        f.drawer_zone[i] = Some(*zone);
+        if !on {
+            f.state[*edge as usize] = Some(EdgeState::Rim);
         }
     }
     true

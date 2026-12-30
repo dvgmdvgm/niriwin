@@ -15,7 +15,7 @@ NiriWin floats a window on its own when:
 
 Everything else goes into a column. A window in fullscreen is not floated for lacking a frame: it is a [column](./FAQ.md#does-niriwin-support-fullscreen) the size of its monitor. A floating window that goes fullscreen enters the strip and floats again at its old rectangle when it leaves. A [window rule](./Configuration-Window-Rules.md) can say otherwise with `floating = true` or `floating = false`, and your own toggle outranks both until the window closes.
 
-A window that fights its place on the strip (moves or resizes itself back three times in a row) is sent to the floating layer.
+A window that fights its place on the strip (moves or resizes itself back three times in a row) is sent to the floating layer. A fullscreen window, a window that opened fullscreen (a game) and a window with a `floating = false` rule are put back into their column instead, however often they move.
 
 ## Keys
 

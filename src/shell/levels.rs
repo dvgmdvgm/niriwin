@@ -7,7 +7,7 @@
 use crate::model::actions::Action;
 use crate::shell::frame::{self, drawers_paint, Slider};
 
-/// Performs `action` if it is one of the five and says whether it was (`false`: not ours).
+/// Performs `action` if it is one of the shell's own and says whether it was (`false`: not ours).
 pub fn run(action: Action, step: u32) -> bool {
     let pct = step as f32 / 100.0;
     match action {
@@ -21,6 +21,8 @@ pub fn run(action: Action, step: u32) -> bool {
             drawers_paint::mute_glyph(muted);
             frame::osd_event();
         }
+        // Not a level, but a verb of the shell like them, on a chord or on a widget's button.
+        Action::NextSkin => frame::next_skin(),
         _ => return false,
     }
     true

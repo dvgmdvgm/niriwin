@@ -1953,6 +1953,7 @@ export component ConfigWindow inherits Window {
     pure function token-value(i: int, d: float) -> float { i >= 0 && i < root.bar-tokens.length ? root.bar-tokens[i].value : d }
     in-out property <[KnobData]> behaviour-knobs;
     in property <int> frame-units;
+    in property <int> frame-skin;
     in property <string> weather-location;
     in property <string> avatar;
     in property <[TrayIconData]> tray-icons;
@@ -3901,6 +3902,21 @@ export component ConfigWindow inherits Window {
                         HorizontalLayout {
                             alignment: end;
                             Button { text: "Reset"; clicked => { root.bar-button("shell.reset"); } }
+                        }
+                        VerticalLayout {
+                            spacing: 10px;
+                            RowLabel { label: "Skin"; note: "Amber and Glass share one set of edges. Notch, Drops, Showcase, Stickers and Shade are shells of their own: each keeps its own edges, widgets and drawers, and below you change the ones of the shell that is on."; }
+                            HorizontalLayout {
+                                alignment: start;
+                                Segmented {
+                                    label: "Skin";
+                                    note: "Which shell is drawn.";
+                                    options: ["amber", "glass", "notch", "drops", "showcase", "stickers", "shade"];
+                                    current: root.frame-skin;
+                                    chosen(i) => { root.chosen("frame.skin", i); }
+                                    named(w) => { root.named("frame.skin", w); }
+                                }
+                            }
                         }
                         HorizontalLayout {
                             spacing: 24px;

@@ -97,6 +97,14 @@ pub fn lifts(travel: f64) -> bool {
 /// How far, in pixels on either axis, the pointer must get from a hot corner it fired before
 /// that corner re-arms: closer is a resting hand's jitter.
 const CORNER_REARM_PX: f64 = 16.0;
+
+/// Whether the hot corner can have anything to do with the pointer at `p`: it is by a monitor's corner, or
+/// off every screen. The mouse hook wakes the pump for these, and for the first move away from them, alone:
+/// a mouse moves a thousand times a second, and each move was a pass of the model.
+pub fn corner_hears(p: (f64, f64), monitors: &[Rect]) -> bool {
+    let by = |v: f64, a: f64, b: f64| (v - a).abs() <= CORNER_REARM_PX || (v - b).abs() <= CORNER_REARM_PX;
+    !monitors.iter().any(|m| m.holds(p)) || monitors.iter().any(|m| by(p.0, m.x, m.right()) && by(p.1, m.y, m.bottom()))
+}
 /// The largest text one clipboard-history entry keeps, in bytes (audit F-CLIP-1).
 const CLIPBOARD_TEXT_MAX: usize = 1024 * 1024;
 /// The most of the work area a preset-sized float may take along either axis.
@@ -617,6 +625,9 @@ pub struct Layout {
     /// Windows that opened covering their monitor and were tiled for it: their own
     /// fullscreen is not taken while they live, unless a rule says `open-fullscreen`.
     born_full: BTreeSet<WindowId>,
+    /// The held windows as they were last observed, while nothing else has happened to the layout since:
+    /// one seen again the same needs no pass ([`Layout::handle`]).
+    as_seen: BTreeMap<WindowId, (WindowAttrs, Rect, bool, MonitorId)>,
 }
 
 /// Where a column stood when the predicate took its window away: the workspace, the
@@ -741,6 +752,7 @@ impl Layout {
             float_before: BTreeMap::new(),
             verb_left: BTreeSet::new(),
             born_full: BTreeSet::new(),
+            as_seen: BTreeMap::new(),
         }
     }
 
@@ -762,6 +774,7 @@ impl Layout {
     /// ignored, the whole of the v0 read policy - and, when the `[[workspace]]` records
     /// changed, what `place_workspaces` said while dealing their names out.
     pub fn configure(&mut self, cfg: &Config, outputs: &[config::Output]) -> Vec<Diagnostic> {
+        self.as_seen.clear();
         self.pointer.set_px_per_unit(cfg.px_per_unit);
         self.native_resize = cfg.native_resize;
         self.default_width = cfg.default_width;
@@ -772,8 +785,7 @@ impl Layout {
         self.center_focused = cfg.center_focused_column;
         self.thumb_scale = cfg.drag_thumbnail_scale;
         self.corners = cfg.corners;
-        self.active_opacity = cfg.active_opacity;
-        self.inactive_opacity = cfg.inactive_opacity;
+        (self.active_opacity, self.inactive_opacity) = cfg.opacity();
         self.gap = cfg.gap;
         self.margin = cfg.margin;
         self.float_size = (cfg.floating_width, cfg.floating_height);
@@ -852,6 +864,7 @@ impl Layout {
     /// waited on the primary, and goes to its own monitor on the topology that follows
     /// (audit F-MON-5; the deal waits for that pass so the monitor's lists exist first).
     pub fn set_outputs(&mut self, outputs: &[config::Output]) {
+        self.as_seen.clear();
         let arrived = self.named.iter().filter_map(|w| w.output.as_deref()).any(|name| {
             !self.outputs.iter().any(|o| config::matches_output(o, name)) && outputs.iter().any(|o| config::matches_output(o, name))
         });
@@ -1045,6 +1058,7 @@ impl Layout {
     /// the rows, and the rows belong to the session. This door changes the state at
     /// once, which is exactly what a proof of the state's exclusion wants of it.
     pub fn overview(&mut self, monitor: MonitorId, up: bool) -> Vec<PlacementIntent> {
+        self.as_seen.clear();
         let mut out = self.curtains.overview(monitor, up);
         out.push(PlacementIntent::Overview { monitor, up });
         out
@@ -1936,6 +1950,16 @@ impl Layout {
         self.managed.keys().copied().collect()
     }
 
+    /// A window the model neither holds nor follows: seen again unchanged, it changes nothing.
+    pub fn is_foreign(&self, id: WindowId) -> bool {
+        !self.managed.contains_key(&id) && self.automaton.state(id).is_none()
+    }
+
+    /// What the automaton expects of a managed window: its state and its last target.
+    pub fn expectation(&self, id: WindowId) -> Option<(crate::model::automaton::WindowState, Target)> {
+        self.managed.contains_key(&id).then(|| self.automaton.expectation(id)).flatten()
+    }
+
     /// **niri's rule for a workspace's last window** (`stay-on-empty-workspace`): the
     /// viewport stays on the emptied workspace. Asked by the shell when the foreground
     /// moved to `next` because `closed` stopped standing - Windows' z-order pick, not
@@ -1969,6 +1993,15 @@ impl Layout {
         let (shelf, clipboard) = (&self.shelf, &self.clipboard);
         self.shelf_selected.retain(|id| shelf.iter().chain(clipboard).any(|i| i.id == *id));
         let mut out = self.dispatch(event);
+        // Whatever else is heard may leave work for the next observation's pass.
+        let still = match event {
+            DomainEvent::WindowObserved { .. } => true,
+            DomainEvent::Tick { .. } => out.is_empty(),
+            _ => false,
+        };
+        if !still {
+            self.as_seen.clear();
+        }
         out.extend(self.finish_closing());
         // **The real foreground changes once, on exit.** Focus inside overview is the
         // model's own: the keyboard verbs still move it and the picture follows it, but
@@ -2052,6 +2085,8 @@ impl Layout {
                 monitor,
                 ..
             } => {
+                let said = (attrs.clone(), *frame, *minimized, *monitor);
+                let same = self.as_seen.get(&attrs.id) == Some(&said);
                 let monitor = &self.known_monitor(*monitor, *frame);
                 let mut out = Vec::new();
                 let held = self.managed.contains_key(&attrs.id);
@@ -2072,7 +2107,9 @@ impl Layout {
                 } else {
                     self.verb_left.remove(&attrs.id);
                 }
-                self.intake.set_fullscreen(attrs.id, fullscreen);
+                // One that opened fullscreen was tiled for it, and stays tiled once our own
+                // placement took it off its monitor's edges.
+                self.intake.set_fullscreen(attrs.id, fullscreen || self.born_full.contains(&attrs.id));
                 let seen = self.classify(attrs, at);
                 // **Opening fullscreen is not asking for it**: a game or a player that
                 // starts covering its monitor is tiled like any window (it still passes the
@@ -2116,7 +2153,10 @@ impl Layout {
                         }
                     }
                 }
-                self.automaton.set_fullscreen(attrs.id, fullscreen);
+                self.automaton.set_unstruck(
+                    attrs.id,
+                    fullscreen || self.born_full.contains(&attrs.id) || seen.caught.floating == Some(false),
+                );
                 // The window that holds the foreground went fullscreen: the viewport lands
                 // flush on it, as focusing any column does.
                 if let (true, Some(f)) = (entered, self.focused) {
@@ -2181,8 +2221,11 @@ impl Layout {
                     && !self.managed.contains_key(&attrs.id)
                     && self.automaton.state(attrs.id).is_none()
                     && out.is_empty();
-                if !foreign {
+                // **Nor did a held one that is what it was**: the rescan says so of every window each second,
+                // each time a pass, and its own tick makes the one there is to make.
+                if !foreign && !(same && out.is_empty()) {
                     out.extend(self.relayout(at));
+                    self.as_seen.insert(attrs.id, said);
                 }
                 let mut out = self.after_strikes(out, at);
                 // **Windows activates a newborn before it is visible** (measured: the
@@ -4891,7 +4934,8 @@ impl Layout {
             | Action::ToggleNightLight
             | Action::MediaPlayPause
             | Action::MediaNext
-            | Action::MediaPrevious => {
+            | Action::MediaPrevious
+            | Action::NextSkin => {
                 return Vec::new();
             }
             // The system levels likewise (`shell::levels`).
@@ -7090,6 +7134,7 @@ impl Layout {
     /// workspace exists from startup and while empty, because a window rule pointing at
     /// it has to find it there before the window arrives.
     pub fn name_workspace(&mut self, monitor: MonitorId, idx: usize, name: &str) {
+        self.as_seen.clear();
         self.workspaces.ensure(monitor, idx).name = Some(name.to_string());
     }
 

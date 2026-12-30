@@ -122,11 +122,21 @@ pub fn missed_release() -> bool {
     up
 }
 
-/// Every pointer position the hook saw, in order, for the hot corner: a flick through a
-/// corner pixel must not be coalesced away. Capped, newest kept; the main thread drains it
-/// on the same wake-up as the queue above.
+/// The pointer positions by a corner, and the first one away from it, in order, for the hot corner: a
+/// flick through a corner pixel must not be coalesced away. Capped, newest kept; the main thread drains
+/// it on the same wake-up as the queue above.
 static CURSOR: Mutex<Vec<(f64, f64)>> = Mutex::new(Vec::new());
 const CURSOR_CAP: usize = 256;
+
+/// The monitors, as the pump last read them, and whether the last position was one the corner hears.
+static SCREENS: Mutex<(Vec<crate::model::geom::Rect>, bool)> = Mutex::new((Vec::new(), true));
+
+/// The monitors changed: whose corners [`note_cursor`] listens by.
+pub fn set_screens(bounds: Vec<crate::model::geom::Rect>) {
+    if let Ok(mut s) = SCREENS.lock() {
+        *s = (bounds, true);
+    }
+}
 
 /// The positions seen since the last call.
 pub fn drain_cursor() -> Vec<(f64, f64)> {
@@ -137,6 +147,13 @@ pub fn drain_cursor() -> Vec<(f64, f64)> {
 }
 
 fn note_cursor(pt: POINT) {
+    let heard = SCREENS.lock().map_or(true, |mut s| {
+        let hears = crate::model::layout::corner_hears((pt.x as f64, pt.y as f64), &s.0);
+        std::mem::replace(&mut s.1, hears) || hears
+    });
+    if !heard {
+        return;
+    }
     let Ok(mut q) = CURSOR.lock() else {
         return;
     };
@@ -173,6 +190,7 @@ pub fn drain() -> Vec<PointerInput> {
 }
 
 fn hook_thread(dir: PathBuf) {
+    crate::shell::swift_thread();
     let mut log = log::Log::open(&dir, "mouse");
     let mut hook = install();
     log.line(&format!("mouse hook installed ok={}", hook.is_some()));

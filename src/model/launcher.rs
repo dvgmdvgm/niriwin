@@ -180,13 +180,10 @@ pub fn search(apps: &[App], counts: &HashMap<String, u32>, query: &str, limit: u
     let typed = !query.trim().is_empty();
     let mut hits: Vec<(i32, usize)> =
         apps.iter().enumerate().filter_map(|(i, a)| fuzzy(&a.name, query).map(|(s, _)| (s, i))).collect();
-    hits.sort_by(|&(sa, a), &(sb, b)| {
-        let (a, b) = (&apps[a], &apps[b]);
-        let len = |x: &App| if typed { x.name.chars().count() } else { 0 };
-        sb.cmp(&sa)
-            .then(count(b).cmp(&count(a)))
-            .then(len(a).cmp(&len(b)))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    hits.sort_by_cached_key(|&(score, i)| {
+        let a = &apps[i];
+        let len = if typed { a.name.chars().count() } else { 0 };
+        (std::cmp::Reverse(score), std::cmp::Reverse(count(a)), len, a.name.to_lowercase())
     });
     hits.into_iter().take(limit).map(|(_, i)| i).collect()
 }

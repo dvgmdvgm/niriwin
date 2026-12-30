@@ -86,6 +86,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::model::config::{mix, Palette};
+use crate::model::frame::Box2;
+use crate::shell::dress::{self, Dress};
 use crate::model::events::{DomainEvent, MouseButton, OverlayEvent, OverlaySurface, PointerInput, PointerPhase};
 use crate::model::geom::Rect;
 use crate::model::ids::{MonitorId, WindowId};
@@ -94,7 +96,7 @@ use crate::model::overview::{self, Camera, CameraMove, Row, Standing, MARKER_W};
 use crate::model::spring::Spring;
 use crate::shell::gpu::{Gpu, Surface};
 use crate::shell::motion::{self, Rider};
-use crate::shell::overview_scene::{spine_rect, SceneSpine};
+use crate::shell::overview_scene::{spine_rect, SceneSpine, SceneTile};
 use crate::shell::paint::{Kit, VAlign, Weight};
 use crate::shell::{icons, mouse, overlay, place, win};
 
@@ -247,6 +249,21 @@ pub fn load_wallpaper(picture: Option<Option<std::time::SystemTime>>) {
         Some((format!("overview-wallpaper@{version:?}"), w, h, std::sync::Arc::new(b)))
     });
     *lock(&WALLPAPER) = loaded;
+    WALL_TURN.fetch_add(1, Ordering::Relaxed);
+    // What glass shows is this picture.
+    crate::shell::frame::wallpaper_changed();
+}
+
+/// Counts the wallpapers read: what a picture made from one goes by.
+static WALL_TURN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn wallpaper_turn() -> u32 {
+    WALL_TURN.load(Ordering::Relaxed)
+}
+
+/// The desktop picture as overview keeps it (key, size, BGRA): what a mirroring skin reflects.
+pub fn wallpaper() -> Option<(String, u32, u32, std::sync::Arc<Vec<u8>>)> {
+    lock(&WALLPAPER).clone()
 }
 
 /// The part of a `w`x`h` picture that covers a `dw`x`dh` rectangle, centred - the
@@ -371,10 +388,10 @@ pub fn camera(monitor: MonitorId, camera: Camera, anchor: Option<(f64, f64)>, fo
             let (spring, last) = match old {
                 Some(z) => {
                     let mut spring = z.spring;
-                    spring.retarget([(to * 1000.0) as f32], tuning);
+                    spring.relaunch([(to * 1000.0) as f32], tuning);
                     (spring, z.last)
                 }
-                None => (Spring::new([(base.zoom * 1000.0) as f32], [(to * 1000.0) as f32], tuning), None),
+                None => (Spring::launched([(base.zoom * 1000.0) as f32], [(to * 1000.0) as f32], tuning), None),
             };
             lock(&ZOOM).push(ZoomLive { monitor, base, at: anchor, spring, last });
         }
@@ -789,6 +806,7 @@ pub fn lower(monitor: MonitorId) {
     set_fade(monitor, 1.0);
     hide_marker();
     end_glide();
+    note_up(monitor, false);
     lock(&EVENTS).clear();
     let Some(h) = overlay_of(monitor) else {
         return;
@@ -797,6 +815,27 @@ pub fn lower(monitor: MonitorId) {
         let _ = ShowWindow(hwnd(h), SW_HIDE);
     }
     crate::shell::curtain::overview_close(monitor);
+}
+
+/// The monitors overview is up on.
+static UP: Mutex<Vec<MonitorId>> = Mutex::new(Vec::new());
+
+/// Whether overview is up on `monitor`: a shell that covers an empty desk lets it be seen.
+pub fn is_up(monitor: MonitorId) -> bool {
+    lock(&UP).contains(&monitor)
+}
+
+fn note_up(monitor: MonitorId, up: bool) {
+    let mut list = lock(&UP);
+    let was = list.contains(&monitor);
+    list.retain(|m| *m != monitor);
+    if up {
+        list.push(monitor);
+    }
+    drop(list);
+    if was != up {
+        crate::shell::frame::repaint_all();
+    }
 }
 
 /// **Overview went down on `monitor`**, said by the renderer once its tiles are released:
@@ -940,7 +979,8 @@ fn show(monitor: MonitorId, rows: &[Row], fresh: bool, direct: bool) {
             // Inside the Frame shell overview is the desktop inside the frame (its work area),
             // and the frame stays on top of it, usable.
             if crate::shell::frame::hosting() {
-                let w = m.work_area;
+                // But a shell that does not fill its bands: what shows between its things is the room's too.
+                let w = if dress::now().on() { m.bounds } else { m.work_area };
                 return (w.left, w.top, w.right - w.left, w.bottom - w.top);
             }
             let b = m.bounds;
@@ -995,10 +1035,22 @@ fn show(monitor: MonitorId, rows: &[Row], fresh: bool, direct: bool) {
             let _ = ShowWindow(dest, SW_SHOWNA);
         }
         crate::shell::frame::raise(monitor);
+        note_up(monitor, true);
     }
     drop(overlays);
 
     let sc = crate::shell::overview_scene::scene(rows, monitor, (x, y), w);
+    let (picture, tiles) = picture_of(sc, direct, |id| {
+        let src = win::hwnd_of(id);
+        (win::title(src), overlay::icon_of(src))
+    });
+    // No lock of this file is held across the push: the renderer reads none for the scene.
+    crate::shell::curtain::overview_scene(monitor, dest_hwnd, w, h, picture, tiles);
+}
+
+/// The chrome and the tiles of `sc`; `who` says a window's title and icon. A plate names its column: the
+/// column's own `name` when it has one, else the title of its focused window.
+fn picture_of(sc: crate::shell::overview_scene::Scene, direct: bool, who: impl Fn(WindowId) -> (String, isize)) -> (Picture, Vec<(SceneTile, Label)>) {
     let picture = Picture {
         rows: sc.rows,
         tags: sc.tags,
@@ -1008,16 +1060,8 @@ fn show(monitor: MonitorId, rows: &[Row], fresh: bool, direct: bool) {
             .plates
             .into_iter()
             .map(|p| {
-                // The plate names the column: its own `name` when it has one, otherwise
-                // the title of its focused window - the same two paths [`Label`] already
-                // reads below, and no third way to reach either.
-                let head = p.head.map(win::hwnd_of);
-                Plate {
-                    rect: p.rect,
-                    lead: p.lead,
-                    title: p.name.unwrap_or_else(|| head.map(win::title).unwrap_or_default()),
-                    icon: head.map(overlay::icon_of).unwrap_or(0),
-                }
+                let (title, icon) = p.head.map(&who).unwrap_or_default();
+                Plate { rect: p.rect, lead: p.lead, title: p.name.unwrap_or(title), icon }
             })
             .collect(),
         spines: sc.spines,
@@ -1028,13 +1072,20 @@ fn show(monitor: MonitorId, rows: &[Row], fresh: bool, direct: bool) {
         .tiles
         .into_iter()
         .map(|t| {
-            let src = win::hwnd_of(t.id);
-            let label = Label { title: win::title(src), icon: overlay::icon_of(src) };
-            (t, label)
+            let (title, icon) = who(t.id);
+            (t, Label { title, icon })
         })
         .collect();
-    // No lock of this file is held across the push: the renderer reads none for the scene.
-    crate::shell::curtain::overview_scene(monitor, dest_hwnd, w, h, picture, tiles);
+    (picture, tiles)
+}
+
+/// The overview of `rows` on a `w` by `h` monitor in memory, at rest, premultiplied BGRA (shots and tests):
+/// all of it but the windows' pictures, which are the compositor's.
+pub fn offscreen(kit: &Kit, rows: &[Row], monitor: MonitorId, (w, h): (u32, u32), title: impl Fn(WindowId) -> String) -> Result<Vec<u8>, String> {
+    let (p, tiles) = picture_of(crate::shell::overview_scene::scene(rows, monitor, (0, 0), w as i32), true, |id| (title(id), 0));
+    let drawn: Vec<(WindowId, &Label, [f32; 4], bool)> = tiles.iter().map(|(t, l)| (t.id, l, rect_f(t.rect), true)).collect();
+    let still = Chrome { views: p.rows.iter().map(|r| rect_f(r.1)).collect(), row_frame: p.row_frame.map(rect_f), column_frame: p.column_frame.map(rect_f), reveal: REVEALED, bar: None, fade: 1.0 };
+    kit.offscreen(w, h, |kit| paint_on(kit, w as f32, h as f32, &p, &drawn, &still))
 }
 
 /// Which registrations a repicture drops: a window in both pictures keeps its own.
@@ -1458,7 +1509,10 @@ pub(crate) fn step(dt: f32) -> bool {
 /// else is drawn this is the whole of the picture - the desktop behind it read through a
 /// fixed dimness, never a per-window one (`spec.md` §9). Overview's own surface paints it
 /// at [`VEIL_ALPHA`], and again over the chrome as the reveal climbs.
-fn veil(kit: &Kit, w: f32, h: f32, alpha: f32) {
+fn veil(kit: &Kit, d: &Dress, w: f32, h: f32, alpha: f32) {
+    if d.on() {
+        return dress::room(kit, d, w, h, alpha);
+    }
     kit.fill_rect(0.0, 0.0, w, h, BACKGROUND.load(Ordering::Relaxed), alpha);
 }
 
@@ -1478,8 +1532,6 @@ pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, monitor: Monit
     let bar = bar_of(monitor);
     let fade = fade_of(monitor);
     let _ = gpu.draw(surface, 96, |kit| {
-        veil(kit, w as f32, h as f32, VEIL_ALPHA * fade);
-
         let (views, row_frame, column_frame, reveal) = lock(&ANIM)
             .iter()
             .find(|(m, _)| *m == monitor)
@@ -1492,29 +1544,35 @@ pub(crate) fn paint(gpu: &Gpu, surface: &Surface, w: i32, h: i32, monitor: Monit
                 )
             })
             .unwrap_or((Vec::new(), None, None, REVEALED));
-        let at = |id: WindowId| tiles.iter().find(|t| t.0 == id).map(|t| t.2);
-        let chrome = Chrome { views, row_frame, column_frame, reveal, bar, fade };
-        chrome_below(kit, p, &chrome, &at);
-
-        // The under-layer takes everything it paints, so it reads no overview global.
-        let spines: Vec<[f32; 4]> = p
-            .spines
-            .iter()
-            .map(|sp| match sp.lead {
-                Some(_) => rect_f(spine_rect(ride(&at, sp.lead, sp.rect), sp.i, sp.n)),
-                None => rect_f(sp.rect),
-            })
-            .collect();
-        let colours = UnderColours {
-            background: BACKGROUND.load(Ordering::Relaxed),
-            label: LABEL.load(Ordering::Relaxed),
-            tile_line: TILE_LINE.load(Ordering::Relaxed),
-            accent: overlay::accent(),
-        };
-        paint_under(kit, tiles, &spines, &colours);
-
-        chrome_above(kit, &chrome, w as f32, h as f32);
+        paint_on(kit, w as f32, h as f32, p, tiles, &Chrome { views, row_frame, column_frame, reveal, bar, fade });
     });
+}
+
+/// [`paint`], with where everything stands this frame.
+fn paint_on(kit: &Kit, w: f32, h: f32, p: &Picture, tiles: &[(WindowId, &Label, [f32; 4], bool)], chrome: &Chrome) {
+    let d = dress::now();
+    veil(kit, &d, w, h, VEIL_ALPHA * chrome.fade);
+    let at = |id: WindowId| tiles.iter().find(|t| t.0 == id).map(|t| t.2);
+    chrome_below(kit, &d, p, chrome, &at);
+
+    // The under-layer takes everything it paints, so it reads no overview global.
+    let spines: Vec<[f32; 4]> = p
+        .spines
+        .iter()
+        .map(|sp| match sp.lead {
+            Some(_) => rect_f(spine_rect(ride(&at, sp.lead, sp.rect), sp.i, sp.n)),
+            None => rect_f(sp.rect),
+        })
+        .collect();
+    let colours = UnderColours {
+        background: BACKGROUND.load(Ordering::Relaxed),
+        label: if d.on() { d.c.ink } else { LABEL.load(Ordering::Relaxed) },
+        tile_line: TILE_LINE.load(Ordering::Relaxed),
+        accent: if d.on() { d.c.accent } else { overlay::accent() },
+    };
+    paint_under(kit, &d, tiles, &spines, &colours);
+
+    chrome_above(kit, &d, chrome, w, h);
 }
 
 /// Where a plate or a spine stands: on its lead tile's spring (read from the one lookup
@@ -1539,7 +1597,7 @@ struct Chrome {
 
 /// **Chrome below the tiles**: row views with their wallpaper, the keyboard row's wash,
 /// the row tags, and every column's plate.
-fn chrome_below(kit: &Kit, p: &Picture, f: &Chrome, at: &dyn Fn(WindowId) -> Option<[f32; 4]>) {
+fn chrome_below(kit: &Kit, d: &Dress, p: &Picture, f: &Chrome, at: &dyn Fn(WindowId) -> Option<[f32; 4]>) {
     let (views, fade) = (&f.views, f.fade);
     let background = BACKGROUND.load(Ordering::Relaxed);
     let accent = overlay::accent();
@@ -1548,7 +1606,17 @@ fn chrome_below(kit: &Kit, p: &Picture, f: &Chrome, at: &dyn Fn(WindowId) -> Opt
     // backdrop - washed so an empty one still reads as a place, and outlined.
     let row_line = ROW_LINE.load(Ordering::Relaxed);
     let wallpaper = lock(&WALLPAPER).clone();
-    for r in views {
+    if d.on() {
+        for (i, r) in views.iter().enumerate() {
+            let sel = p.row_frame.is_some() && p.rows.get(i).map(|x| x.1) == p.row_frame;
+            let bare = p.rows.get(i).filter(|(_, at)| !p.plates.iter().any(|q| q.rect.top < at.bottom && q.rect.bottom >= at.top)).map(|x| x.0);
+            dress::pane(kit, d, *r, sel, bare, fade, || match &wallpaper {
+                Some((key, w, h, bgra)) => kit.image(*r, Some(cover(*w as f32, *h as f32, r[2], r[3])), 1.0, key, *w as i32, *h as i32, bgra),
+                None => kit.fill_rect(r[0], r[1], r[2], r[3], row_line, 1.0),
+            });
+        }
+    }
+    for r in views.iter().filter(|_| !d.on()) {
         kit.fill_rect(r[0], r[1], r[2], r[3], row_line, VIEW_WASH * fade);
         if let Some((key, w, h, bgra)) = &wallpaper {
             let src = cover(*w as f32, *h as f32, r[2], r[3]);
@@ -1559,7 +1627,7 @@ fn chrome_below(kit: &Kit, p: &Picture, f: &Chrome, at: &dyn Fn(WindowId) -> Opt
     // The keyboard's row, washed in the accent over its wallpaper and under the rest:
     // the frame's edges fall under thumbnails wherever a column reaches the row's rim, and the wash
     // says which row it is in every gap and on every empty strip.
-    if let Some(r) = f.row_frame {
+    if let Some(r) = f.row_frame.filter(|_| !d.on()) {
         kit.fill_rect(r[0], r[1], r[2], r[3], accent, ROW_WASH);
     }
 
@@ -1578,6 +1646,11 @@ fn chrome_below(kit: &Kit, p: &Picture, f: &Chrome, at: &dyn Fn(WindowId) -> Opt
             .checked_sub(1)
             .and_then(|j| views.get(j))
             .map_or(f32::MAX, |prev| v[1] - overview::PLATE_H as f32 - (prev[1] + prev[3]));
+        if d.on() {
+            let sel = p.row_frame.is_some() && p.rows.get(i).map(|x| x.1) == p.row_frame;
+            dress::tag(kit, d, text, v[0], v[1] - overview::PLATE_H as f32, pt, room, sel, fade);
+            continue;
+        }
         let th = (pt * 1.5).min(room);
         if th < LABEL_PT {
             continue;
@@ -1594,7 +1667,7 @@ fn chrome_below(kit: &Kit, p: &Picture, f: &Chrome, at: &dyn Fn(WindowId) -> Opt
     let label_colour = LABEL.load(Ordering::Relaxed);
     let tile_line = TILE_LINE.load(Ordering::Relaxed);
     for plate in &p.plates {
-        paint_plate(kit, plate, ride(at, plate.lead, plate.rect), background, label_colour, tile_line, fade);
+        paint_plate(kit, d, plate, ride(at, plate.lead, plate.rect), background, label_colour, tile_line, fade);
     }
 }
 
@@ -1611,29 +1684,32 @@ struct UnderColours {
 /// until DWM has shown an image - the `bool`) and title, then every tile's hairline,
 /// then the tab spines in the accent. In that order, so a plate never covers a label
 /// and a hairline never disappears under a fill. All rectangles are the caller's.
-fn paint_under(kit: &Kit, tiles: &[(WindowId, &Label, [f32; 4], bool)], spines: &[[f32; 4]], c: &UnderColours) {
+fn paint_under(kit: &Kit, d: &Dress, tiles: &[(WindowId, &Label, [f32; 4], bool)], spines: &[[f32; 4]], c: &UnderColours) {
     // **The solid backing plate** (`spec.md` §9): drawn before the label so the plate
     // never covers it, and before the tile's own hairline so the hairline is not
     // covered by the fill either.
     for &(_, _, r, _) in tiles {
-        kit.fill_rect(r[0], r[1], r[2], r[3], c.background, 1.0);
+        match d.on() {
+            true => dress::mat(kit, d, r),
+            false => kit.fill_rect(r[0], r[1], r[2], r[3], c.background, 1.0),
+        }
     }
     for &(_, label, r, imaged) in tiles {
         paint_label(kit, label, r, c.label, imaged);
     }
-    for &(_, _, r, _) in tiles {
+    for &(_, _, r, _) in tiles.iter().filter(|_| !d.on()) {
         kit.stroke_round_rect(r[0], r[1], r[2], r[3], 0.0, 1.0, c.tile_line, 1.0);
     }
     // The spines wear the accent: a tab is what is active right now, and this is
     // the one thing on the tile that says the column has more of them.
     for &[x, y, w, h] in spines {
-        kit.fill_rect(x, y, w, h, c.accent, 1.0);
+        kit.fill_round_rect(x, y, w, h, if d.on() { h / 2.0 } else { 0.0 }, c.accent, 1.0);
     }
 }
 
 /// **Chrome above the tiles**: the keyboard's row and column frames, the zoom bar, and
 /// the reveal's veil laid over everything we drew.
-fn chrome_above(kit: &Kit, f: &Chrome, w: f32, h: f32) {
+fn chrome_above(kit: &Kit, d: &Dress, f: &Chrome, w: f32, h: f32) {
     let accent = overlay::accent();
     let row_line = ROW_LINE.load(Ordering::Relaxed);
     let tile_line = TILE_LINE.load(Ordering::Relaxed);
@@ -1642,13 +1718,18 @@ fn chrome_above(kit: &Kit, f: &Chrome, w: f32, h: f32) {
     // **The keyboard's frames**, over every plate and hairline of ours and under the
     // thumbnails - which is why the column's is drawn outside its cell: its sides
     // stand in the gaps, its top on its own plate, its foot on the next row's plate.
-    if let Some(r) = f.row_frame {
+    if let Some(r) = f.row_frame.filter(|_| !d.on()) {
         let k = ROW_FRAME_W;
         kit.stroke_round_rect(r[0] + k / 2.0, r[1] + k / 2.0, r[2] - k, r[3] - k, 0.0, k, accent, ROW_FRAME_ALPHA);
     }
     if let Some(c) = f.column_frame {
         let k = COLUMN_FRAME_W;
-        kit.stroke_round_rect(c[0] - k / 2.0, c[1] + k / 2.0, c[2] + k, c[3], 0.0, k, accent, 1.0);
+        if d.on() {
+            let hole = Box2::new(c[0], c[1], c[0] + c[2], c[1] + c[3]).grow(2.0);
+            dress::ring(kit, d, dress::Ring { hole, radius: 7.0, t: k, lap: 0.0, rgb: d.c.accent, came: 1.0, a: 1.0 }, 1.0);
+        } else {
+            kit.stroke_round_rect(c[0] - k / 2.0, c[1] + k / 2.0, c[2] + k, c[3], 0.0, k, accent, 1.0);
+        }
     }
 
     // **The zoom bar**: a track in the row colour with the accent thumb on it, over the
@@ -1667,7 +1748,7 @@ fn chrome_above(kit: &Kit, f: &Chrome, w: f32, h: f32) {
     // call above - the icons have no alpha to thread.
     let cover = 1.0 - (f.reveal / REVEALED).clamp(0.0, 1.0);
     if cover > 0.0 {
-        veil(kit, w, h, cover);
+        veil(kit, d, w, h, cover);
     }
 }
 
@@ -1680,19 +1761,25 @@ fn chrome_above(kit: &Kit, f: &Chrome, w: f32, h: f32) {
 /// in [`Weight::SemiBold`] - the plate *names* the column, where a tile's own label only
 /// *describes* one. A bottom hairline in `tile_line` reads the plate as attached to its
 /// column rather than floating above it.
-fn paint_plate(kit: &Kit, plate: &Plate, at: [f32; 4], background: u32, label: u32, tile_line: u32, fade: f32) {
+fn paint_plate(kit: &Kit, d: &Dress, plate: &Plate, at: [f32; 4], background: u32, label: u32, tile_line: u32, fade: f32) {
     let [x, y, w, h] = at;
-    kit.fill_rect(x, y, w, h, background, fade);
-    kit.fill_rect(x, y + h - 1.0, w, 1.0, tile_line, fade);
+    let label = if d.on() {
+        dress::plate(kit, d, Box2::new(x, y, x + w, y + h), fade)
+    } else {
+        kit.fill_rect(x, y, w, h, background, fade);
+        kit.fill_rect(x, y + h - 1.0, w, 1.0, tile_line, fade);
+        label
+    };
 
-    const AIR: f32 = 4.0; // the tab strip's own inset (`tab_strip::PADDING`)
-    let mut text_x = x + AIR;
+    // The tab strip's own inset (`tab_strip::PADDING`); a rounded plate wants more.
+    let air: f32 = if d.on() { 9.0 } else { 4.0 };
+    let mut text_x = x + air;
     // The icon is the floor this degrades to, so it is drawn whenever it fits at all -
     // one air either side is what "fits", not two plus a title's worth (R-02).
-    if plate.icon != 0 && w > PLATE_ICON + AIR {
+    if plate.icon != 0 && w > PLATE_ICON + air {
         if let Some((iw, ih, bgra)) = icons::icon_from_handle(plate.icon) {
             kit.icon(
-                x + AIR,
+                x + air,
                 y + (h - PLATE_ICON) / 2.0,
                 PLATE_ICON,
                 &format!("plate{:x}", plate.icon),
@@ -1701,10 +1788,10 @@ fn paint_plate(kit: &Kit, plate: &Plate, at: [f32; 4], background: u32, label: u
                 &bgra,
             );
         }
-        text_x = x + AIR + PLATE_ICON + AIR;
+        text_x = x + air + PLATE_ICON + air;
     }
     // No room for even the icon's title: the icon alone stands for the column.
-    let avail = (x + w - AIR - text_x).max(0.0);
+    let avail = (x + w - air - text_x).max(0.0);
     if plate.title.is_empty() || avail <= 0.0 {
         return;
     }
@@ -1723,7 +1810,7 @@ fn paint_plate(kit: &Kit, plate: &Plate, at: [f32; 4], background: u32, label: u
             1.0,
         );
     });
-    if measured > avail {
+    if measured > avail && !d.on() {
         let fade_w = h.max(8.0).min(avail);
         kit.fade_rect(text_x + avail - fade_w, y, fade_w, h, background, false);
     }

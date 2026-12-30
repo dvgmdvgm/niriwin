@@ -95,6 +95,21 @@ pub fn stays(a: Rect, b: Rect) -> bool {
         .all(|(p, q)| (p - q).abs() <= 1.0)
 }
 
+/// Where a veil goes to be the lowest of the topmost band: right after the window this names (`None`: the
+/// band is empty). `top_down` is the visible z-order `(handle, topmost)`. `aside` are the windows crossing a
+/// seam and every veil: a veil lies *over* its crossing window, so one that is itself always on top is no
+/// floor to get under. Counted, it was put under the window here and the window put back under it by the
+/// same pass, on every event for as long as it stood on the seam.
+pub fn floor(top_down: &[(isize, bool)], aside: &[isize]) -> Option<isize> {
+    top_down.iter().take_while(|w| w.1).filter(|w| !aside.contains(&w.0)).last().map(|w| w.0)
+}
+
+/// Whether `veil` stands where [`floor`] would put it: nothing topmost under it but `aside`.
+pub fn on_floor(top_down: &[(isize, bool)], veil: isize, aside: &[isize]) -> bool {
+    let under = top_down.iter().skip_while(|w| w.0 != veil).skip(1);
+    under.take_while(|w| w.1).all(|w| aside.contains(&w.0))
+}
+
 /// What stands while the batch moves the window: cover first, uncover last. The union of the
 /// old and new veil per side; the shell sets `new` once the window has moved.
 pub fn cover_first(old: [Option<Rect>; 2], new: [Option<Rect>; 2]) -> [Option<Rect>; 2] {

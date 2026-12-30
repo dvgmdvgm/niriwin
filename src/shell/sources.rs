@@ -126,7 +126,7 @@ fn endpoint(capture: bool) -> Option<windows::Win32::Media::Audio::IMMDevice> {
     }
 }
 
-fn endpoint_volume(capture: bool) -> Option<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume> {
+pub fn endpoint_volume(capture: bool) -> Option<windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume> {
     unsafe { endpoint(capture)?.Activate(CLSCTX_ALL, None).ok() }
 }
 
@@ -171,10 +171,17 @@ fn set_level(capture: bool, percent: Option<u32>, mute: Option<bool>) {
 
 // ----------------------------------------------------------------------------- radios
 
+/// How long a list of the radios is good for: a radio plugged in is seen by then.
+const RADIOS_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
 thread_local! {
     static RADIOS_ALLOWED: RefCell<Option<bool>> = const { RefCell::new(None) };
+    static RADIOS: RefCell<Option<(Instant, Vec<windows::Devices::Radios::Radio>)>> = const { RefCell::new(None) };
 }
 
+/// The machine's radios, each of which says its own state as it is now: the list is asked for once in
+/// [`RADIOS_FOR`]. Asked for at every reading, Windows started four threads each time, and NVIDIA's driver
+/// keeps a record of every thread a process ever had: 440 000 of them, 84 MB, in a day (docs/performance.md, 9).
 fn radios() -> Option<Vec<windows::Devices::Radios::Radio>> {
     use windows::Devices::Radios::{Radio, RadioAccessStatus};
     let allowed = RADIOS_ALLOWED.with(|a| {
@@ -185,8 +192,12 @@ fn radios() -> Option<Vec<windows::Devices::Radios::Radio>> {
     if !allowed {
         return None;
     }
-    let list = Radio::GetRadiosAsync().ok()?.join().ok()?;
-    Some(list.into_iter().collect())
+    if let Some(list) = RADIOS.with_borrow(|r| r.as_ref().filter(|r| r.0.elapsed() < RADIOS_FOR).map(|r| r.1.clone())) {
+        return Some(list);
+    }
+    let list: Vec<Radio> = Radio::GetRadiosAsync().ok()?.join().ok()?.into_iter().collect();
+    RADIOS.set(Some((Instant::now(), list.clone())));
+    Some(list)
 }
 
 fn kind_of(wifi: bool) -> windows::Devices::Radios::RadioKind {
@@ -210,40 +221,56 @@ fn set_radio(wifi: bool, on: bool) {
     }
 }
 
+/// Runs `f` on each WLAN interface until it answers `Some`.
+///
+/// One session a thread, kept: opening one starts a thread of `wlanapi.dll` ([`radios`] says what each costs).
+pub(crate) fn wlan<T>(mut f: impl FnMut(HANDLE, &windows::core::GUID) -> Option<T>) -> Option<T> {
+    use windows::Win32::NetworkManagement::WiFi::{WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WLAN_INTERFACE_INFO_LIST};
+    thread_local! {
+        static SESSION: std::cell::Cell<Option<HANDLE>> = const { std::cell::Cell::new(None) };
+    }
+    unsafe {
+        let h = match SESSION.get() {
+            Some(h) => h,
+            None => {
+                let (mut version, mut h) = (0u32, HANDLE::default());
+                if WlanOpenHandle(2, None, &mut version, &mut h) != 0 {
+                    // No WLAN service: a wired machine. Not a failure.
+                    return None;
+                }
+                SESSION.set(Some(h));
+                h
+            }
+        };
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(h, None, &mut list) != 0 || list.is_null() {
+            // The service went (or was started again): the next call asks for a new session.
+            WlanCloseHandle(h, None);
+            SESSION.set(None);
+            return None;
+        }
+        let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), (*list).dwNumberOfItems as usize);
+        let out = items.iter().find_map(|i| f(h, &i.InterfaceGuid));
+        WlanFreeMemory(list as *const _);
+        out
+    }
+}
+
 /// The connected Wi-Fi network's name, through WLAN; `Some(None)` when not connected.
 pub fn network_name() -> Option<Option<String>> {
-    use windows::Win32::NetworkManagement::WiFi::{
-        wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle, WlanEnumInterfaces,
-        WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
-    };
-    unsafe {
-        let (mut version, mut h) = (0u32, HANDLE::default());
-        if WlanOpenHandle(2, None, &mut version, &mut h) != 0 {
-            // No WLAN service: a wired machine. Not a failure.
-            return Some(None);
+    use windows::Win32::NetworkManagement::WiFi::{wlan_intf_opcode_current_connection, WlanFreeMemory, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES};
+    // An interface with no connection refuses the question.
+    Some(wlan(|h, iface| unsafe {
+        let (mut size, mut data) = (0u32, std::ptr::null_mut());
+        if WlanQueryInterface(h, iface, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) != 0 || data.is_null() {
+            return None;
         }
-        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
-        let mut out = None;
-        if WlanEnumInterfaces(h, None, &mut list) == 0 && !list.is_null() {
-            let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), (*list).dwNumberOfItems as usize);
-            for i in items.iter().filter(|i| i.isState == wlan_interface_state_connected) {
-                let (mut size, mut data) = (0u32, std::ptr::null_mut());
-                if WlanQueryInterface(h, &i.InterfaceGuid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) == 0
-                    && !data.is_null()
-                {
-                    let a = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
-                    let ssid = &a.wlanAssociationAttributes.dot11Ssid;
-                    let n = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
-                    out = Some(String::from_utf8_lossy(&ssid.ucSSID[..n]).into_owned());
-                    WlanFreeMemory(data);
-                    break;
-                }
-            }
-            WlanFreeMemory(list as *const _);
-        }
-        WlanCloseHandle(h, None);
-        Some(out)
-    }
+        let ssid = &(*(data as *const WLAN_CONNECTION_ATTRIBUTES)).wlanAssociationAttributes.dot11Ssid;
+        let n = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
+        let name = String::from_utf8_lossy(&ssid.ucSSID[..n]).into_owned();
+        WlanFreeMemory(data);
+        Some(name)
+    }))
 }
 
 // ------------------------------------------------------------------------ power plans
@@ -581,14 +608,14 @@ fn set_brightness(p: u32) {
 }
 
 /// A monitor's brightness range and value, `(min, now, max)`, when it answers.
-fn ddc_range(h: HANDLE) -> Option<(u32, u32, u32)> {
+pub fn ddc_range(h: HANDLE) -> Option<(u32, u32, u32)> {
     let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
     let ok = unsafe { windows::Win32::Devices::Display::GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi) } != 0;
     (ok && hi > lo).then_some((lo, cur.clamp(lo, hi), hi))
 }
 
 /// Every physical monitor behind every display, handed to `f` while it says `true`.
-fn each_physical(mut f: impl FnMut(HANDLE) -> bool) {
+pub fn each_physical(mut f: impl FnMut(HANDLE) -> bool) {
     use windows::core::BOOL;
     use windows::Win32::Devices::Display::{
         DestroyPhysicalMonitors, GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,

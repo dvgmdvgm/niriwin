@@ -174,7 +174,7 @@ fn moved(id: &str, kind: Kind, now: &Val) -> Value {
 #[test]
 fn each_key_round_trips_through_the_configurator_and_the_file() {
     let keys = settings::frame_keys();
-    assert_eq!(keys.len(), 19, "the nineteen [frame] keys");
+    assert_eq!(keys.len(), 20, "the twenty [frame] keys");
     let shipped = Config::default();
     for id in &keys {
         assert!(id.starts_with("frame."), "{id}");

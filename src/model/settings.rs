@@ -671,21 +671,21 @@ const KEYS: &[Key] = &[
         id: "window.active-opacity",
         card: OPACITY,
         label: "Focused window",
-        note: "The window you are working in. 100 % leaves it exactly as it is.",
+        note: "The window you are working in. 100 % leaves it exactly as it is. Each shell keeps its own.",
         kind: Kind::Whole("%"),
         scale: (config::OPACITY.0 as f32, config::OPACITY.1 as f32),
-        get: |c| Val::Num(f64::from(c.active_opacity)),
-        set: |c, v| whole_in(v, (config::OPACITY.0 as f32, config::OPACITY.1 as f32)).map(|n| c.active_opacity = n as u8).is_some(),
+        get: |c| Val::Num(f64::from(c.opacity().0)),
+        set: |c, v| whole_in(v, (config::OPACITY.0 as f32, config::OPACITY.1 as f32)).map(|n| c.set_opacity(0, n as u8)).is_some(),
     },
     Key {
         id: "window.inactive-opacity",
         card: OPACITY,
         label: "Other windows",
-        note: "Every other window NiriWin arranges. The focus ring still marks the focused one.",
+        note: "Every other window NiriWin arranges. Each shell keeps its own: Glass is seen through, Stickers are not.",
         kind: Kind::Whole("%"),
         scale: (config::OPACITY.0 as f32, config::OPACITY.1 as f32),
-        get: |c| Val::Num(f64::from(c.inactive_opacity)),
-        set: |c, v| whole_in(v, (config::OPACITY.0 as f32, config::OPACITY.1 as f32)).map(|n| c.inactive_opacity = n as u8).is_some(),
+        get: |c| Val::Num(f64::from(c.opacity().1)),
+        set: |c, v| whole_in(v, (config::OPACITY.0 as f32, config::OPACITY.1 as f32)).map(|n| c.set_opacity(1, n as u8)).is_some(),
     },
     Key {
         id: "appearance.tab-strip",
@@ -914,6 +914,16 @@ const KEYS: &[Key] = &[
         set: |c, v| ranged(v, Kind::Number, fc::ANIM_SCALE).map(|n| c.animations.scale = n).is_some(),
     },
     // ---- the Shell section (`.scratch/caelestia-shell/spec.md`): `[shell]` and `[frame]`
+    Key {
+        id: "frame.skin",
+        card: SHELL,
+        label: "Skin",
+        note: "What the shell is made of: Amber and Glass stand on your edges; Notch, Drops, Showcase, Stickers and Shade are shells of their own, and each keeps its own edges, widgets and drawers: what you change here is the shell's that is on.",
+        kind: Kind::Choice(&crate::model::skin::SKIN_WORDS),
+        scale: UNSCALED,
+        get: |c| Val::Word(c.frame.skin.word()),
+        set: |c, v| chosen(v).and_then(crate::model::skin::Skin::parse).map(|k| c.frame.skin = k).is_some(),
+    },
     frame_number!("scale", SHELL, "Shell scale",
         "Makes the whole shell smaller or larger: bands, bar, drawers, pop-ups and text. 1 is the normal size.", scale, Number, fc::SCALE),
     frame_number!("rounding", FRAME, "Frame corner rounding",
@@ -2751,6 +2761,16 @@ pub fn save(cfg: &Config, text: &str) -> Option<String> {
         if path != key {
             out = config::remove_key(&out, &key)?;
         }
+        // `[window]`'s opacity is Amber's: any other shell's is in its own table, below.
+        let amber;
+        let cfg = if key.ends_with("active-opacity") {
+            let mut c = cfg.clone();
+            c.frame.skin = crate::model::skin::Skin::Amber;
+            amber = c;
+            &amber
+        } else {
+            cfg
+        };
         let Some(now) = spelled(cfg, &key).filter(|_| !drawer) else {
             continue;
         };
@@ -2780,17 +2800,29 @@ pub fn save(cfg: &Config, text: &str) -> Option<String> {
     // **The new-shape keys**: written when the owner set them, and only when they say something
     // the layout and the old keys do not already say. A key the owner reset is taken out.
     // (The old `[frame]` drawer switches are gone from the text by now: they say nothing of their own.)
-    let bare = Config { shell_file: Default::default(), frame: Default::default(), ..cfg.clone() };
-    for id in crate::model::shell_config::keys() {
-        match crate::model::shell_config::file_value(cfg, &id) {
-            Some(now) => {
-                if config::holds_key(&out, &id)
-                    || crate::model::shell_config::resolved_value(&bare, &id).as_deref() != Some(&*now)
-                {
-                    out = config::write_key(&out, &id, &now)?;
+    let bare = Config { shell_file: Default::default(), own_files: Default::default(), frame: Default::default(), ..cfg.clone() };
+    for (skin, table) in crate::model::shell_config::tables() {
+        let mut bare = bare.clone();
+        bare.frame.skin = skin;
+        for id in crate::model::shell_config::keys() {
+            let path = id.replacen("shell", &table, 1);
+            match crate::model::shell_config::file_value(cfg, skin, &id) {
+                Some(now) => {
+                    if config::holds_key(&out, &path) || crate::model::shell_config::resolved_value(&bare, &id).as_deref() != Some(&*now) || (skin.own() && id.ends_with("-edge")) {
+                        out = config::write_key(&out, &path, &now)?;
+                    }
                 }
+                None => out = config::remove_key(&out, &path)?,
             }
-            None => out = config::remove_key(&out, &id)?,
+        }
+    }
+    for (skin, said) in crate::model::skin::SKINS.into_iter().zip(cfg.own_opacity) {
+        for (key, now) in crate::model::shell_config::OPACITY_KEYS.into_iter().zip(said) {
+            let path = format!("shell.{}.{key}", skin.word());
+            out = match now {
+                Some(n) => config::write_key(&out, &path, &n.to_string())?,
+                None => config::remove_key(&out, &path)?,
+            };
         }
     }
     // **The retired layout keys** are read, never written: `[shell] kind` and the stashes go.

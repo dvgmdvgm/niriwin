@@ -20,13 +20,16 @@ const PAD: f32 = 15.0;
 
 /// Whether the dashboard has something moving of its own (the media page's visualiser).
 pub fn live(m: &Mon) -> bool {
-    let shown = m.drawers.dashboard.shown.target() > 0.0;
     // Paced by the sound itself, not the media session: a player without SMTC (or SMTC off)
     // would otherwise leave the ring repainting only on unrelated data changes.
-    shown
-        && m.tab == 1
+    media_shown(m)
         && (sys_link::visualiser().iter().any(|b| *b > 0.0)
             || crate::shell::bar_data::current().media.flatten().is_some_and(|x| x.playing))
+}
+
+/// The media page is open, or opening.
+pub fn media_shown(m: &Mon) -> bool {
+    m.tab == 1 && m.drawers.dashboard.shown.target() > 0.0
 }
 
 /// The panel's size now: between two pages' while the tab slides.
@@ -73,8 +76,13 @@ pub fn paint(ctx: &mut Ctx, st: &mut State, idx: usize, r: Box2) {
     let ucx = inner.l + tw * (tabf + 0.5);
     let uw = widths[a] + (widths[b] - widths[a]) * f + ctx.px(10.0);
     let uy = inner.t + ctx.px(TABS_H - 6.0);
-    gfx::fill_rrect(ctx.kit, Box2::new(ucx - uw / 2.0, uy, ucx + uw / 2.0, uy + ctx.px(6.0)), ctx.px(3.0), c.primary, 1.0);
-    gfx::fill_rrect(ctx.kit, Box2::new(ucx - uw / 2.0, uy + ctx.px(3.0), ucx + uw / 2.0, uy + ctx.px(6.0)), 0.0, c.surface, 1.0);
+    if crate::shell::skin::drawing().is_some() {
+        // Nothing lies under it on a skin that could cover its lower half: a pill of its own.
+        gfx::fill_rrect(ctx.kit, Box2::new(ucx - uw / 2.0, uy, ucx + uw / 2.0, uy + ctx.px(3.0)), ctx.px(1.5), c.primary, 1.0);
+    } else {
+        gfx::fill_rrect(ctx.kit, Box2::new(ucx - uw / 2.0, uy, ucx + uw / 2.0, uy + ctx.px(6.0)), ctx.px(3.0), c.primary, 1.0);
+        gfx::fill_rrect(ctx.kit, Box2::new(ucx - uw / 2.0, uy + ctx.px(3.0), ucx + uw / 2.0, uy + ctx.px(6.0)), 0.0, c.surface, 1.0);
+    }
     gfx::fill_rrect(ctx.kit, Box2::new(inner.l, inner.b, inner.r, inner.b + ctx.px(1.0)), 0.0, c.outline_variant, 1.0);
 
     // ---- the pages, side by side, sliding

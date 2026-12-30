@@ -12,7 +12,7 @@
 | Command | Result |
 |---|---|
 | `cargo build --release` | The everyday build: optimised, incremental, a few seconds per edit |
-| `build.bat` | The same, plus a linker check, an offer to stop a running NiriWin, and a start of the new exe |
+| `build.bat` | The same, plus a linker check, an offer to stop a running NiriWin, and a copy of the exe to `dist\`, started from there |
 | `cargo build --profile dist` | The shipping build: fat LTO and one codegen unit, slower to build, fastest to run |
 
 A running NiriWin holds its own exe open; stop it before rebuilding.
@@ -27,7 +27,8 @@ cargo test --test it config_ui:: # the settings window, headless
 ```
 
 Most tests drive the model in `src/model/` without a desktop. The settings window is tested headless through Slint's testing backend; `build.rs` compiles Slint element debug info into dev and test builds for that.
-Some tests in `tests/` need a live desktop and take a machine-wide lock while they run.
+Every test process runs itself again on a private desktop nobody sees (`tests/headless/mod.rs`), so no window, focus change or cursor movement reaches the one you use, and the clipboard is closed to it. Volume, microphone level and monitor brightness are read before the tests and put back after them, also after a crash; a change you make to them during the run is put back too.
+A new `[[test]]` binary must declare `mod headless;`. Only `keytip_live` (ignored by default) reads the live desktop: set `NIRIWIN_TEST_DESKTOP=live` for it.
 
 ## Layout of the source
 

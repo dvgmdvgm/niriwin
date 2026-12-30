@@ -64,7 +64,7 @@ More clips on the wiki pages for each feature.
 ## Status
 
 NiriWin is in active development and used daily on its author's machine.
-The version is 0.4.1. There is no installer: download the zip, unzip it, run `niriwin.exe`.
+The version is 0.5.0. There is no installer: download the zip, unzip it, run `niriwin.exe`.
 
 Windows 11 is the tested platform.
 Code paths for Windows 10 (version 2004 or later) exist but have not been tried on a real Windows 10 machine.
@@ -91,7 +91,7 @@ cargo build --release
 .\target\release\niriwin.exe
 ```
 
-`build.bat` does the same and offers to stop a running NiriWin first.
+`build.bat` does the same build, offers to stop a running NiriWin first, then copies the exe to `dist\` and runs it from there.
 The default bindings use Alt: `Win+Left`/`Win+Right` to move between columns, `Win+Up`/`Win+Down` between workspaces, `Win+A` for the overview.
 Hold Win for a moment to see them all.
 Read [Getting Started](docs/wiki/Getting-Started.md) next.

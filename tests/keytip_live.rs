@@ -3,7 +3,8 @@
 //! names Explorer, a Chromium browser, VS Code and Settings - whichever of them is open is
 //! among them), twice each: the second pass shows whether a provider needed waking.
 //!
-//! Live, so ignored: `cargo test --test it keytip_live:: -- --ignored --nocapture`. It reads
+//! Live, so ignored: `$env:NIRIWIN_TEST_DESKTOP='live'; cargo test --test it keytip_live:: -- --ignored --nocapture`
+//! (without the variable it sees the empty private desktop of `tests/headless`). It reads
 //! windows and clicks nothing.
 
 use std::time::{Duration, Instant};

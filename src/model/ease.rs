@@ -22,11 +22,20 @@ pub struct Segment {
 pub struct Curve {
     segs: [Segment; 2],
     n: usize,
+    /// A spring's damping ratio instead of the segments, when it is not 0.
+    damping: f64,
 }
 
-const fn one(c1x: f64, c1y: f64, c2x: f64, c2y: f64) -> Curve {
+/// One cubic bezier from (0, 0) to (1, 1).
+pub const fn one(c1x: f64, c1y: f64, c2x: f64, c2y: f64) -> Curve {
     let s = Segment { c1: (c1x, c1y), c2: (c2x, c2y), end: (1.0, 1.0) };
-    Curve { segs: [s, s], n: 1 }
+    Curve { segs: [s, s], n: 1, damping: 0.0 }
+}
+
+/// **A spring let go at 0**, at rest on 1 when the time is up: `damping` below 1 passes the mark and
+/// comes back, 1 does not pass it.
+pub const fn spring(damping: f64) -> Curve {
+    Curve { damping, ..one(0.0, 0.0, 1.0, 1.0) }
 }
 
 /// Material 3 standard.
@@ -40,6 +49,7 @@ pub const EMPHASIZED: Curve = Curve {
         Segment { c1: (0.208333, 0.82), c2: (0.25, 1.0), end: (1.0, 1.0) },
     ],
     n: 2,
+    damping: 0.0,
 };
 pub const EMPHASIZED_ACCEL: Curve = one(0.3, 0.0, 0.8, 0.15);
 pub const EMPHASIZED_DECEL: Curve = one(0.05, 0.7, 0.1, 1.0);
@@ -71,6 +81,17 @@ impl Curve {
         }
         if x >= 1.0 {
             return 1.0;
+        }
+        if self.damping > 0.0 {
+            // Stiff enough that what is left at the end is under a thousandth.
+            let (z, w) = (self.damping, 7.5 / self.damping);
+            let gone = if z < 1.0 {
+                let wd = w * (1.0 - z * z).sqrt();
+                (-z * w * x).exp() * ((wd * x).cos() + z * w / wd * (wd * x).sin())
+            } else {
+                (-w * x).exp() * (1.0 + w * x)
+            };
+            return 1.0 - gone * (1.0 - x.powi(6));
         }
         let mut start = (0.0, 0.0);
         for seg in &self.segs[..self.n] {

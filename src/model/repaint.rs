@@ -33,8 +33,11 @@ impl Footprints {
         &self.before
     }
 
-    /// The paint covered `now`; the rectangles to present as dirty.
+    /// The paint covered `now`; the rectangles to present as dirty. One inside another says nothing:
+    /// it would only be cleared twice.
     pub fn done(&mut self, now: Vec<Box2>) -> Vec<Box2> {
+        let within = |a: &Box2, b: &Box2| a.l >= b.l && a.t >= b.t && a.r <= b.r && a.b <= b.b;
+        let now: Vec<Box2> = now.iter().enumerate().filter(|(i, a)| !now.iter().enumerate().any(|(j, b)| *i != j && within(a, b) && (!within(b, a) || j < *i))).map(|(_, a)| *a).collect();
         let mut present = now.clone();
         for r in &self.last {
             if !present.contains(r) {

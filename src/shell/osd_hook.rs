@@ -75,6 +75,9 @@ pub fn set_mute(muted: bool) {
 }
 
 fn set(level: Option<f32>, mute: Option<bool>) {
+    if crate::shell::bar_data::frozen() {
+        return;
+    }
     match lock(&RUNNING).as_ref() {
         Some((tx, _)) => {
             let _ = tx.send(Msg::Set(level, mute));

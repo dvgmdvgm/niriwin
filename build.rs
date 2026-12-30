@@ -8,6 +8,10 @@
 //! Each file is included by name (`$OUT_DIR/<stem>.rs`), not through `SLINT_INCLUDE_GENERATED`,
 //! which holds only the file compiled last.
 //!
+//! The skins' shaders (`src/shell/skins/*.hlsl`) are compiled here into bytecode the exe carries, by
+//! Windows' own `d3dcompiler_47.dll`: a shader that does not compile fails the build, and the
+//! program needs neither the compiler nor the time it takes.
+//!
 //! The program icon (`assets/niriwin.ico`, drawn by `design-source/icon/make_icon.py`) goes
 //! into the exe as resource 1: Explorer shows it on the file, the tray loads it by that id.
 //! The `.res` is written here from the `.ico` and handed straight to the MSVC linker, so the
@@ -21,6 +25,8 @@ fn main() {
         let config = slint_build::CompilerConfiguration::new().with_debug_info(debug);
         slint_build::compile_with_config(file, config).unwrap_or_else(|e| panic!("{file} compiles: {e}"));
     }
+
+    shaders::compile_all(Path::new(&std::env::var("OUT_DIR").unwrap()));
 
     let ico = "assets/niriwin.ico";
     println!("cargo:rerun-if-changed={ico}");
@@ -72,4 +78,74 @@ fn entry(out: &mut Vec<u8>, kind: u16, name: u16, data: &[u8]) {
     out.extend_from_slice(&[0; 8]); // Version, Characteristics
     out.extend_from_slice(data);
     out.resize(out.len().next_multiple_of(4), 0);
+}
+
+mod shaders {
+    use std::ffi::{c_char, c_void, CString};
+    use std::path::Path;
+
+    const DIR: &str = "src/shell/skins";
+    /// Output, entry point, target.
+    const ALL: [(&str, &str, &str); 6] = [
+        ("vs_full", "vs_full", "vs_5_0"),
+        ("ps_clear", "ps_clear", "ps_5_0"),
+        ("ps_glass", "ps_matter", "ps_5_0"),
+        ("ps_soften", "ps_soften", "ps_5_0"),
+        ("ps_ring", "ps_ring", "ps_5_0"),
+        ("ps_pane", "ps_pane", "ps_5_0"),
+    ];
+
+    /// An `ID3DBlob`: its virtual table is `IUnknown`'s three, then these two.
+    #[repr(C)]
+    struct Blob {
+        vtbl: *const BlobVtbl,
+    }
+    #[repr(C)]
+    struct BlobVtbl {
+        unknown: [*const c_void; 3],
+        pointer: unsafe extern "system" fn(*mut Blob) -> *const u8,
+        size: unsafe extern "system" fn(*mut Blob) -> usize,
+    }
+    type D3DCompile = unsafe extern "system" fn(
+        *const u8, usize, *const c_char, *const c_void, *const c_void, *const c_char, *const c_char, u32, u32, *mut *mut Blob, *mut *mut Blob,
+    ) -> i32;
+
+    extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
+    }
+
+    /// The bytes of a blob, which lives until the build script ends.
+    unsafe fn bytes(b: *mut Blob) -> &'static [u8] {
+        if b.is_null() {
+            return &[];
+        }
+        std::slice::from_raw_parts(((*(*b).vtbl).pointer)(b), ((*(*b).vtbl).size)(b))
+    }
+
+    pub fn compile_all(out: &Path) {
+        println!("cargo:rerun-if-changed={DIR}");
+        let text = std::fs::read_to_string(format!("{DIR}/matter.hlsl")).expect("matter.hlsl is readable");
+        let compile: D3DCompile = unsafe {
+            let dll = LoadLibraryA(c"d3dcompiler_47.dll".as_ptr());
+            let f = if dll.is_null() { std::ptr::null() } else { GetProcAddress(dll, c"D3DCompile".as_ptr()) };
+            assert!(!f.is_null(), "d3dcompiler_47.dll is part of Windows 10 and 11");
+            std::mem::transmute(f)
+        };
+        for (name, entry, target) in ALL {
+            let source = format!("#line 1\n{text}");
+            let (entry, target) = (CString::new(entry).unwrap(), CString::new(target).unwrap());
+            let (mut code, mut errors) = (std::ptr::null_mut(), std::ptr::null_mut());
+            // D3DCOMPILE_OPTIMIZATION_LEVEL3.
+            let hr = unsafe {
+                compile(source.as_ptr(), source.len(), c"matter.hlsl".as_ptr(), std::ptr::null(), std::ptr::null(), entry.as_ptr(), target.as_ptr(), 1 << 15, 0, &mut code, &mut errors)
+            };
+            let said = String::from_utf8_lossy(unsafe { bytes(errors) }).into_owned();
+            assert!(hr >= 0, "{name}: {said}");
+            for line in said.lines().filter(|l| l.contains("warning")) {
+                println!("cargo:warning={name}: {line}");
+            }
+            std::fs::write(out.join(format!("{name}.cso")), unsafe { bytes(code) }).expect("the bytecode is writable");
+        }
+    }
 }

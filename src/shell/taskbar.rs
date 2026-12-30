@@ -2,7 +2,7 @@
 //! (research-windows-shell.md §2).
 //!
 //! Hidden with `SetWindowPos(HWND_BOTTOM, SWP_HIDEWINDOW)` and kept hidden by an
-//! `EVENT_OBJECT_SHOW` hook plus a 100 ms backstop; the work area set per monitor with
+//! `EVENT_OBJECT_SHOW` hook plus a 1 s backstop; the work area set per monitor with
 //! `SPI_SETWORKAREA` and `SPIF_SENDCHANGE` only. **Never `ABM_SETSTATE`, never
 //! `SetTaskmanWindow`, never `SPIF_UPDATEINIFILE`**: each of those persists, and a crash
 //! would leave the user's taskbar changed for good.
@@ -20,8 +20,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClassNameW,
-    GetMessageW, GetShellWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, KillTimer,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClassNameW,
+    GetMessageW, GetShellWindow, SendMessageTimeoutW, SMTO_ABORTIFHUNG, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, MSGFLT_ALLOW,
     PostThreadMessageW, RegisterClassW, RegisterWindowMessageW, SendNotifyMessageW, SetTimer,
     SetWindowPos, SystemParametersInfoW, TranslateMessage, EVENT_OBJECT_SHOW, HWND_BOTTOM,
     HWND_BROADCAST, HWND_TOPMOST, MSG, OBJID_WINDOW, SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -39,6 +39,8 @@ static WORK: Mutex<Vec<(RECT, RECT)>> = Mutex::new(Vec::new());
 static WATCHER: Mutex<Option<(u32, std::thread::JoinHandle<()>)>> = Mutex::new(None);
 
 const TIMER_REHIDE: usize = 1;
+/// The backstop of the hook, which hides a bar the moment it is shown.
+const REHIDE_MS: u32 = 1000;
 const TIMER_WORK: usize = 2;
 /// Explorer resets the work area in bursts; one re-apply per burst, not a ping-pong.
 const WORK_DEBOUNCE_MS: u32 = 250;
@@ -95,11 +97,13 @@ fn hide_all() {
 }
 
 fn rehide_visible() {
-    for h in explorer_bars() {
-        if unsafe { IsWindowVisible(h) }.as_bool() {
-            hide(h);
+    BARS.with_borrow_mut(|(bars, age)| {
+        if *age == 0 || bars.is_empty() || !bars.iter().all(|h| unsafe { IsWindow(Some(*h)) }.as_bool()) {
+            *bars = explorer_bars();
         }
-    }
+        *age = (*age + 1) % FIND_EVERY;
+        bars.iter().filter(|h| unsafe { IsWindowVisible(**h) }.as_bool()).for_each(|h| hide(*h));
+    });
 }
 
 fn tup(r: RECT) -> (i32, i32, i32, i32) {
@@ -263,6 +267,36 @@ pub fn restore_if_left() -> bool {
 
 // ------------------------------------------------------------------------- the watcher
 
+struct Hook(HWINEVENTHOOK);
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+thread_local! {
+    static SHOW_HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+    /// Explorer's bars as last looked for, and how many ticks ago.
+    static BARS: std::cell::RefCell<(Vec<HWND>, u32)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+/// Hear of windows shown by Explorer and by no one else: heard from every process, this thread was
+/// woken for each tooltip on the desktop. No Explorer yet (0): all of them, until it says it is here.
+fn hook_explorer() {
+    let mut pid = 0;
+    if let Some(h) = explorer_tray() {
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    }
+    let hook = unsafe {
+        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+    };
+    SHOW_HOOK.set((!hook.is_invalid()).then_some(Hook(hook)));
+}
+
+/// How many ticks of the timer Explorer's bars are looked for once: finding them walks every window.
+const FIND_EVERY: u32 = 2;
+
 static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn watch(tx: std::sync::mpsc::Sender<u32>) {
@@ -292,17 +326,11 @@ fn watch(tx: std::sync::mpsc::Sender<u32>) {
             None,
         )
         .ok();
-        let hook = SetWinEventHook(
-            EVENT_OBJECT_SHOW,
-            EVENT_OBJECT_SHOW,
-            None,
-            Some(on_show),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
+        hook_explorer();
         if let Some(h) = hwnd {
-            SetTimer(Some(h), TIMER_REHIDE, 100, None);
+            // Elevated, we would not be told of an Explorer that came back, and would go on listening to the dead one.
+            let _ = ChangeWindowMessageFilterEx(h, TASKBAR_CREATED.load(Ordering::Relaxed), MSGFLT_ALLOW, None);
+            SetTimer(Some(h), TIMER_REHIDE, REHIDE_MS, None);
         }
         let _ = tx.send(windows::Win32::System::Threading::GetCurrentThreadId());
         let mut msg = MSG::default();
@@ -310,9 +338,7 @@ fn watch(tx: std::sync::mpsc::Sender<u32>) {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if !hook.is_invalid() {
-            let _ = UnhookWinEvent(hook);
-        }
+        drop(SHOW_HOOK.take());
         if let Some(h) = hwnd {
             let _ = DestroyWindow(h);
         }
@@ -336,6 +362,8 @@ unsafe extern "system" fn watch_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         // Explorer restarted (or someone broadcast it): its new bars are visible again.
         m if m == created && created != 0 => {
             hide_all();
+            hook_explorer();
+            BARS.set((Vec::new(), 0));
             SetTimer(Some(hwnd), TIMER_WORK, WORK_DEBOUNCE_MS, None);
         }
         _ => return DefWindowProcW(hwnd, msg, w, l),
@@ -382,7 +410,7 @@ pub fn side() -> Side {
 /// ([`crate::model::services`]).
 pub fn follow(cfg: &crate::model::config::Config) {
     if cfg.taskbar_hidden(side()) {
-        *FOLLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((cfg.shell_settings(), cfg.frame.scale as f32));
+        *FOLLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((cfg.worn(), cfg.frame.scale as f32));
         follow_work(&crate::shell::monitors::enumerate());
     } else {
         *FOLLOW.lock().unwrap_or_else(|e| e.into_inner()) = None;

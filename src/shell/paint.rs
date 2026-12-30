@@ -47,7 +47,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, IDWriteTextLayout,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
@@ -112,7 +112,15 @@ pub struct Kit {
     /// question is the frame's largest cost. Keyed by text, size and weight; emptied when it
     /// grows past a screenful of distinct strings.
     widths: RefCell<std::collections::HashMap<(String, u32), f32>>,
+    /// **Lines laid out, kept** ([`Kit::laid`]): by text, format and box.
+    laid: RefCell<std::collections::HashMap<(String, usize, u32, u32), IDWriteTextLayout>>,
+    /// Pictures an effect made, and where each is laid ([`Kit::effect`]); the newest last.
+    effects: RefCell<Vec<(u64, Laid)>>,
+    /// Pictures of things on their way ([`Kit::canvas`]), by name.
+    canvases: RefCell<Vec<((&'static str, usize), (u32, u32), ID2D1Bitmap1)>>,
 }
+
+type Laid = Vec<(windows::Win32::Graphics::Direct2D::ID2D1Image, Vector2)>;
 
 impl Kit {
     pub fn new(dc: ID2D1DeviceContext) -> Result<Kit, String> {
@@ -125,7 +133,79 @@ impl Kit {
             formats: RefCell::new(Vec::new()),
             icons: RefCell::new(Vec::new()),
             widths: RefCell::new(std::collections::HashMap::new()),
+            laid: RefCell::new(std::collections::HashMap::new()),
+            effects: RefCell::new(Vec::new()),
+            canvases: RefCell::new(Vec::new()),
         })
+    }
+
+    /// A picture of `w` x `h` to draw `id` on, the same one each frame it is on its way.
+    pub fn canvas(&self, id: (&'static str, usize), w: u32, h: u32) -> Option<ID2D1Bitmap1> {
+        let mut kept = self.canvases.borrow_mut();
+        if let Some((.., b)) = kept.iter().find(|(k, size, _)| *k == id && *size == (w, h)) {
+            return Some(b.clone());
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: w, height: h };
+        let made: ID2D1Bitmap1 = unsafe { self.dc.CreateBitmap(size, None, 0, &props) }.ok()?;
+        kept.retain(|(k, ..)| *k != id);
+        kept.push((id, (w, h), made.clone()));
+        Some(made)
+    }
+
+    /// `id` has arrived: its picture is given back.
+    pub fn drop_canvas(&self, id: (&'static str, usize)) {
+        self.canvases.borrow_mut().retain(|(k, ..)| *k != id);
+    }
+
+    /// **What an effect made of a shape, for as long as the shape stands**: a blur's buffer, its graph
+    /// and its passes are the dearest thing in a frame, and a body at rest asks for the same one again.
+    /// `key` names the shape and all it was made with.
+    pub fn effect(&self, key: u64, make: impl FnOnce() -> windows::core::Result<Laid>) -> windows::core::Result<Laid> {
+        let mut kept = self.effects.borrow_mut();
+        let found = match kept.iter().position(|(k, _)| *k == key) {
+            Some(i) => kept.remove(i).1,
+            None => make()?,
+        };
+        // Enough for every body of two monitors; one on its way leaves a new one a frame behind it.
+        if kept.len() > 15 {
+            kept.remove(0);
+        }
+        kept.push((key, found.clone()));
+        Ok(found)
+    }
+
+    /// **One text, laid out once**: a frame draws the same few dozen lines and glyphs as the frame
+    /// before it, and shaping them anew was the larger part of every shell's frame. `format` is one
+    /// of those kept for the program's life, so its address is its name.
+    /// Kept only from a line drawn at its own size: one first laid out in a scene still growing keeps that
+    /// moment's cut of a variable font, and stood out among its neighbours for good.
+    pub fn laid(&self, s: &str, format: &IDWriteTextFormat, w: f32, h: f32) -> Option<IDWriteTextLayout> {
+        let mut t = windows_numerics::Matrix3x2::default();
+        unsafe { self.dc.GetTransform(&mut t) };
+        let plain = (t.M11, t.M12, t.M21, t.M22) == (1.0, 0.0, 0.0, 1.0);
+        let key = (s.to_string(), windows::core::Interface::as_raw(format) as usize, w.to_bits(), h.to_bits());
+        if let Some(l) = self.laid.borrow().get(&key).filter(|_| plain) {
+            return Some(l.clone());
+        }
+        let units: Vec<u16> = s.encode_utf16().collect();
+        let made = unsafe { self.dwrite.CreateTextLayout(&units, format, w, h) }.ok()?;
+        if !plain {
+            return Some(made);
+        }
+        let mut kept = self.laid.borrow_mut();
+        // shortcut: emptied whole when a box on its way has filled it with widths; keep the last used if that shows.
+        if kept.len() > 1024 {
+            kept.clear();
+        }
+        kept.insert(key, made.clone());
+        Some(made)
     }
 
     /// The device context itself, for the Frame shell's painter (`shell::frame::gfx`), which
@@ -370,17 +450,10 @@ impl Kit {
         let Ok(brush) = self.brush(rgb, alpha) else {
             return;
         };
-        let text: Vec<u16> = s.encode_utf16().collect();
-        unsafe {
-            self.dc.DrawText(
-                &text,
-                &format,
-                &rect(x, y, w, h),
-                &brush,
-                opts,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
+        let Some(line) = self.laid(s, &format, w.max(0.0), h.max(0.0)) else {
+            return;
+        };
+        unsafe { self.dc.DrawTextLayout(windows_numerics::Vector2 { X: x, Y: y }, &line, &brush, opts) };
     }
 
     /// **A line's own width, unconstrained** - what `DrawTextW(DT_CALCRECT | DT_SINGLELINE)`

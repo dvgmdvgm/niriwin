@@ -57,6 +57,8 @@ The corner shape Windows 11 draws on every window: `"round"`, `"small"` or `"squ
 
 How opaque windows are, in whole percent from 20 to 100: `active-opacity` for the focused window, `inactive-opacity` for every other window NiriWin manages. `100` (the default) leaves windows as they are; a value outside the range is clamped. A window rule can override either per program.
 
+These two are the plain shell's (Amber). Every other [skin](./Configuration-Shell.md#skins) has its own pair, Glass and Shade seen through, Stickers and Showcase not: `active-opacity` and `inactive-opacity` in `[shell.<skin>]`. The settings window shows and changes the pair of the skin that is on.
+
 ## `[layout]`
 
 ### `gap`

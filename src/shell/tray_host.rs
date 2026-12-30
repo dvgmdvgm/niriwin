@@ -94,6 +94,33 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static ICON_PX: AtomicU32 = AtomicU32::new(0);
 
 const TIMER_RAISE: usize = 1;
+/// How often our place above Explorer's tray is looked at: [`ALERT_MS`] for [`ALERT_FOR_MS`] after something
+/// that makes Explorer come forward ([`alert`]), [`CALM_MS`] otherwise. No event tells of it: a hidden window
+/// that is raised raises none (measured).
+const CALM_MS: u32 = 1000;
+const ALERT_MS: u32 = 100;
+const ALERT_FOR_MS: u64 = 2000;
+/// Until when the look is [`ALERT_MS`] (`GetTickCount64`).
+static ALERT_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// **A window was activated, opened, closed or flashed**: Explorer's taskbar comes forward on such things.
+/// On the tray thread.
+pub(crate) fn alert() {
+    let ours = HWND(OURS.load(Ordering::SeqCst) as *mut _);
+    if ours.is_invalid() {
+        return;
+    }
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    let calm = ALERT_UNTIL.swap(now + ALERT_FOR_MS, Ordering::Relaxed) <= now;
+    if calm {
+        unsafe { SetTimer(Some(ours), TIMER_RAISE, ALERT_MS, None) };
+    }
+}
+
+/// Whether the alert is over by `now`: the look goes back to [`CALM_MS`].
+fn calms(until: u64, now: u64) -> bool {
+    until != 0 && now >= until
+}
 /// Forwarded with `PostMessage` by ManagedShell; a send would block on it.
 const WM_USER_372: u32 = WM_USER + 372;
 
@@ -334,7 +361,9 @@ fn host(tx: std::sync::mpsc::Sender<u32>, wake: fn()) {
             let _ = SetWindowPos(tray, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
         }
         raise(tray);
-        SetTimer(Some(tray), TIMER_RAISE, 100, None);
+        // Everything starts at once here, Explorer included.
+        ALERT_UNTIL.store(0, Ordering::Relaxed);
+        alert();
         tasks::install(tray, wake);
         broadcast();
         let _ = tx.send(GetCurrentThreadId());
@@ -428,6 +457,11 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 raise(hwnd);
             }
             drop_dead();
+            let now = windows::Win32::System::SystemInformation::GetTickCount64();
+            if calms(ALERT_UNTIL.load(Ordering::Relaxed), now) {
+                ALERT_UNTIL.store(0, Ordering::Relaxed);
+                SetTimer(Some(hwnd), TIMER_RAISE, CALM_MS, None);
+            }
             LRESULT(0)
         }
         // Third-party "show the taskbar" calls land on us; we stay invisible.
@@ -509,6 +543,8 @@ fn apply(d: &tray_wire::NotifyData) -> bool {
         if a.icon {
             let copy = unsafe { CopyIcon(HICON(handle(d.hicon))) }.map(|h| h.0 as isize).unwrap_or(0);
             let bgra = if copy != 0 { cropped(HICON(copy as *mut _), px) } else { None };
+            // The same picture sent again stays the same one: what it is drawn from is told by its address.
+            let bgra = same_or(s.images.get(&key).and_then(|old| old.bgra.as_ref()), bgra);
             if let Some(old) = s.images.insert(key, Image { copy, px, bgra }) {
                 unsafe {
                     let _ = DestroyIcon(HICON(old.copy as *mut _));
@@ -524,6 +560,15 @@ fn apply(d: &tray_wire::NotifyData) -> bool {
         changed();
     }
     a.accepted
+}
+
+/// `old` when `new` is the same picture. A program that sends its icon every second (one did) had every
+/// band of every monitor painted again with each reading.
+fn same_or(old: Option<&(u32, u32, Arc<Vec<u8>>)>, new: Bgra) -> Bgra {
+    match (old, &new) {
+        (Some(o), Some(n)) if o == n => Some(o.clone()),
+        _ => new,
+    }
 }
 
 fn forget(s: &mut State, key: u64) {
@@ -614,5 +659,26 @@ pub(crate) fn render(icon: HICON, px: u32) -> Bgra {
         })();
         let _ = DeleteDC(dc);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_picture_sent_again_is_the_same_one() {
+        let pic = |v: u8| Some((2u32, 2u32, Arc::new(vec![v; 16])));
+        let first = pic(7);
+        let at = |b: &Bgra| b.as_ref().map(|b| Arc::as_ptr(&b.2));
+        assert_eq!(at(&same_or(first.as_ref(), pic(7))), at(&first), "nothing to draw again");
+        assert_ne!(at(&same_or(first.as_ref(), pic(8))), at(&first), "another picture is another");
+        assert!(same_or(first.as_ref(), None).is_none() && same_or(None, pic(7)).is_some());
+    }
+
+    #[test]
+    fn an_alert_ends_once() {
+        assert!(!calms(5_000, 4_999) && calms(5_000, 5_000));
+        assert!(!calms(0, 9_000), "calm already: the timer is not set again at every look");
     }
 }

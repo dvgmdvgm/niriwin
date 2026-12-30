@@ -36,7 +36,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11Texture2D, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -124,11 +124,14 @@ impl Gpu {
         unsafe {
             let mut device: Option<ID3D11Device> = None;
             let mut feature_level = D3D_FEATURE_LEVEL::default();
+            // **No worker threads of the driver's**: NVIDIA's keeps one a logical processor (50 here) and hands
+            // them every command list. Frames this small cost less drawn where they are made: a third fewer
+            // cycles a frame, 10 MB and 170 handles less (`examples/soak.rs`, docs/performance.md section 9).
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
                 Default::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -215,7 +218,7 @@ impl Gpu {
                 what,
                 fresh: std::sync::atomic::AtomicU8::new(BUFFERS),
                 _target: target,
-                _visual: visual,
+                visual,
             })
         }
     }
@@ -270,8 +273,6 @@ impl Gpu {
         fp: &mut crate::model::repaint::Footprints,
         draw: impl FnOnce(&Kit) -> Vec<crate::model::frame::Box2>,
     ) -> Result<(), String> {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::Graphics::Dxgi::DXGI_PRESENT_PARAMETERS;
         unsafe {
             let back: IDXGISurface = surface
                 .swap
@@ -284,10 +285,47 @@ impl Gpu {
             let fresh = surface.fresh.load(std::sync::atomic::Ordering::Relaxed);
             let stale = fp.stale().to_vec();
             let now = self.kit.frame_in(&target, dpi, (fresh == 0).then_some(&stale[..]), draw)?;
+            self.present_dirty(surface, fp, now)
+        }
+    }
+
+    /// The D3D11 device, for the skins' painter ([`crate::shell::skin`]).
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// [`Gpu::draw_partial`] for a frame a shader makes: `draw` is given the back buffer and the
+    /// rectangles to empty (`None`: all of it), and returns the rectangles it painted in.
+    pub fn draw_shaded(
+        &self,
+        surface: &Surface,
+        fp: &mut crate::model::repaint::Footprints,
+        draw: impl FnOnce(&ID3D11Texture2D, Option<&[crate::model::frame::Box2]>) -> Result<Vec<crate::model::frame::Box2>, String>,
+    ) -> Result<(), String> {
+        let back: ID3D11Texture2D = unsafe { surface.swap.GetBuffer(0) }.map_err(|e| format!("GetBuffer failed: {e}"))?;
+        let fresh = surface.fresh.load(Ordering::Relaxed);
+        let stale = fp.stale().to_vec();
+        let now = draw(&back, (fresh == 0).then_some(&stale[..]))?;
+        self.present_dirty(surface, fp, now)
+    }
+
+    /// [`Gpu::draw_shaded`] where nothing but `on` changes, and the buffer about to be drawn holds the rest
+    /// already: what `draw` makes there is all that is presented. Whole pixels, inside the surface.
+    pub fn draw_shaded_in(&self, surface: &Surface, on: &[crate::model::frame::Box2], draw: impl FnOnce(&ID3D11Texture2D) -> Result<(), String>) -> Result<(), String> {
+        let back: ID3D11Texture2D = unsafe { surface.swap.GetBuffer(0) }.map_err(|e| format!("GetBuffer failed: {e}"))?;
+        draw(&back)?;
+        self.present(surface, on.iter().map(|on| windows::Win32::Foundation::RECT { left: on.l as i32, top: on.t as i32, right: on.r as i32, bottom: on.b as i32 }).collect())
+    }
+
+    /// Present what was just painted in `now`, and what the buffer before it held, as the dirty part.
+    fn present_dirty(&self, surface: &Surface, fp: &mut crate::model::repaint::Footprints, now: Vec<crate::model::frame::Box2>) -> Result<(), String> {
+        use windows::Win32::Foundation::RECT;
+        let fresh = surface.fresh.load(Ordering::Relaxed);
+        unsafe {
             let desc = surface.swap.GetDesc1().map_err(|e| format!("GetDesc1 failed: {e}"))?;
             let (bw, bh) = (desc.Width as i32, desc.Height as i32);
             // A footprint grown past the buffer's edge is cut to it: DXGI refuses a rect outside.
-            let mut dirty: Vec<RECT> = fp
+            let dirty: Vec<RECT> = fp
                 .done(now)
                 .iter()
                 .map(|b| RECT {
@@ -301,6 +339,13 @@ impl Gpu {
             if fresh > 0 {
                 surface.fresh.store(fresh - 1, std::sync::atomic::Ordering::Relaxed);
             }
+            self.present(surface, dirty)
+        }
+    }
+
+    fn present(&self, surface: &Surface, mut dirty: Vec<windows::Win32::Foundation::RECT>) -> Result<(), String> {
+        use windows::Win32::Graphics::Dxgi::DXGI_PRESENT_PARAMETERS;
+        unsafe {
             // Nothing painted, or a fresh buffer: present it whole rather than as an empty list.
             let params = DXGI_PRESENT_PARAMETERS {
                 DirtyRectsCount: dirty.len() as u32,
@@ -331,7 +376,7 @@ pub struct Surface {
     /// Buffers not yet drawn whole since the chain was made or resized.
     fresh: std::sync::atomic::AtomicU8,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
 }
 
 // ------------------------------------------------------------- the rest census
@@ -450,6 +495,24 @@ pub fn rest_census() -> String {
 }
 
 impl Surface {
+    /// Show this surface's picture over `w` by `h` pixels, whatever its own size: a flat colour
+    /// needs one. Lands with the next draw's commit.
+    pub fn stretch(&self, w: i32, h: i32) -> Result<(), String> {
+        let d = unsafe { self.swap.GetDesc1() }.map_err(|e| format!("GetDesc1 failed: {e}"))?;
+        let by = windows_numerics::Matrix3x2 { M11: w as f32 / d.Width as f32, M22: h as f32 / d.Height as f32, ..Default::default() };
+        unsafe { self.visual.SetTransform2(&by) }.map_err(|e| format!("SetTransform failed: {e}"))
+    }
+
+    /// Whether a buffer of it was not drawn yet.
+    pub fn is_fresh(&self) -> bool {
+        self.fresh.load(std::sync::atomic::Ordering::Relaxed) > 0
+    }
+
+    /// Its buffers were drawn by another way than the next: they are cleared and presented whole.
+    pub fn forget(&self) {
+        self.fresh.store(BUFFERS, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The work area changed under us - a taskbar moved, a monitor rescaled.
     pub fn resize(&self, w: i32, h: i32) -> Result<(), String> {
         unsafe {

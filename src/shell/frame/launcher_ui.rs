@@ -4,7 +4,7 @@
 //! `model::launcher`; the programs and their icons are `shell::apps`.
 
 use crate::model::frame::Box2;
-use crate::model::launcher::{self as l, ActionId, Item, MAX_SHOWN};
+use crate::model::launcher::{self as l, ActionId, Item};
 use crate::shell::frame::gfx::{self, Align, Face};
 use crate::shell::frame::paint::Ctx;
 use crate::shell::frame::{Hit, State};
@@ -19,7 +19,7 @@ const WIDTH: f32 = 630.0;
 pub fn rows(st: &State) -> Vec<Item> {
     let apps = crate::shell::apps::apps();
     let counts = crate::shell::apps::counts();
-    l::items(&apps, &counts, &st.launcher.query, st.settings.dangerous, MAX_SHOWN)
+    l::items(&apps, &counts, &st.launcher.query, st.settings.dangerous, st.settings.skin.launcher().0)
 }
 
 pub fn count(st: &State) -> usize {
@@ -27,7 +27,16 @@ pub fn count(st: &State) -> usize {
 }
 
 pub fn size(st: &State, s: f32) -> (f32, f32) {
-    let n = count(st).max(1) as f32;
+    size_of(count(st), s)
+}
+
+/// The drawer's size with nothing listed.
+pub fn closed_size(s: f32) -> (f32, f32) {
+    size_of(0, s)
+}
+
+fn size_of(n: usize, s: f32) -> (f32, f32) {
+    let n = n.max(1) as f32;
     let list = n * ITEM_H + (n - 1.0) * GAP;
     (WIDTH * s, (PAD + list + 12.0 + FIELD_H + PAD) * s)
 }

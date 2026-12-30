@@ -19,7 +19,7 @@ use niriwin::model::input::{
 
 /// The verbs this version knows and gives no chord to. They are the whole reason
 /// the dictionary stopped being the table's rows.
-const UNBOUND: [Action; 23] = [
+const UNBOUND: [Action; 24] = [
     // The shell-taskbar system verbs: the shell performs them, a chord is the user's to give.
     Action::VolumeUp,
     Action::VolumeDown,
@@ -30,6 +30,8 @@ const UNBOUND: [Action; 23] = [
     Action::MediaPlayPause,
     Action::MediaNext,
     Action::MediaPrevious,
+    // The shell's skin; a chord is the user's to give.
+    Action::NextSkin,
     // The Frame shell's utilities drawer opens on its corner; a chord is the user's to give.
     Action::ToggleUtilities,
     // The canvas zoom is bare `=` and `-` inside overview, and the wheel; a chord for
@@ -61,7 +63,7 @@ fn binding_key(verb: Action) -> String {
 #[test]
 fn the_dictionary_is_the_action_list_and_not_the_rows_of_the_chord_table() {
     let names: Vec<&str> = actions::vocabulary().map(|(n, _)| n).collect();
-    assert_eq!(names.len(), 69, "every verb this version can perform");
+    assert_eq!(names.len(), 70, "every verb this version can perform");
     assert_eq!(
         actions::vocabulary().filter(|(_, a)| *a == 1).count(),
         5,

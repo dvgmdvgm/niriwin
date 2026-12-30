@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TASKBAND: windows::core::PCWSTR = w!("TaskbandHWND");
 
+const HSHELL_WINDOWCREATED: usize = 1;
 const HSHELL_WINDOWDESTROYED: usize = 2;
 const HSHELL_WINDOWACTIVATED: usize = 4;
 const HSHELL_REDRAW: usize = 6;
@@ -44,6 +45,8 @@ const TBPF_NORMAL: u8 = 2;
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static TRAY: AtomicIsize = AtomicIsize::new(0);
 static SHELLHOOK: AtomicU32 = AtomicU32::new(0);
+/// The window that flashed last.
+static LAST_FLASH: AtomicIsize = AtomicIsize::new(0);
 static GEN: AtomicU64 = AtomicU64::new(0);
 static WAKE: Mutex<Option<fn()>> = Mutex::new(None);
 static FLASHING: Mutex<Vec<isize>> = Mutex::new(Vec::new());
@@ -195,6 +198,14 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
     let hook = SHELLHOOK.load(Ordering::Relaxed);
     if msg == hook && hook != 0 {
         let target = l.0;
+        // What Explorer's taskbar comes forward on. A window goes on flashing for hours: its first one counts.
+        if match w.0 {
+            HSHELL_FLASH => LAST_FLASH.swap(target, Ordering::Relaxed) != target,
+            HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED | HSHELL_ENDTASK | HSHELL_WINDOWREPLACED => true,
+            _ => false,
+        } {
+            crate::shell::tray_host::alert();
+        }
         let mut dirty = false;
         {
             let mut f = FLASHING.lock().unwrap_or_else(|e| e.into_inner());

@@ -24,6 +24,7 @@ pub mod drawers_paint;
 pub mod gfx;
 pub mod glyphs;
 pub mod launcher_ui;
+pub mod look;
 pub mod notifs;
 pub mod paint;
 pub mod panels;
@@ -48,7 +49,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SWP_NOACTIVATE,
     SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WS_EX_LAYERED,
-    WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_NOREDIRECTIONBITMAP, GetWindow, IsWindowVisible, WindowFromPoint, GW_HWNDNEXT, HWND_BOTTOM, SWP_NOZORDER,
+    SWP_SHOWWINDOW, WINDOWPOS, WINDOW_EX_STYLE, WM_WINDOWPOSCHANGING, WS_EX_TOPMOST,
 };
 
 use crate::model::bar::BarSnapshot;
@@ -61,6 +63,7 @@ use crate::model::shell_layout::{self, Layout, Monitor};
 use crate::model::ids::MonitorId;
 use crate::model::shell_config::Side;
 use crate::model::material::{self, Scheme};
+use crate::model::skin::{Life, Skin};
 use crate::shell::monitors::MonitorInfo;
 use crate::shell::overlay;
 
@@ -69,6 +72,8 @@ use crate::shell::overlay;
 /// The frame's settings, resolved from `[frame]` (logical pixels).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// What the shell is made of.
+    pub skin: Skin,
     /// The resolved shell settings: edges (state, thickness, widgets), drawers, style.
     pub shell: crate::model::shell_config::ShellSettings,
     pub rounding: f32,
@@ -92,6 +97,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            skin: Skin::Amber,
             shell: crate::model::shell_config::resolve(&Config::default()),
             rounding: 25.0,
             smoothing: 20.0,
@@ -187,6 +193,10 @@ pub enum Hit {
     Lasso(Box2, f32),
     /// Inside a drawer, on nothing that acts: swallowed, closes nothing.
     Inert,
+    /// Beside what a shell of its own has open: a click sends it away.
+    Away,
+    /// The stickers' day or night.
+    Night,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,11 +281,73 @@ pub struct Mon {
     pub tray_bar: Option<Box2>,
     /// Hidden behind a fullscreen program.
     aside: bool,
+    /// What of the skin still moves.
+    pub life: Life,
+    /// Only the skin moved: what is written on it stands as it was.
+    fx_only: bool,
+    /// A widget of its edges moved: the picture over the windows is drawn again, not the empty desk's.
+    band: bool,
+    /// Which picture stands as it was in the paint this very pass makes: the one over the windows, the
+    /// one under them.
+    pub still: (bool, bool),
+    /// The drawers out, and the rectangles left to the shader, as the last writing had them.
+    pub outs: Vec<crate::shell::skin::Out>,
+    marks: Vec<Box2>,
+    /// What a shell of its own keeps between frames.
+    pub look: look::Look,
+    /// The empty desk's shell, under every window ([`Skin::stage`]).
+    pub low: Low,
+    sight: Sight,
     /// Where a notification drag began (x).
     drag_from: f32,
 }
 
+/// What keeps a monitor's glass live ([`crate::shell::behind`]).
+#[derive(Default)]
+struct Sight {
+    /// Something behind it changed since it was last made.
+    moved: bool,
+    /// That is all there is to the paint this very pass makes.
+    alone: bool,
+    /// When it was last made anew.
+    at: f64,
+    /// The buffer behind the one on show has all but what is behind the glass as it is now.
+    even: bool,
+    /// Where windows are watched under it, device px.
+    glass: Vec<Box2>,
+    /// A float was pulled under a band.
+    float: bool,
+}
+
+/// **The layer under every window**: the wallpaper's own dress on an empty desk, with a catcher of its own
+/// where it takes a click. Bottom-most, so whatever window there is stands over it and is held by its own
+/// title bar: a dialog, a float, a sticky one, one NiriWin does not manage.
+#[derive(Default)]
+pub struct Low {
+    picture: isize,
+    catcher: isize,
+    pub hits: Vec<(Box2, Hit)>,
+    pub region: Vec<Box2>,
+    region_applied: Vec<Box2>,
+    fp: crate::model::repaint::Footprints,
+    /// Something of it is on the picture.
+    pub shown: bool,
+    /// How far right and down Glass wrote on it, device px.
+    far: Option<(f32, f32)>,
+    /// Glass's at rest, as last written; `None` while anything of it moves.
+    rest: Option<look::Stage>,
+    /// Only its loads changed since.
+    pub load: bool,
+    /// The buffer behind the one on show has all but the loads as they are now.
+    even: bool,
+}
+
 impl Mon {
+    /// What stands at a point: the shell over the windows first, then the one under them.
+    fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        self.hits.iter().rev().chain(self.low.hits.iter().rev()).find(|(b, _)| b.contains(x, y)).map(|(_, h)| h.clone())
+    }
+
     /// The picture window (DWM thumbnails are drawn on it).
     pub fn picture_hwnd(&self) -> isize {
         self.picture
@@ -334,6 +406,15 @@ impl Mon {
             tray_told: Vec::new(),
             tray_bar: None,
             aside: false,
+            life: Life::default(),
+            fx_only: false,
+            band: false,
+            still: (false, false),
+            outs: Vec::new(),
+            marks: Vec::new(),
+            look: Default::default(),
+            low: Default::default(),
+            sight: Default::default(),
             drag_from: 0.0,
         }
     }
@@ -351,19 +432,29 @@ pub fn paint_offscreen(kit: &crate::shell::paint::Kit, monitor: MonitorId, now: 
 /// as the render thread would draw a monitor, on a monitor id no real one has. The live frame state
 /// is put back afterwards. With `hover` (a point of the picture) the widget under it opens its panel's
 /// drawer, `ms` into its opening; the drawer's rectangle comes back.
-pub fn paint_draft(kit: &crate::shell::paint::Kit, shell: crate::model::shell_config::ShellSettings, w: i32, h: i32, scale: f32, outline: Option<(f32, f32)>, show_open: Option<crate::shell::mock::ShowOpen>) -> (Option<Box2>, Vec<crate::shell::mock::MockHit>) {
+pub fn paint_draft(kit: &crate::shell::paint::Kit, skin: Skin, whole: bool, shell: crate::model::shell_config::ShellSettings, w: i32, h: i32, scale: f32, outline: Option<(f32, f32)>, show_open: Option<crate::shell::mock::ShowOpen>) -> (Option<Box2>, Vec<crate::shell::mock::MockHit>) {
     let monitor = crate::shell::mock::MOCK_MONITOR;
     let mut st = state();
     let mut mon = Mon::offscreen(monitor, w, h, scale);
     mon.drawers.apply_shell(&shell);
-    let live = (std::mem::replace(&mut st.settings.shell, shell), std::mem::replace(&mut st.mons, vec![mon]), std::mem::take(&mut st.snaps));
+    let snaps = crate::shell::bar::snapshot_of(monitor).into_iter().collect();
+    let live = (std::mem::replace(&mut st.settings.shell, shell), std::mem::replace(&mut st.mons, vec![mon]), std::mem::replace(&mut st.snaps, snaps), std::mem::replace(&mut st.settings.skin, skin));
     // The preview is a picture: always at rest, never animated.
-    paint_band(kit, &mut st, monitor, f64::MAX, outline, show_open);
+    crate::shell::dress::set_unit(scale);
+    if skin.own() && whole {
+        paint_own(kit, &mut st, 0, f64::MAX, outline, show_open);
+    } else if skin != Skin::Amber {
+        // One edge on its own, or Glass without its shader: the same bodies, drawn.
+        let colours = crate::shell::bar::style_now().1;
+        crate::shell::skin::dressed(skin, colours, || paint_band(kit, &mut st, monitor, f64::MAX, outline, show_open));
+    } else {
+        paint_band(kit, &mut st, monitor, f64::MAX, outline, show_open);
+    }
     let drawer = st.mons[0].open_widget().map(|w| w.at);
     // The widgets as laid out (not the "+N" slots): where the configurator's hits are.
     let hits = verdict(&st.mons[0], None).0.into_iter().filter(|s| s.more.is_empty()).map(|s| crate::shell::mock::MockHit { side: s.side, index: s.index, at: s.at }).collect();
     crate::shell::widgets::preset::keep_edges(monitor, &[]);
-    (st.settings.shell, st.mons, st.snaps) = live;
+    (st.settings.shell, st.mons, st.snaps, st.settings.skin) = live;
     (drawer, hits)
 }
 
@@ -376,7 +467,18 @@ fn paint_band(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorId
     m.hits.clear();
     m.dirty = false;
     let (x, y, h) = paint_edges(kit, st, monitor, now);
-    // The configurator's mock: the selected target is drawn open (opened at time 0, painted at rest).
+    open_shown(st, idx, show_open);
+    point_at(kit, st, idx, outline);
+    let m = &mut st.mons[idx];
+    if h > 0 {
+        m.region.insert(0, Box2::new(x as f32, y as f32, (x + m.w) as f32, (y + h) as f32));
+    }
+    // A panel's drawer out of its edge, over the desktop.
+    paint::hosted_drawer(kit, st, idx, (y + h) as f32, now);
+}
+
+/// The configurator's mock: the selected target is drawn open (opened at time 0, painted at rest).
+fn open_shown(st: &mut State, idx: usize, show_open: Option<crate::shell::mock::ShowOpen>) {
     match show_open {
         Some(crate::shell::mock::ShowOpen::Widget(i)) => {
             let (slots, _) = verdict(&st.mons[idx], None);
@@ -396,6 +498,10 @@ fn paint_band(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorId
         }
         None => {}
     }
+}
+
+/// The configurator's mock: hover only outlines the widget, or the empty zone, under the pointer.
+fn point_at(kit: &crate::shell::paint::Kit, st: &State, idx: usize, outline: Option<(f32, f32)>) {
     if let Some((px, py)) = outline {
         // Hover only outlines the widget under the pointer.
         use crate::model::shell_pointer::Under;
@@ -418,12 +524,6 @@ fn paint_band(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorId
             }
         }
     }
-    let m = &mut st.mons[idx];
-    if h > 0 {
-        m.region.insert(0, Box2::new(x as f32, y as f32, (x + m.w) as f32, (y + h) as f32));
-    }
-    // A panel's drawer out of its edge, over the desktop.
-    paint::hosted_drawer(kit, st, idx, (y + h) as f32, now);
 }
 
 /// **The edges, on the one widget painter**: each edge that is on gets its rim or band filled and
@@ -431,7 +531,7 @@ fn paint_band(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorId
 /// catcher's region and its slots are the pointer resolution's. Returns the top band's corner and
 /// height.
 fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorId, now: f64) -> (i32, i32, i32) {
-    use crate::model::shell_config::{Side, SIDES};
+    use crate::model::shell_config::{EdgeState, Side, SIDES};
     let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return (0, 0, 0) };
     let s = st.settings.shell.clone();
     let tray_side = SIDES.into_iter().find(|&sd| s.edge(sd).state.is_on() && s.edge(sd).widgets.iter().any(|w| w.enabled && w.kind == crate::model::bar_widgets::Kind::Tray));
@@ -453,13 +553,34 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
         }
     }
     st.mons[idx].edges = l.edges;
+    let skin = st.settings.skin;
+    let own = skin.own();
+    // Where on a band of the shell's own the user's widgets stand, and which stretches of it are free.
+    let taken = st.mons[idx].look.taken.clone().filter(|_| own);
+    let home = |side: Side| {
+        let (off, high) = skin.lane(side).filter(|_| s.edge(side).state == EdgeState::Band)?;
+        let free = gaps(&taken.as_ref()?[(side == Side::Bottom) as usize], w, 8.0 * scale);
+        let (off, high) = (off as f32 * scale, high as f32 * scale);
+        Some((if side == Side::Bottom { h - off - high } else { off }, high, free))
+    };
     let (style, colours) = crate::shell::bar::style_now();
     let mut region = Vec::new();
     for side in SIDES {
         let Some(r) = l.edges[side as usize] else { continue };
         // Every edge that is on is drawn, a rim as well as a band; the top is the bar's own band.
-        if side != Side::Top && s.edge(side).state.is_on() {
-            kit.fill_rect(r.l, r.t, r.w(), r.h(), colours.background, 1.0);
+        if own {
+            // Its own bands are what stands on them; any other edge is the user's, whole.
+            if home(side).is_none() {
+                if s.edge(side).state == EdgeState::Rim {
+                    crate::shell::dress::rim(kit, &crate::shell::dress::now(), side, r, scale);
+                }
+                region.push(r);
+            }
+        } else if side != Side::Top && s.edge(side).state.is_on() {
+            // (A skin makes them itself; its look has no hairline either.)
+            if crate::shell::skin::drawing().is_none() {
+                kit.fill_rect(r.l, r.t, r.w(), r.h(), colours.background, 1.0);
+            }
             // The hairline on the side facing the desktop, as the top band has it: the opening's outline.
             if style.hairline {
                 let (x, y, lw, lh) = match side {
@@ -473,21 +594,30 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
         }
     }
     let open = |side| st.mons[idx].open_widget().filter(|w| w.side == side).map(|w| w.index);
-    let mut preset = vec![crate::shell::widgets::preset::Preset {
-        monitor,
-        side: Side::Top,
-        thickness: (s.top_thickness() as f32 * scale).round() as i32,
-        width: st.mons[idx].w,
-        open: open(Side::Top),
-        at: None,
-        widgets: Vec::new(),
-        zones: shelf_side == Side::Top,
-        band: Default::default(),
-    }];
-    for side in [Side::Left, Side::Right, Side::Bottom] {
+    let mut preset = Vec::new();
+    if !own {
+        preset.push(crate::shell::widgets::preset::Preset {
+            monitor,
+            side: Side::Top,
+            thickness: (s.top_thickness() as f32 * scale).round() as i32,
+            width: st.mons[idx].w,
+            open: open(Side::Top),
+            at: None,
+            widgets: Vec::new(),
+            zones: shelf_side == Side::Top,
+            free: None,
+            band: Default::default(),
+        });
+    }
+    for side in SIDES.into_iter().filter(|sd| own || *sd != Side::Top) {
         let e = s.edge(side);
         let (Some(r), true) = (l.edges[side as usize], e.state == crate::model::shell_config::EdgeState::Band && e.widgets.iter().any(|w| w.enabled)) else { continue };
         let vertical = matches!(side, Side::Left | Side::Right);
+        // In the shell's own line, between its things.
+        let (r, free) = match home(side) {
+            Some((top, high, free)) => (Box2::new(r.l, top, r.r, top + high), Some(free)),
+            None => (r, None),
+        };
         preset.push(crate::shell::widgets::preset::Preset {
             monitor,
             side,
@@ -497,6 +627,7 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
             at: Some((r.l.round() as i32, r.t.round() as i32)),
             widgets: e.widgets.clone(),
             zones: shelf_side == side,
+            free,
             band: Default::default(),
         });
     }
@@ -507,6 +638,10 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
     }
     let band = preset.iter().find(|p| p.side == Side::Top).map_or((0, 0, 0), |p| p.band.get());
     let _ = now;
+    if own {
+        let slots = crate::shell::widgets::preset::hits(monitor).0;
+        region.extend(slots.iter().filter(|sl| home(sl.side).is_some()).map(|sl| sl.at.grow(6.0 * scale)));
+    }
     let m = &mut st.mons[idx];
     m.region.extend(region);
     // Where the tray icons stand for the host.
@@ -514,6 +649,21 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
     m.tray_rects.extend(crate::shell::widgets::preset::tray_rects(monitor));
     m.tray_bar = tray_side.and_then(|sd| l.edges[sd as usize]);
     band
+}
+
+/// What `taken` leaves free of a band `len` long, `air` off everything.
+fn gaps(taken: &[(f32, f32)], len: f32, air: f32) -> Vec<(f32, f32)> {
+    let mut t = taken.to_vec();
+    t.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    let mut from = 0.0f32;
+    for (a, b) in t.into_iter().chain([(len, len)]) {
+        if a - from > 5.0 * air {
+            out.push((from + air, a - air));
+        }
+        from = from.max(b);
+    }
+    out
 }
 
 /// **A press on an edge widget** (any button or wheel step): the widget under the point, on
@@ -653,7 +803,7 @@ fn press_widget(id: MonitorId, w: &crate::model::bar_widgets::Widget, slot: &cra
     }
     match (button, w.kind) {
         // The Logo opens the launcher, on any edge.
-        (B::Left, K::Logo) => toggle(Kind::Launcher),
+        (B::Left, K::Logo) => press_drawer(Kind::Launcher),
         // A widget with a panel: its drawer grows out of its edge, centred on it. An icon-only
         // widget on a vertical edge gives its text to the drawer.
         (B::Left, k) if k.panel().is_some() => {
@@ -844,22 +994,51 @@ pub fn configure(cfg: &Config) {
             m.dirty = true;
         });
         if st.settings != settings {
+            let chosen = st.settings.skin != settings.skin;
             st.settings = settings;
             let scale = st.settings.anim_scale;
             let enabled = st.settings.enabled;
+            let skin = st.settings.skin;
             for m in st.mons.iter_mut() {
                 m.drawers.set_anim_scale(scale);
                 m.drawers.enabled = enabled;
+                m.drawers.motions = skin.drawers();
+                m.drawers.asked_only = skin.own();
+                if chosen {
+                    m.look = Default::default();
+                }
+                m.life.still = scale <= 0.0;
+                if chosen {
+                    m.life.birth(now_ms());
+                }
                 m.tab_anim.set_scale(scale);
                 m.dirty = true;
             }
         }
     }
     sync_hooks(cfg);
-    apply_services(crate::model::services::wanted(&cfg.shell_settings(), cfg.frame.win_opens_launcher));
-    crate::shell::bar_data::want_frame(frame_groups(cfg));
+    apply_services(crate::model::services::wanted(&cfg.worn(), cfg.frame.win_opens_launcher));
+    crate::shell::bar_data::want_frame(frame_groups(cfg), edge_groups(cfg));
     // The pair comes and goes with the edges that are on.
     sync(&crate::shell::monitors::enumerate());
+}
+
+/// The readings on the screen beside the bands' own ([`edge_groups`]), of `bar_data` and of `sysinfo`: all of
+/// them with a `drawer` out or in a shell of its own, what is written on Glass's empty `desk`
+/// ([`look::paint_low`]: the loads and the song; its weather keeps a pace of its own), none otherwise.
+pub fn readings_out(skin: Skin, drawer: bool, desk: bool) -> (u32, u32) {
+    use crate::shell::bar_data::Group as G;
+    match () {
+        _ if drawer || skin.own() => (u32::MAX, u32::MAX),
+        _ if desk => (G::System as u32 | G::Media as u32, 0),
+        _ => (0, 0),
+    }
+}
+
+/// What the widgets on the edges that are on read: on the screen whatever drawers are in.
+pub fn edge_groups(cfg: &Config) -> u32 {
+    let s = cfg.worn();
+    crate::model::shell_config::SIDES.into_iter().map(|d| s.edge(d)).filter(|e| e.state.is_on()).fold(0, |g, e| g | crate::shell::bar::data_groups(&e.widgets))
 }
 
 /// **What the Frame shell shows, as reading groups**: every widget on an edge that is on, and
@@ -867,14 +1046,10 @@ pub fn configure(cfg: &Config) {
 pub fn frame_groups(cfg: &Config) -> u32 {
     use crate::model::shell_config::{DRAWERS_KINDS, SIDES};
     use crate::shell::bar_data::Group as G;
-    let s = cfg.shell_settings();
-    let mut groups = 0;
-    for side in SIDES {
-        let e = s.edge(side);
-        if e.state.is_on() {
-            groups |= crate::shell::bar::data_groups(&e.widgets);
-        }
-    }
+    let s = cfg.worn();
+    let mut groups = edge_groups(cfg);
+    let shows: Vec<_> = s.shows.iter().map(|k| crate::model::bar_widgets::Widget::new(*k, Zone::Center)).collect();
+    groups |= crate::shell::bar::data_groups(&shows);
     if groups == 0 && !SIDES.iter().any(|d| s.edge(*d).state.is_on()) {
         return 0;
     }
@@ -892,11 +1067,12 @@ pub fn frame_groups(cfg: &Config) -> u32 {
 
 static OSD_HOOK: AtomicBool = AtomicBool::new(false);
 
+
 /// **Nothing hooks what is not placed**: the volume and brightness watch (with the system's own
 /// flyout hidden) runs while a layout is on and its OSD drawer is; notifications are taken while
 /// a layout is on and its notifications drawer is.
 fn sync_hooks(cfg: &Config) {
-    let s = cfg.shell_settings();
+    let s = cfg.worn();
     let layout_on = crate::model::shell_config::SIDES.iter().any(|d| s.edge(*d).state.is_on());
     let drawer_on = |k| s.drawers[crate::model::shell_config::DRAWERS_KINDS.iter().position(|d| *d == k).unwrap_or(0)].on;
     notifs::set_on(layout_on && drawer_on(Kind::Notifications));
@@ -931,12 +1107,9 @@ fn apply_services(w: crate::model::services::Services) {
     if RADIOS.swap(w.radios, Ordering::Relaxed) != w.radios && w.radios {
         crate::shell::sysinfo::wifi_scan();
     }
-    if HEARING.swap(w.visualiser, Ordering::Relaxed) != w.visualiser {
-        if w.visualiser {
-            crate::shell::visualiser::start(60, || data_changed());
-        } else {
-            crate::shell::visualiser::stop();
-        }
+    // Started by the picture that shows it ([`sound_shown`]).
+    if !w.visualiser {
+        hear(false);
     }
     crate::shell::media_art::want(w.media_art);
     if w.apps && !APPS.swap(true, Ordering::Relaxed) {
@@ -949,15 +1122,37 @@ fn apply_services(w: crate::model::services::Services) {
     crate::shell::keyboard::set_win_tap(w.win_tap);
 }
 
+/// **The sound is listened to only while bars of it stand on screen** (`on`): an open loopback stream
+/// and its analysis were half of what the program cost at rest.
+fn hear(on: bool) {
+    // Held over the start and the stop: two threads ask, and the last answer is the one that runs.
+    let mut hearing = HEARING.lock().unwrap_or_else(|e| e.into_inner());
+    if std::mem::replace(&mut *hearing, on) != on {
+        if on {
+            crate::shell::visualiser::start(60, || data_changed());
+        } else {
+            crate::shell::visualiser::stop();
+        }
+    }
+}
+
+/// Whether some monitor shows the sound: the dashboard's media page (until it has slid away), or a
+/// thing of a shell's own.
+fn sound_shown(st: &State, now: f64) -> bool {
+    let own = st.settings.skin.own();
+    st.mons.iter().any(|m| own && m.look.hears || crate::shell::frame::dash::media_shown(m) || m.tab == 1 && m.drawers.dashboard.shown.running(now))
+}
+
 static APPS: AtomicBool = AtomicBool::new(false);
 /// Whether a Focused title widget is placed: the pump follows the foreground window's title.
 static FOLLOW_TITLE: AtomicBool = AtomicBool::new(false);
 
 fn settings_of(cfg: &Config) -> Settings {
     let f = &cfg.frame;
-    let shell = cfg.shell_settings();
+    let shell = cfg.worn();
     let on = |i: usize| shell.drawers[i].on;
     Settings {
+        skin: f.skin,
         rounding: f.rounding as f32,
         smoothing: f.smoothing as f32,
         // "Animations off" in the program's own settings switches the frame's off too.
@@ -978,6 +1173,18 @@ fn settings_of(cfg: &Config) -> Settings {
     }
 }
 
+/// The desktop has another picture: Glass is made of it.
+pub fn wallpaper_changed() {
+    if hosting() && state().settings.skin == Skin::Glass {
+        repaint_all();
+    }
+}
+
+/// Whether the device refused Glass's shaders.
+pub fn glass_broken() -> bool {
+    BROKEN.load(Ordering::Relaxed)
+}
+
 /// A reading changed (`bar_data`, `sysinfo`, the tray). **At rest only what the bar shows
 /// repaints**: with every drawer in, a CPU percentage that moved is not on screen, and the
 /// frame would otherwise present a full-screen frame every two seconds for nothing.
@@ -985,6 +1192,10 @@ pub fn data_changed() {
     if !hosting() {
         return;
     }
+    let (own, guests, desk) = {
+        let st = state();
+        (st.settings.skin.own(), st.settings.shell.edges.iter().any(|e| e.state.is_on() && !e.widgets.is_empty()), st.mons.iter().any(|m| m.low.shown) || (st.settings.skin.own() && st.settings.shell.edges.iter().any(|e| e.state.is_on() && e.widgets.iter().any(|w| w.enabled && w.kind == crate::model::bar_widgets::Kind::Sysmon))))
+    };
     let drawer_out = state().mons.iter().any(|m| {
         crate::model::drawers::KINDS.iter().any(|k| m.drawers.get(*k).shown.target() > 0.0)
     }) || !notifs::list().is_empty();
@@ -992,8 +1203,22 @@ pub fn data_changed() {
         repaint_all();
         return;
     }
+    // Glass's empty desk at rest: the loads are one drop of it, and are drawn alone.
     static SEEN: Mutex<u64> = Mutex::new(0);
-    let sig = crate::shell::widgets::signature();
+    static LOADS: Mutex<[Option<i32>; 2]> = Mutex::new([None; 2]);
+    let alone = desk && !own && {
+        let st = state();
+        st.settings.skin == Skin::Glass && !st.settings.shell.edges.iter().any(|e| e.state.is_on() && e.widgets.iter().any(|w| w.enabled && w.kind == crate::model::bar_widgets::Kind::Sysmon))
+    };
+    if alone {
+        let loads = look::loads();
+        if std::mem::replace(&mut *LOADS.lock().unwrap_or_else(|e| e.into_inner()), loads) != loads {
+            let ids: Vec<MonitorId> = state().mons.iter_mut().filter(|m| m.low.shown).map(|m| { m.low.load = true; m.id }).collect();
+            ids.into_iter().for_each(crate::shell::curtain::frame_paint);
+        }
+    }
+    // The bands' own readings, and what an empty desk's shell adds to them.
+    let sig = (if own && !guests { 0 } else { crate::shell::widgets::signature() }) ^ (if own || desk { look::signature(desk && !alone) } else { 0 });
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if *seen != sig {
         *seen = sig;
@@ -1048,6 +1273,8 @@ pub fn repaint_all() {
 
 const PICTURE_CLASS: windows::core::PCWSTR = w!("NiriWinFrame");
 const CATCHER_CLASS: windows::core::PCWSTR = w!("NiriWinFrameInput");
+const LOW_CLASS: windows::core::PCWSTR = w!("NiriWinDesk");
+const LOW_CATCHER_CLASS: windows::core::PCWSTR = w!("NiriWinDeskInput");
 
 fn hwnd(h: isize) -> HWND {
     HWND(h as *mut core::ffi::c_void)
@@ -1079,6 +1306,7 @@ pub fn sync(monitors: &[MonitorInfo]) {
         // The bar's band is in device pixels of the monitor, whatever `[frame] scale` says.
         let ui_scale = st.settings.ui_scale;
         let enabled = st.settings.enabled;
+        let skin = st.settings.skin;
         for info in monitors {
             let b = info.bounds;
             let (w, h) = (b.right - b.left, b.bottom - b.top);
@@ -1138,7 +1366,12 @@ pub fn sync(monitors: &[MonitorInfo]) {
                     }
                     let mut drawers = Drawers::new(scale_anim);
                     drawers.enabled = enabled;
+                    drawers.motions = skin.drawers();
+                    drawers.asked_only = skin.own();
                     drawers.apply_shell(&st.settings.shell);
+                    let mut life = Life::default();
+                    life.still = scale_anim <= 0.0;
+                    life.birth(now_ms());
                     st.mons.push(Mon {
                         id: info.id,
                         bounds: b,
@@ -1170,6 +1403,15 @@ pub fn sync(monitors: &[MonitorInfo]) {
                         tray_told: Vec::new(),
                         tray_bar: None,
                         aside: false,
+                        life,
+                        fx_only: false,
+                        band: false,
+                        still: (false, false),
+                        outs: Vec::new(),
+                        marks: Vec::new(),
+                        look: Default::default(),
+                        low: Default::default(),
+                        sight: Default::default(),
                         drag_from: 0.0,
                     });
                     made.push((info.id, picture.0 as isize, w, h));
@@ -1181,12 +1423,90 @@ pub fn sync(monitors: &[MonitorInfo]) {
         close_mon(&m);
     }
     for (id, picture, w, h) in made {
-        crate::shell::curtain::frame_sync(id, picture, w, h);
+        crate::shell::curtain::frame_sync(id, false, picture, w, h);
+    }
+    sync_low();
+}
+
+/// The layer under the windows, opened, moved or closed with the monitors and the skin.
+fn sync_low() {
+    let mut made = Vec::new();
+    let mut gone = Vec::new();
+    {
+        let mut st = state();
+        let wanted = st.settings.skin.stage();
+        for m in st.mons.iter_mut() {
+            if !wanted {
+                if m.low.picture != 0 {
+                    gone.push((m.id, std::mem::take(&mut m.low)));
+                }
+                continue;
+            }
+            let (x, y, w, h) = (m.bounds.left, m.bounds.top, m.w, m.h);
+            if m.low.picture == 0 {
+                // The family's styles but the one that keeps it on top.
+                let under = |ex: WINDOW_EX_STYLE| WINDOW_EX_STYLE(ex.0 & !WS_EX_TOPMOST.0);
+                let Some(picture) = overlay::open(LOW_CLASS, w!("NiriWin desk"), Some(low_picture_proc), overlay::Brush::None, under(overlay::EX_CLICK_THROUGH) | WS_EX_NOREDIRECTIONBITMAP, (x, y, w, h)) else { continue };
+                let Some(catcher) = overlay::open(LOW_CATCHER_CLASS, w!("NiriWin desk input"), Some(low_catcher_proc), overlay::Brush::None, under(overlay::EX_CATCHING) | WS_EX_LAYERED, (x, y, w, h)) else {
+                    unsafe {
+                        let _ = DestroyWindow(picture);
+                    }
+                    continue;
+                };
+                unsafe {
+                    let _ = SetLayeredWindowAttributes(picture, COLORREF(0), overlay::CLICK_THROUGH_ALPHA, LWA_ALPHA);
+                    let _ = SetLayeredWindowAttributes(catcher, COLORREF(0), 1, LWA_ALPHA);
+                    SetWindowRgn(catcher, Some(CreateRectRgn(0, 0, 0, 0)), false);
+                    for h in [catcher, picture] {
+                        let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    }
+                }
+                m.low = Low { picture: picture.0 as isize, catcher: catcher.0 as isize, ..Default::default() };
+            } else {
+                let mut r = RECT::default();
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd(m.low.picture), &mut r) };
+                if r == m.bounds {
+                    continue;
+                }
+                for x in [m.low.catcher, m.low.picture] {
+                    unsafe {
+                        let _ = SetWindowPos(hwnd(x), Some(HWND_BOTTOM), m.bounds.left, m.bounds.top, w, h, SWP_NOACTIVATE);
+                    }
+                }
+            }
+            made.push((m.id, m.low.picture, w, h));
+        }
+    }
+    for (id, low) in gone {
+        crate::shell::curtain::frame_close(id, true);
+        close_low(&low);
+    }
+    for (id, picture, w, h) in made {
+        crate::shell::curtain::frame_sync(id, true, picture, w, h);
     }
 }
 
+fn close_low(low: &Low) {
+    for h in [low.catcher, low.picture].into_iter().filter(|h| *h != 0) {
+        unsafe {
+            let _ = DestroyWindow(hwnd(h));
+        }
+    }
+}
+
+/// `monitor`'s picture under the windows and its corner on the screen, for the desk that slides with a
+/// workspace switch.
+pub fn under(monitor: MonitorId) -> Option<(HWND, (i32, i32))> {
+    if !hosting() {
+        return None;
+    }
+    state().mons.iter().find(|m| m.id == monitor && m.low.picture != 0).map(|m| (hwnd(m.low.picture), (m.bounds.left, m.bounds.top)))
+}
+
 fn close_mon(m: &Mon) {
-    crate::shell::curtain::frame_close(m.id);
+    crate::shell::curtain::frame_close(m.id, false);
+    crate::shell::behind::forget(m.id);
+    close_low(&m.low);
     unsafe {
         let _ = DestroyWindow(hwnd(m.catcher));
         let _ = DestroyWindow(hwnd(m.picture));
@@ -1315,10 +1635,20 @@ pub fn animating() -> bool {
     }
     let now = now_ms();
     let st = state();
-    st.mons.iter().any(|m| moving(m, now)) || notifs::moving(now)
+    st.mons.iter().any(|m| moving(m, now) || skin_moving(st.settings.skin, m, now)) || notifs::moving(now)
+}
+
+/// Whether the skin of `m` has not come to rest.
+fn skin_moving(skin: Skin, m: &Mon, now: f64) -> bool {
+    skin == Skin::Glass && m.life.moving(now)
 }
 
 fn moving(m: &Mon, now: f64) -> bool {
+    m.look.moving || moving_over(m, now)
+}
+
+/// Something of the picture over the windows moves that is no shell's own.
+fn moving_over(m: &Mon, now: f64) -> bool {
     m.drawers.moving(now)
         || m.tab_anim.running(now)
         || m.pill.as_ref().is_some_and(|s| !s.settled())
@@ -1326,9 +1656,44 @@ fn moving(m: &Mon, now: f64) -> bool {
         || shelf_ui::flashing(now)
 }
 
+/// Where every widget of `monitor`'s edges stands, as last painted (tests).
+pub fn slots(monitor: MonitorId) -> Vec<crate::model::shell_slots::Slot> {
+    crate::shell::widgets::preset::hits(monitor).0
+}
+
+/// Every monitor the shell stands on.
+pub fn monitors() -> Vec<MonitorId> {
+    state().mons.iter().map(|m| m.id).collect()
+}
+
+/// The widgets of these monitors moved: what is written there is drawn again this pass.
+pub fn mark_dirty(which: &[MonitorId]) {
+    if !which.is_empty() {
+        state().mons.iter_mut().filter(|m| which.contains(&m.id)).for_each(|m| m.band = true);
+    }
+}
+
+/// The least between two frames of what is live and not on its way anywhere: 60 a second.
+const LIVE_MS: f64 = 15.0;
+
+/// The monitors behind whose glass something moved, for the next pass. A lock of its own: what says so comes
+/// on the system's threads, and must not wait for a paint.
+static BEHIND: Mutex<Vec<MonitorId>> = Mutex::new(Vec::new());
+
+/// **What is behind `monitor`'s glass changed** ([`crate::shell::behind`]).
+pub fn behind_moved(monitor: MonitorId) {
+    let mut b = BEHIND.lock().unwrap_or_else(|e| e.into_inner());
+    if !b.contains(&monitor) {
+        b.push(monitor);
+        drop(b);
+        crate::shell::curtain::nudge();
+    }
+}
+
 /// One pass of the render loop: event timeouts, and which monitors to paint.
 pub fn step(minute_crossed: bool) -> Vec<MonitorId> {
     if !hosting() {
+        crate::shell::bar_data::watch(u32::MAX, u32::MAX);
         return Vec::new();
     }
     let now = now_ms();
@@ -1345,49 +1710,515 @@ pub fn step(minute_crossed: bool) -> Vec<MonitorId> {
     notifs::tick(now, hovered);
     let notes = notifs::moving(now);
     let mut panel = false;
+    let skin = st.settings.skin;
+    let behind = std::mem::take(&mut *BEHIND.lock().unwrap_or_else(|e| e.into_inner()));
     for m in st.mons.iter_mut() {
+        m.sight.moved |= skin == Skin::Glass && behind.contains(&m.id);
+        let alive = skin_moving(skin, m, now);
         m.drawers.tick(now);
         // A hover panel whose delay ran out under a pointer at rest opens now.
         if m.drawers.panel_due(now) {
             panel |= hover_panel(m, m.wait_at, now);
         }
-        if moving(m, now) || m.dirty || notes {
+        let over = moving_over(m, now) || m.dirty || std::mem::take(&mut m.band) || notes;
+        // What is merely live - a wave, the sound's bars - takes every other frame of a fast panel.
+        let look = m.look.moving && (m.look.springing || now - m.look.last >= LIVE_MS);
+        // Only for the paint this very pass makes: one asked for by a command always writes, and both.
+        (m.fx_only, m.still) = (false, (false, false));
+        let load = std::mem::take(&mut m.low.load) && !(over || look || alive);
+        let sight = skin == Skin::Glass && m.sight.moved && now - m.sight.at >= LIVE_MS;
+        m.sight.alone = sight && !(over || alive);
+        if sight {
+            m.sight.at = now;
+        }
+        if load && m.low.rest.is_some() {
+            // What moves behind the glass has the next pass.
+            m.sight.alone = false;
+            m.still = (true, false);
+            m.low.load = true;
+            out.push(m.id);
+        } else if over || look || alive || load || sight {
+            m.fx_only = alive && !over && !m.look.moving;
+            // A shell of its own keeps one clock and one set of springs for its two pictures; Glass
+            // writes with them on the empty desk alone.
+            m.still = (skin == Skin::Glass && !(over || alive || sight), !m.dirty && !m.look.moving && !alive);
             out.push(m.id);
         }
     }
+    let seen = sound_shown(&st, now);
+    let drawer = st.mons.iter().any(|m| crate::model::drawers::KINDS.iter().any(|k| m.drawers.get(*k).shown.target() > 0.0));
+    let (bars, sys) = readings_out(skin, drawer, st.mons.iter().any(|m| m.low.shown));
     drop(st);
+    hear(seen);
+    crate::shell::bar_data::watch(bars, sys);
     if panel {
         crate::shell::bar_panel::changed();
     }
     out
 }
 
-/// Paint one monitor's frame. Render thread only.
-pub fn paint(gpu: &crate::shell::gpu::Gpu, surface: &crate::shell::gpu::Surface, monitor: MonitorId) {
+/// Paint one monitor's frame; the error is said on stderr too. Render thread only.
+/// `under` is the surface of the layer below the windows, where the skin has one.
+pub fn paint(gpu: &crate::shell::gpu::Gpu, surface: &crate::shell::gpu::Surface, under: Option<&crate::shell::gpu::Surface>, monitor: MonitorId) -> Result<(), String> {
     if !hosting() {
-        return;
+        return Ok(());
     }
     let mut st = state();
     let now = now_ms();
-    let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return };
+    let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return Ok(()) };
+    let (over_still, under_still) = std::mem::take(&mut st.mons[idx].still);
+    if let Some(under) = under.filter(|_| !under_still) {
+        if let Err(e) = paint_low(gpu, under, &mut st, idx, now) {
+            eprintln!("empty desk: {e}");
+        }
+    }
+    let mut drawn = Ok(());
+    let (w, h) = (st.mons[idx].w as u32, st.mons[idx].h as u32);
+    if over_still && crate::shell::skin::has_content(monitor, w, h) {
+        // The empty desk moved and the bands did not.
+    } else if st.settings.skin == Skin::Glass && !BROKEN.load(Ordering::Relaxed) {
+        if let Err(e) = paint_skinned(gpu, surface, &mut st, idx, now) {
+            eprintln!("{e}");
+            drop(st);
+            // A card that will not take the shaders still gets a shell: the plain one, in these colours.
+            if BROKEN.load(Ordering::Relaxed) {
+                repaint_all();
+            }
+            return Err(e);
+        }
+    } else {
+        if !std::mem::take(&mut st.mons[idx].sight).glass.is_empty() {
+            crate::shell::behind::forget(monitor);
+        }
+        crate::shell::skin::release();
+        drawn = paint_plain(gpu, surface, &mut st, idx, monitor, now);
+    }
+    let changed = st.mons.iter().find(|m| m.id == monitor).is_some_and(|m| m.region != m.region_applied || m.low.region != m.low.region_applied);
+    // Asked again after the paint: it may be the last for a long while, and the first with bars in it.
+    let seen = sound_shown(&st, now);
+    drop(st);
+    hear(seen);
+    if changed {
+        overlay::wake();
+    }
+    drawn
+}
+
+/// The device refused a skin's shaders or textures: the plain shell is drawn from then on. (A present
+/// that failed is not this: the next one may not.)
+static BROKEN: AtomicBool = AtomicBool::new(false);
+
+/// The layer under the windows ([`look::paint_low`]), while there is an empty desk to dress.
+fn paint_low(gpu: &crate::shell::gpu::Gpu, surface: &crate::shell::gpu::Surface, st: &mut State, idx: usize, now: f64) -> Result<(), String> {
+    use crate::shell::skin::{self, Layer};
+    if !look::stage_wanted(st, idx) {
+        return Ok(());
+    }
+    // The mark is for the paint of this very pass.
+    if std::mem::take(&mut st.mons[idx].low.load) && !st.mons[idx].dirty && paint_load(gpu, surface, st, idx, now)? {
+        return Ok(());
+    }
+    let mut fp = std::mem::take(&mut st.mons[idx].low.fp);
+    let drawn = if st.settings.skin != Skin::Glass {
+        gpu.draw_partial(surface, 96, &mut fp, |kit| look::paint_low(kit, st, idx, now).0)
+    } else if BROKEN.load(Ordering::Relaxed) {
+        Ok(())
+    } else {
+        write_low(gpu, st, idx, now).and_then(|stage| {
+            let m = &mut st.mons[idx];
+            let id = m.id;
+            (m.low.rest, m.low.even) = ((!m.look.moving && m.low.shown && !m.life.moving(now)).then(|| stage.clone()), false);
+            let scene = low_scene(st, idx, now, stage);
+            gpu.draw_shaded(surface, &mut fp, |back, stale| skin::compose(gpu, (id, Layer::Under), back, stale, &scene))
+        })
+    };
+    let m = &mut st.mons[idx];
+    m.low.fp = fp;
+    if !m.low.shown {
+        skin::forget_under(m.id);
+    }
+    drawn
+}
+
+/// **The loads alone**, on Glass's empty desk at rest: their drop is written again, and it alone is made and
+/// presented once both buffers hold the rest. `false`: there is no such desk, or it is not at rest.
+fn paint_load(gpu: &crate::shell::gpu::Gpu, surface: &crate::shell::gpu::Surface, st: &mut State, idx: usize, now: f64) -> Result<bool, String> {
+    use crate::shell::skin::{self, Layer};
+    let m = &st.mons[idx];
+    let id = m.id;
+    let Some((stage, at)) = m.low.rest.clone().and_then(|s| s.load.map(|at| (s, at))) else { return Ok(false) };
+    let k = m.scale * at.1;
+    let on = Box2::new((at.0.l * k).floor(), (at.0.t * k).floor(), (at.0.r * k).ceil(), (at.0.b * k).ceil());
+    if BROKEN.load(Ordering::Relaxed) || surface.is_fresh() || !skin::write_again(gpu, (id, Layer::Under), on, |kit| look::paint_load(kit, st, idx, now, at))? {
+        return Ok(false);
+    }
+    if st.mons[idx].low.even {
+        let scene = low_scene(st, idx, now, stage);
+        gpu.draw_shaded_in(surface, &[on], |back| skin::compose_in(gpu, (id, Layer::Under), back, Some(&[]), &scene, &[on]))?;
+    } else {
+        // The buffer behind may lack what the last whole paint changed.
+        let mut fp = std::mem::take(&mut st.mons[idx].low.fp);
+        let scene = low_scene(st, idx, now, stage);
+        let drawn = gpu.draw_shaded(surface, &mut fp, |back, stale| skin::compose(gpu, (id, Layer::Under), back, stale, &scene));
+        (st.mons[idx].low.fp, st.mons[idx].low.even) = (fp, drawn.is_ok());
+        drawn?;
+    }
+    Ok(true)
+}
+
+/// What is written on Glass's empty desk, and the bodies it is written on.
+fn write_low(gpu: &crate::shell::gpu::Gpu, st: &mut State, idx: usize, now: f64) -> Result<look::Stage, String> {
+    use crate::shell::skin;
+    let m = &st.mons[idx];
+    let (id, of) = (m.id, (m.w as u32, m.h as u32));
+    let mut far = m.low.far.unwrap_or((of.0 as f32, of.1 as f32));
+    loop {
+        let size = skin::sheet(far, of);
+        let stage = skin::content(gpu, (id, skin::Layer::Under), size, of, |kit| look::paint_low(kit, st, idx, now).1)?;
+        far = furthest(std::iter::once(stage.whole), st.mons[idx].scale);
+        st.mons[idx].low.far = Some(far);
+        // The first writing past the sheet is made again on one that holds it.
+        let need = skin::sheet(far, of);
+        if need.0 <= size.0 && need.1 <= size.1 {
+            return Ok(stage);
+        }
+    }
+}
+
+/// How far right and down `bodies` reach, with the air an overshooting one takes.
+fn furthest(bodies: impl Iterator<Item = Box2>, scale: f32) -> (f32, f32) {
+    let air = 48.0 * scale;
+    bodies.fold((0.0, 0.0), |f: (f32, f32), b| (f.0.max(b.r + air), f.1.max(b.b + air)))
+}
+
+fn low_scene(st: &State, idx: usize, now: f64, stage: look::Stage) -> crate::shell::skin::Scene<'_> {
+    crate::shell::skin::Scene { band: [0.0; 4], caps: Vec::new(), marks: Vec::new(), outs: stage.outs, figures: stage.figures, ..scene_of(st, idx, now) }
+}
+
+/// **A skinned frame** ([`crate::shell::skin`]): the writing again if it changed, then the matter.
+fn paint_skinned(gpu: &crate::shell::gpu::Gpu, surface: &crate::shell::gpu::Surface, st: &mut State, idx: usize, now: f64) -> Result<(), String> {
+    let refused = |e| {
+        BROKEN.store(true, Ordering::Relaxed);
+        e
+    };
+    let alone = std::mem::take(&mut st.mons[idx].sight.alone);
+    if !alone {
+        write_skinned(gpu, st, idx, now).map_err(refused)?;
+    }
+    see(gpu, st, idx, now);
+    let id = st.mons[idx].id;
+    if alone && std::mem::replace(&mut st.mons[idx].sight.even, alone) && !surface.is_fresh() {
+        let scene = scene_of(st, idx, now);
+        let on = glass_near(&st.mons[idx], &scene);
+        if on.is_empty() {
+            return Ok(());
+        }
+        return gpu.draw_shaded_in(surface, &on, |back| crate::shell::skin::compose_in(gpu, (id, crate::shell::skin::Layer::Over), back, Some(&[]), &scene, &on));
+    }
+    st.mons[idx].sight.even = alone;
+    let mut fp = std::mem::take(&mut st.mons[idx].fp);
+    let scene = scene_of(st, idx, now);
+    let drawn = gpu.draw_shaded(surface, &mut fp, |back, stale| crate::shell::skin::compose(gpu, (id, crate::shell::skin::Layer::Over), back, stale, &scene).map_err(refused));
+    st.mons[idx].fp = fp;
+    drawn
+}
+
+/// Where the desktop is looked at for a panel that rests at `rest`: its own blur reaches past it.
+fn looked_at(m: &Mon, rest: &Box2) -> Box2 {
+    rest.grow(40.0 * m.scale).intersect(&m.zones.hole)
+}
+
+/// **The windows behind the glass, as they are now**: which glass lies over any is said to
+/// [`crate::shell::behind`], and what came from there is laid on the picture the glass is made from.
+fn see(gpu: &crate::shell::gpu::Gpu, st: &mut State, idx: usize, now: f64) {
+    let m = &st.mons[idx];
+    let mut glass: Vec<Box2> = Vec::new();
+    if !m.aside {
+        glass.extend(m.outs.iter().map(|o| looked_at(m, &o.rest)));
+        if m.sight.float {
+            glass.extend(capsules(m, &st.settings.shell).into_iter().map(|c| c.0));
+        }
+        glass.retain(|b| !b.is_empty());
+    }
+    let (id, origin, of, scale) = (m.id, (m.bounds.left, m.bounds.top), (m.w as u32, m.h as u32), m.scale);
+    if m.picture != 0 {
+        crate::shell::behind::want(gpu, id, origin, &glass);
+    }
+    let changed = glass != m.sight.glass;
+    if changed || !glass.is_empty() && m.sight.moved {
+        let panes = (!glass.is_empty()).then(|| crate::shell::behind::panes(id, origin));
+        if let Err(e) = crate::shell::skin::see(gpu, id, of, scale, &glass, panes.as_deref()) {
+            eprintln!("{e}");
+        }
+    }
+    let s = &mut st.mons[idx].sight;
+    if std::mem::take(&mut s.moved) {
+        s.at = now;
+    }
+    s.glass = glass;
+}
+
+/// The glass that looks different when what is behind it does, whole pixels: the panels, and the capsules
+/// near enough for their blur to reach it.
+fn glass_near(m: &Mon, scene: &crate::shell::skin::Scene) -> Vec<Box2> {
+    let screen = Box2::new(0.0, 0.0, m.w as f32, m.h as f32);
+    let near = |c: &&Box2| m.sight.glass.iter().any(|g| !g.grow(90.0 * m.scale).intersect(c).is_empty());
+    let whole = |b: Box2| Box2::new((b.l - 1.0).floor(), (b.t - 1.0).floor(), (b.r + 1.0).ceil(), (b.b + 1.0).ceil()).intersect(&screen);
+    scene.outs.iter().map(|o| o.body()).chain(scene.caps.iter().filter(near).copied()).map(whole).filter(|b| !b.is_empty()).collect()
+}
+
+/// A float pulled under a band is seen through its glass; back on the strip, nothing there is watched.
+fn watch_floats() {
+    let mut st = state();
+    if st.settings.skin != Skin::Glass {
+        return;
+    }
+    let mut ids = Vec::new();
+    for i in 0..st.mons.len() {
+        let m = &st.mons[i];
+        let on = |r: RECT| Box2::new((r.left - m.bounds.left) as f32, (r.top - m.bounds.top) as f32, (r.right - m.bounds.left) as f32, (r.bottom - m.bounds.top) as f32);
+        let floats: Vec<Box2> = st.snaps.iter().filter(|s| s.monitor == m.id).flat_map(|s| &s.floats).filter_map(|f| crate::shell::win::frame_bounds(crate::shell::win::hwnd_of(f.0))).map(on).collect();
+        let under = !floats.is_empty() && capsules(m, &st.settings.shell).iter().any(|c| floats.iter().any(|f| !f.intersect(&c.0).is_empty()));
+        if under != m.sight.float {
+            let m = &mut st.mons[i];
+            (m.sight.float, m.dirty) = (under, true);
+            ids.push(m.id);
+        }
+    }
+    drop(st);
+    ids.into_iter().for_each(crate::shell::curtain::frame_paint);
+}
+
+/// What is written on the skin of a monitor, drawn if anything of it may have changed.
+fn write_skinned(gpu: &crate::shell::gpu::Gpu, st: &mut State, idx: usize, now: f64) -> Result<(), String> {
+    use crate::shell::skin;
+    let (id, w, h) = (st.mons[idx].id, st.mons[idx].w as u32, st.mons[idx].h as u32);
+    if std::mem::take(&mut st.mons[idx].fx_only) && skin::has_content(id, w, h) {
+        return Ok(());
+    }
+    let before = std::mem::take(&mut st.mons[idx].outs);
+    let (worn, colours) = (st.settings.skin, crate::shell::bar::style_now().1);
+    // The bands and what is out of them; with nothing out the sheet is as large as the bands alone need.
+    let far = |m: &Mon, outs: &[skin::Out]| furthest(m.edges.iter().flatten().copied().chain(outs.iter().map(|o| o.rest)), m.scale);
+    let mut size = skin::sheet(far(&st.mons[idx], &before), (w, h));
+    let marks = loop {
+        thumb::begin(id);
+        let (drawn, marks) = skin::with_skin(worn, colours, || skin::content(gpu, (id, skin::Layer::Over), size, (w, h), |kit| paint_band(kit, st, id, now, None, None)));
+        thumb::end(id);
+        drawn?;
+        let m = &st.mons[idx];
+        let need = skin::sheet(far(m, &m.outs), (w, h));
+        if need.0 <= size.0 && need.1 <= size.1 {
+            break marks;
+        }
+        size = (need.0.max(size.0), need.1.max(size.1));
+        st.mons[idx].outs.clear();
+    };
+    let m = &mut st.mons[idx];
+    m.marks = marks;
+    // A panel on its way out: the screen still shows what its glass will. Never one already out, a
+    // page of it turned or not: the glass would see itself.
+    if worn == Skin::Glass {
+        for o in m.outs.iter().filter(|o| !before.iter().any(|b| b.kind == o.kind)) {
+            skin::look_under(gpu, id, (w, h), m.scale, (m.bounds.left, m.bounds.top), looked_at(m, &o.rest));
+        }
+    }
+    Ok(())
+}
+
+/// **A capsule to each zone of an edge that holds something**, [`crate::model::skin::INSET`] inside its
+/// band: the zone's widgets as last laid out (an empty one, no width, is none). With its side.
+fn capsules(m: &Mon, shell: &crate::model::shell_config::ShellSettings) -> Vec<(Box2, usize)> {
+    use crate::model::shell_config::SIDES;
+    use crate::model::skin::INSET;
+    let slots = crate::shell::widgets::preset::hits(m.id).0;
+    let mut out = Vec::new();
+    for side in SIDES {
+        let Some(band) = m.edges[side as usize] else { continue };
+        let v = matches!(side, Side::Left | Side::Right);
+        let mut put = |a: f32, b: f32| {
+            let (air, i) = (12.0 * m.scale, INSET * m.scale);
+            out.push((if v { Box2::new(band.l + i, (a - air).max(band.t + i), band.r - i, (b + air).min(band.b - i)) } else { Box2::new((a - air).max(band.l + i), band.t + i, (b + air).min(band.r - i), band.b - i) }, side as usize));
+        };
+        let mut any = false;
+        for zone in [Zone::Left, Zone::Center, Zone::Right] {
+            let spans = slots.iter().filter(|s| s.side == side && s.zone == zone).map(span_of).filter(|(a, b)| b - a > 1.0);
+            if let Some((a, b)) = spans.reduce(|x, y| (x.0.min(y.0), x.1.max(y.1))) {
+                any = true;
+                put(a, b);
+            }
+        }
+        // An open content drag's plates stand where the widgets did: one capsule under them all.
+        if !any && shell.edge(side).widgets.iter().any(|w| w.enabled) {
+            put(if v { band.t } else { band.l }, if v { band.b } else { band.r });
+        }
+    }
+    out
+}
+
+/// The facts of a monitor's skinned frame, as the shader takes them.
+fn scene_of(st: &State, idx: usize, now: f64) -> crate::shell::skin::Scene<'_> {
+    let m = &st.mons[idx];
+    let band = std::array::from_fn(|i| m.edges[i].map_or(0.0, |b| if i == 1 || i == 2 { b.w() } else { b.h() }));
+    let caps: Vec<Box2> = capsules(m, &st.settings.shell).into_iter().map(|c| c.0).collect();
+    // The active pill lies in its capsule with the same air all round.
+    let air = 3.0 * m.scale;
+    let lie = |b: &Box2| caps.iter().find(|c| c.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0)).map_or(*b, |c| b.intersect(&c.grow(-air)));
+    crate::shell::skin::Scene {
+        skin: st.settings.skin,
+        w: m.w as f32,
+        h: m.h as f32,
+        scale: m.scale,
+        band,
+        colours: crate::shell::bar::style_now().1,
+        life: &m.life,
+        now,
+        marks: m.marks.iter().map(lie).collect(),
+        caps,
+        outs: m.outs.clone(),
+        figures: None,
+    }
+}
+
+/// What a drawer of `m` resting at `rest` on `side` grows out of: the widget that opened it, else a
+/// short pill of its edge, over the drawer's middle.
+fn grown_from(m: &Mon, shell: &crate::model::shell_config::ShellSettings, kind: Kind, rest: &Box2, side: usize) -> Box2 {
+    use crate::model::skin::INSET;
+    let v = side == 1 || side == 2;
+    let i = INSET * m.scale;
+    let Some(band) = m.edges[side] else { return *rest };
+    let across = if v { (band.l + i.min(band.w() / 2.0), band.r - i.min(band.w() / 2.0)) } else { (band.t + i.min(band.h() / 2.0), band.b - i.min(band.h() / 2.0)) };
+    let widget = m.widget.as_ref().filter(|w| w.kind == kind).map(|w| w.anchor);
+    let (a, b) = match widget {
+        Some((a, b)) => (a - 8.0 * m.scale, b + 8.0 * m.scale),
+        None => {
+            let mid = if v { (rest.t + rest.b) / 2.0 } else { (rest.l + rest.r) / 2.0 };
+            // Out of the capsule that stands there, if one does.
+            capsules(m, shell).into_iter().find(|(c, s)| *s == side && if v { c.t < mid && c.b > mid } else { c.l < mid && c.r > mid }).map_or(
+                (mid - 40.0 * m.scale, mid + 40.0 * m.scale),
+                // A long one lends only the stretch under the panel's middle.
+                |(c, _)| {
+                    let (a, b) = if v { (c.t, c.b) } else { (c.l, c.r) };
+                    (a.max(mid - 70.0 * m.scale), b.min(mid + 70.0 * m.scale))
+                },
+            )
+        }
+    };
+    if v { Box2::new(across.0, a, across.1, b) } else { Box2::new(a, across.0, b, across.1) }
+}
+
+/// One skinned frame of `monitor` in memory, as the render thread would make it (shots and tests).
+pub fn skin_offscreen(gpu: &crate::shell::gpu::Gpu, monitor: MonitorId, now: f64) -> Result<Vec<u8>, String> {
+    let mut st = state();
+    let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return Err("no such monitor".into()) };
+    write_skinned(gpu, &mut st, idx, now)?;
+    see(gpu, &mut st, idx, now);
+    crate::shell::skin::offscreen(gpu, (monitor, crate::shell::skin::Layer::Over), &scene_of(&st, idx, now))
+}
+
+/// One frame of `monitor`'s layer under the windows in memory, premultiplied BGRA, and the rectangles it
+/// says it painted in; `None` where there is nothing to dress (shots and tests). Before the frame over it.
+pub fn low_offscreen(gpu: &crate::shell::gpu::Gpu, monitor: MonitorId, now: f64) -> Result<Option<(Vec<u8>, Vec<Box2>)>, String> {
+    let mut st = state();
+    let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return Err("no such monitor".into()) };
+    if !look::stage_wanted(&st, idx) {
+        return Ok(None);
+    }
+    if st.settings.skin == Skin::Glass {
+        let stage = write_low(gpu, &mut st, idx, now)?;
+        let scene = low_scene(&st, idx, now, stage);
+        return Ok(Some((crate::shell::skin::offscreen(gpu, (monitor, crate::shell::skin::Layer::Under), &scene)?, scene.area())));
+    }
+    let (w, h) = (st.mons[idx].w as u32, st.mons[idx].h as u32);
+    let mut painted = Vec::new();
+    let px = gpu.kit.offscreen(w, h, |kit| painted = look::paint_low(kit, &mut st, idx, now).0)?;
+    Ok(Some((px, painted)))
+}
+
+/// [`crate::shell::skin::stopwatch`] on `monitor`'s frame at `now`.
+pub fn skin_stopwatch(gpu: &crate::shell::gpu::Gpu, monitor: MonitorId, now: f64, n: u32) -> Result<f64, String> {
+    let mut st = state();
+    let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return Err("no such monitor".into()) };
+    write_skinned(gpu, &mut st, idx, now)?;
+    crate::shell::skin::stopwatch(gpu, (monitor, crate::shell::skin::Layer::Over), &scene_of(&st, idx, now), n)
+}
+
+/// The same on its empty desk, Glass's figures and drops.
+pub fn low_stopwatch(gpu: &crate::shell::gpu::Gpu, monitor: MonitorId, now: f64, n: u32) -> Result<f64, String> {
+    let mut st = state();
+    let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return Err("no such monitor".into()) };
+    let stage = write_low(gpu, &mut st, idx, now)?;
+    crate::shell::skin::stopwatch(gpu, (monitor, crate::shell::skin::Layer::Under), &low_scene(&st, idx, now, stage), n)
+}
+
+/// The `next-skin` action: the next one is chosen through the configurator's door, like any setting.
+pub fn next_skin() {
+    let next = state().settings.skin.next();
+    choose_skin(next);
+}
+
+pub fn choose_skin(skin: Skin) {
+    crate::shell::config_ui::post(crate::model::configurator::Intent::Keep("frame.skin", crate::model::settings::Value::Chosen(skin.word())));
+}
+
+/// **A frame of a shell of its own** ([`look`]): the user's edges under it (ADR 0022), and over it the
+/// drawers that stand on an edge or that it has no form for. The rectangles painted come back.
+fn paint_own(kit: &crate::shell::paint::Kit, st: &mut State, idx: usize, now: f64, outline: Option<(f32, f32)>, show_open: Option<crate::shell::mock::ShowOpen>) -> Vec<Box2> {
+    use crate::shell::skin::dressed;
+    let (skin, monitor, s) = (st.settings.skin, st.mons[idx].id, st.mons[idx].scale);
+    let colours = crate::shell::bar::style_now().1;
+    crate::shell::dress::set_unit(s);
+    if st.mons[idx].look.taken.is_none() {
+        // Where its own things stand is known once they have been laid out: the first time, out of sight.
+        kit.clip(0.0, 0.0, 0.0, 0.0, || drop(look::paint(kit, st, idx, now)));
+    }
+    st.mons[idx].region.clear();
+    st.mons[idx].hits.clear();
+    dressed(skin, colours, || paint_edges(kit, st, monitor, now));
+    let edges = std::mem::take(&mut st.mons[idx].region);
+    open_shown(st, idx, show_open);
+    let mut painted = look::paint(kit, st, idx, now);
+    painted.extend(edges.iter().map(|b| b.grow(16.0 * s)));
+    st.mons[idx].region.extend(edges);
+    point_at(kit, st, idx, outline);
+    let n = st.mons[idx].region.len();
+    let band = st.mons[idx].edges[0].map_or(0.0, |e| e.b);
+    dressed(skin, colours, || paint::hosted_drawer(kit, st, idx, band, now));
+    // With the shade it throws.
+    painted.extend(st.mons[idx].region[n..].iter().map(|b| b.grow(48.0 * s)));
+    painted
+}
+
+/// One frame of `monitor`'s shell of its own in memory, premultiplied BGRA, and the rectangles it says it
+/// painted in (shots and tests).
+pub fn own_offscreen(kit: &crate::shell::paint::Kit, monitor: MonitorId, now: f64) -> Result<(Vec<u8>, Vec<Box2>), String> {
+    let mut st = state();
+    let Some(idx) = st.mons.iter().position(|m| m.id == monitor) else { return Err("no such monitor".into()) };
+    let (w, h) = (st.mons[idx].w as u32, st.mons[idx].h as u32);
+    let mut painted = Vec::new();
+    let px = kit.offscreen(w, h, |kit| painted = paint_own(kit, &mut st, idx, now, None, None))?;
+    Ok((px, painted))
+}
+
+/// The plain shell's frame, on Direct2D alone.
+fn paint_plain(gpu: &crate::shell::gpu::Gpu, surface: &crate::shell::gpu::Surface, st: &mut State, idx: usize, monitor: MonitorId, now: f64) -> Result<(), String> {
     let mut fp = std::mem::take(&mut st.mons[idx].fp);
     // Window thumbnails this frame does not ask for again (a closed Workspaces page) go.
     thumb::begin(monitor);
     let drawn = gpu.draw_partial(surface, 96, &mut fp, |kit| {
-        paint_band(kit, &mut st, monitor, now, None, None);
+        if st.settings.skin.own() {
+            return paint_own(kit, st, idx, now, None, None);
+        }
+        paint_band(kit, st, monitor, now, None, None);
         // Two pixels of slack for a stroke at a rectangle's rim.
         st.mons[idx].region.iter().map(|b| b.grow(2.0)).collect()
     });
     thumb::end(monitor);
     st.mons[idx].fp = fp;
-    if let Err(e) = drawn {
+    if let Err(e) = &drawn {
         eprintln!("bar paint: {e}");
     }
-    let changed = st.mons.iter().find(|m| m.id == monitor).is_some_and(|m| m.region != m.region_applied);
-    drop(st);
-    if changed {
-        overlay::wake();
-    }
+    drawn
 }
 
 /// The time until the next timeout something is waiting for (an OSD hiding), if any.
@@ -1398,10 +2229,12 @@ pub fn next_deadline_ms() -> Option<f64> {
     let now = now_ms();
     let st = state();
     let watch = st.mons.iter().any(|m| m.drawers.watching()).then_some(now + WATCH_MS);
+    let sight = st.mons.iter().filter(|m| m.sight.moved).map(|m| m.sight.at + LIVE_MS).reduce(f64::min);
     st.mons
         .iter()
         .filter_map(|m| m.drawers.next_deadline())
         .chain(watch)
+        .chain(sight)
         .chain(notifs::next_deadline())
         .map(|d| (d - now).max(0.0))
         .reduce(f64::min)
@@ -1416,11 +2249,13 @@ pub fn pump(at_ms: u64) -> Vec<crate::model::events::DomainEvent> {
         return Vec::new();
     }
     apply_regions();
+    keep_low();
     if FOLLOW_TITLE.load(Ordering::Relaxed) {
         follow_focus();
     }
     tell_tray();
     step_aside();
+    watch_floats();
     let tasks = crate::shell::tasks::generation();
     if TASKS_SEEN.swap(tasks, Ordering::Relaxed) != tasks {
         repaint_all();
@@ -1463,8 +2298,8 @@ fn ask(monitor: MonitorId, spot: crate::model::events::BarSpot) {
 }
 
 static TASKS_SEEN: AtomicU64 = AtomicU64::new(0);
-/// Whether the visualiser is listening (while a Media widget or the Dashboard is placed).
-static HEARING: AtomicBool = AtomicBool::new(false);
+/// Whether the visualiser is listening ([`hear`]).
+static HEARING: Mutex<bool> = Mutex::new(false);
 /// Whether the radios are scanned (while Quick settings or the Utilities drawer is placed).
 static RADIOS: AtomicBool = AtomicBool::new(false);
 
@@ -1543,24 +2378,51 @@ fn tell_tray() {
     }
 }
 
+/// **Nothing stands under the layer but the desktop.** A window sent to the bottom - the floating layer
+/// sunk, another program's own doing - would go under it and out of reach: the layer goes under it again.
+fn keep_low() {
+    let low: Vec<isize> = state().mons.iter().flat_map(|m| [m.low.catcher, m.low.picture]).filter(|h| *h != 0).collect();
+    for l in &low {
+        let mut h = hwnd(*l);
+        while let Ok(next) = unsafe { GetWindow(h, GW_HWNDNEXT) } {
+            h = next;
+            if low.contains(&(h.0 as isize)) || !unsafe { IsWindowVisible(h) }.as_bool() {
+                continue;
+            }
+            if !matches!(class_of(h).as_str(), "Progman" | "WorkerW") {
+                unsafe {
+                    let _ = SetWindowPos(hwnd(*l), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
+            }
+            break;
+        }
+    }
+}
+
 fn apply_regions() {
     let mut st = state();
     for m in st.mons.iter_mut() {
-        if m.region == m.region_applied {
-            continue;
-        }
-        unsafe {
-            let all = CreateRectRgn(0, 0, 0, 0);
-            for b in &m.region {
-                let r = CreateRectRgn(b.l.floor() as i32, b.t.floor() as i32, b.r.ceil() as i32, b.b.ceil() as i32);
-                CombineRgn(Some(all), Some(all), Some(r), RGN_OR);
-                let _ = DeleteObject(r.into());
-            }
-            // The window owns the region from here on.
-            SetWindowRgn(hwnd(m.catcher), Some(all), true);
-        }
-        m.region_applied = m.region.clone();
+        cut_to(m.catcher, &m.region, &mut m.region_applied);
+        cut_to(m.low.catcher, &m.low.region, &mut m.low.region_applied);
     }
+}
+
+/// The catcher takes the mouse in `region` and nowhere else.
+fn cut_to(catcher: isize, region: &[Box2], applied: &mut Vec<Box2>) {
+    if region == applied.as_slice() || catcher == 0 {
+        return;
+    }
+    unsafe {
+        let all = CreateRectRgn(0, 0, 0, 0);
+        for b in region {
+            let r = CreateRectRgn(b.l.floor() as i32, b.t.floor() as i32, b.r.ceil() as i32, b.b.ceil() as i32);
+            CombineRgn(Some(all), Some(all), Some(r), RGN_OR);
+            let _ = DeleteObject(r.into());
+        }
+        // The window owns the region from here on.
+        SetWindowRgn(hwnd(catcher), Some(all), true);
+    }
+    *applied = region.to_vec();
 }
 
 /// The focused window's title, for the bar's middle.
@@ -1591,7 +2453,7 @@ fn follow_focus() {
 
 fn mon_of(h: HWND) -> Option<(MonitorId, RECT)> {
     let st = state();
-    st.mons.iter().find(|m| m.catcher == h.0 as isize).map(|m| (m.id, m.bounds))
+    st.mons.iter().find(|m| m.catcher == h.0 as isize || m.low.catcher == h.0 as isize).map(|m| (m.id, m.bounds))
 }
 
 fn xy(l: LPARAM) -> (f32, f32) {
@@ -1605,7 +2467,7 @@ pub fn pointer(monitor: MonitorId, at: Option<(f32, f32)>) {
     let mut st = state();
     let Some(m) = st.mons.iter_mut().find(|m| m.id == monitor) else { return };
     m.pointer = at;
-    let hit = at.and_then(|(x, y)| m.hits.iter().rev().find(|(b, _)| b.contains(x, y)).map(|(_, h)| h.clone()));
+    let hit = at.and_then(|(x, y)| m.hit(x, y));
     let zones = m.zones;
     let before = m.drawers.dashboard.is_open();
     // A drawer hovers by the edge the pointer is over; only an empty part of it opens one.
@@ -1850,7 +2712,7 @@ fn pointer_from_cursor(monitor: MonitorId) {
     let at = at.filter(|&(x, y)| {
         let st = state();
         st.mons.iter().find(|m| m.id == monitor).is_some_and(|m| {
-            m.drawers.watching() || m.region.iter().any(|r| r.contains(x, y)) || y < m.zones.hole.t
+            m.drawers.watching() || m.region.iter().any(|r| r.contains(x, y)) || y < m.zones.hole.t || unsafe { WindowFromPoint(p) }.0 as isize == m.low.catcher
         })
     });
     pointer(monitor, at);
@@ -2090,8 +2952,17 @@ pub fn over_shelf(x: i32, y: i32) -> bool {
     })
 }
 
-/// Open or close a drawer on the monitor under the cursor (keys and bar widgets).
+/// Open or close a drawer on the monitor under the cursor (keys).
 pub fn toggle(kind: Kind) {
+    toggle_by(kind, Drawers::toggle);
+}
+
+/// [`toggle`] by a press on a button of the shell's, which answers though the drawer's switch is off.
+fn press_drawer(kind: Kind) {
+    toggle_by(kind, Drawers::press);
+}
+
+fn toggle_by(kind: Kind, how: fn(&mut Drawers, Kind, f64)) {
     if !hosting() {
         return;
     }
@@ -2120,7 +2991,7 @@ pub fn toggle(kind: Kind) {
         st.session_selected = 0;
     }
     let m = &mut st.mons[idx];
-    m.drawers.toggle(kind, now);
+    how(&mut m.drawers, kind, now);
     if tracing() {
         trace(&format!("toggle {kind:?} open={}", m.drawers.get(kind).is_open()));
     }
@@ -2244,6 +3115,27 @@ pub fn takes_mouse(h: HWND, msg: u32, l: LPARAM) -> bool {
         || (f.slot.is_none() && msg != WM_MOUSEMOVE && crate::model::shell_pointer::zone_at(&m.edges, x, y).is_some())
 }
 
+/// Whoever moves a window of the lower layer in the stack, it goes to the bottom.
+fn stay_low(msg: u32, l: LPARAM) {
+    if msg == WM_WINDOWPOSCHANGING {
+        // The message's own contract: a WINDOWPOS of the sender's, ours to change.
+        let at = unsafe { &mut *(l.0 as *mut WINDOWPOS) };
+        if at.flags.0 & SWP_NOZORDER.0 == 0 {
+            at.hwndInsertAfter = HWND_BOTTOM;
+        }
+    }
+}
+
+unsafe extern "system" fn low_picture_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    stay_low(msg, l);
+    unsafe { picture_proc(h, msg, w, l) }
+}
+
+unsafe extern "system" fn low_catcher_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    stay_low(msg, l);
+    unsafe { frame_input(h, msg, w, l) }
+}
+
 unsafe extern "system" fn catcher_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // The Bar layout: the catcher is the bar's window (appbar callback, mouse, hover).
     // Over a panel's drawer (or dragging its slider) the mouse is the frame's.
@@ -2251,6 +3143,11 @@ unsafe extern "system" fn catcher_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     if !keys && !takes_mouse(h, msg, l) {
         return unsafe { crate::shell::bar::wnd_proc(h, msg, w, l) };
     }
+    unsafe { frame_input(h, msg, w, l) }
+}
+
+/// A message of a catcher that is the frame's to answer.
+unsafe extern "system" fn frame_input(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => {
             // Only the launcher and the session menu take the foreground, and they take it
@@ -2371,7 +3268,7 @@ pub enum Button {
 fn hit_at(id: MonitorId, x: f32, y: f32) -> Option<Hit> {
     let st = state();
     let m = st.mons.iter().find(|m| m.id == id)?;
-    m.hits.iter().rev().find(|(b, _)| b.contains(x, y)).map(|(_, h)| h.clone())
+    m.hit(x, y)
 }
 
 /// A press: sliders start dragging (and say so, so the window captures the mouse).
@@ -2585,7 +3482,10 @@ fn click(id: MonitorId, x: f32, y: f32, button: Button) {
         Button::Right => crate::model::bar_widgets::Button::Right,
         Button::Middle => crate::model::bar_widgets::Button::Middle,
     };
-    if edge_input(id, x, y, b) {
+    // In a shell of its own what is painted there answers first; the empty band is still the zone's.
+    let own = state().settings.skin.own();
+    let own = own.then(|| hit_at(id, x, y)).flatten().filter(|h| *h != Hit::Inert);
+    if own.is_none() && edge_input(id, x, y, b) {
         return;
     }
     let Some(hit) = hit_at(id, x, y) else { return };
@@ -2600,13 +3500,24 @@ fn shift_down() -> bool {
 
 fn wheel(id: MonitorId, x: f32, y: f32, delta: i32) {
     use crate::model::bar_widgets::Button as B;
-    if edge_input(id, x, y, if delta > 0 { B::WheelUp } else { B::WheelDown }) {
+    let hit = hit_at(id, x, y);
+    let own = state().settings.skin.own();
+    let own = own && matches!(hit, Some(Hit::Level(..) | Hit::Slider(..) | Hit::Shelf(_) | Hit::Lasso(..)));
+    if !own && edge_input(id, x, y, if delta > 0 { B::WheelUp } else { B::WheelDown }) {
         return;
     }
-    let hit = hit_at(id, x, y);
     let up = delta > 0;
     use crate::model::actions::Action;
     use crate::model::events::BarSpot;
+    // On the bands of a shell of its own the wheel goes through the workspaces wherever nothing else turns.
+    let band = {
+        let st = state();
+        st.settings.skin.own() && st.mons.iter().any(|m| m.id == id && m.edges.iter().flatten().any(|e| e.contains(x, y)))
+    };
+    let hit = match hit {
+        Some(Hit::Inert | Hit::Clock | Hit::Logo | Hit::Tray(_) | Hit::Panel(_) | Hit::LauncherItem(_) | Hit::Away) | None if band => Some(Hit::Pill),
+        h => h,
+    };
     match hit {
         Some(Hit::Pill) | Some(Hit::Workspace(_)) | Some(Hit::Window { .. }) => {
             ask(id, BarSpot::Act(if up { Action::WorkspaceUp } else { Action::WorkspaceDown }));
@@ -2651,11 +3562,17 @@ fn act(id: MonitorId, hit: Hit, button: Button, x: f32, y: f32) {
     use crate::model::events::BarSpot;
     let now = now_ms();
     match (hit, button) {
-        (Hit::Logo, Button::Left) => toggle(Kind::Launcher),
-        (Hit::Power, Button::Left) => toggle(Kind::Session),
+        (Hit::Logo, Button::Left) => press_drawer(Kind::Launcher),
+        (Hit::Power, Button::Left) => press_drawer(Kind::Session),
         (Hit::Workspace(ws), Button::Left) => ask(id, BarSpot::Land { workspace: ws, window: None }),
         (Hit::Window { workspace, window }, Button::Left) => ask(id, BarSpot::Land { workspace, window: Some(window) }),
-        (Hit::Clock, Button::Left) => toggle(Kind::Dashboard),
+        (Hit::Clock, Button::Left) => press_drawer(Kind::Dashboard),
+        (Hit::Away, _) => close_all(),
+        (Hit::Night, Button::Left) => {
+            look::turn_night();
+            crate::shell::bar::turn_page();
+            repaint_all();
+        }
         (Hit::Panel(c), Button::Left) => panels::click(c),
         (Hit::Shelf(c), Button::Left) => shelf_ui::click(c),
         (Hit::Tab(t), Button::Left) => {
@@ -2692,10 +3609,13 @@ fn key(vk: u16) {
     }
     if launcher {
         let n = launcher_ui::count(&st);
+        let cols = st.settings.skin.launcher().1;
         let sel = st.launcher.selected;
         match vk {
-            v if v == VK_UP.0 => st.launcher.selected = sel.saturating_sub(1),
-            v if v == VK_DOWN.0 || v == VK_TAB.0 => st.launcher.selected = (sel + 1).min(n.saturating_sub(1)),
+            v if v == VK_UP.0 => st.launcher.selected = sel.checked_sub(cols).unwrap_or(sel % cols),
+            v if v == VK_DOWN.0 => st.launcher.selected = if sel + cols < n { sel + cols } else { sel },
+            v if v == VK_TAB.0 || (cols > 1 && v == VK_RIGHT.0) => st.launcher.selected = (sel + 1).min(n.saturating_sub(1)),
+            v if cols > 1 && v == VK_LEFT.0 => st.launcher.selected = sel.saturating_sub(1),
             v if v == VK_HOME.0 => st.launcher.selected = 0,
             v if v == VK_END.0 => st.launcher.selected = n.saturating_sub(1),
             v if v == VK_BACK.0 => {

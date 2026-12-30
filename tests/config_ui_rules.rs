@@ -1518,6 +1518,32 @@ fn an_exceptions_float_rows_are_the_rules_fields_and_anchor_greyed_until_edited(
     assert_eq!(*said.borrow(), vec![Intent::Edit("rule.floating-w", ruled(0, ruled(0, Value::Text("500".into()))))]);
 }
 
+/// Snapshots come whenever any window changes; a clicked field keeps its focus and its draft
+/// through them, in the rule and in an exception alike.
+#[test]
+fn a_clicked_float_field_keeps_the_keyboard_across_snapshots() {
+    let (ui, said) = window();
+    let mut pump = Pump::new(FLOATER);
+    show(&ui, &pump.snapshot());
+    ui.show().expect("shown on the testing backend");
+    let mut lost = Vec::new();
+    for label in ["Initial width", "Initial X", "Exception 1 Initial width", "Exception 1 Initial X"] {
+        let clicked = field(&ui, label);
+        press_at(&ui, &clicked);
+        release_at(&ui, &clicked);
+        for key in [slint::SharedString::from("7"), "5".into(), Key::Return.into()] {
+            pump.windows.push(open_window(r"C:\Apps\other.exe", "another window"));
+            show(&ui, &pump.snapshot());
+            ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+            ui.window().dispatch_event(WindowEvent::KeyReleased { text: key });
+        }
+        if !said.borrow_mut().drain(..).any(|i| format!("{i:?}").contains("75")) {
+            lost.push(label);
+        }
+    }
+    assert!(lost.is_empty(), "typed 75 and it was not heard in: {lost:?}");
+}
+
 #[test]
 fn an_exceptions_conditions_are_the_rules_cards_removed_and_added_in_the_sub_card() {
     let (ui, said) = window();

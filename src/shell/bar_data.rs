@@ -80,6 +80,7 @@ static WANTED_BAR: AtomicU32 = AtomicU32::new(0);
 static WANTED_PANEL: AtomicU32 = AtomicU32::new(0);
 /// What the Frame shell's bar and open drawers read (ADR 0009).
 static WANTED_FRAME: AtomicU32 = AtomicU32::new(0);
+static WANTED_EDGES: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -112,10 +113,59 @@ pub fn want_panel(groups: u32) {
     wanted_now();
 }
 
-/// What the Frame shell shows now; zero when it is off.
-pub fn want_frame(groups: u32) {
+/// What the Frame shell shows now; zero when it is off. `edges`: the part of it that always stands on the
+/// screen, on the bands; the rest is in drawers.
+pub fn want_frame(groups: u32, edges: u32) {
+    WANTED_EDGES.store(edges, Ordering::Relaxed);
     WANTED_FRAME.store(groups, Ordering::Relaxed);
     wanted_now();
+}
+
+/// How often a reading that is on no screen is taken: a drawer comes out with one, and [`watch`] has it read
+/// again as it does.
+pub(crate) const KEPT: Duration = Duration::from_secs(30);
+
+/// The groups shown by something that is out - a drawer, a panel, an empty desk's shell: ours, and
+/// [`crate::shell::sysinfo`]'s.
+static WATCHED: [AtomicU32; 2] = [AtomicU32::new(u32::MAX), AtomicU32::new(u32::MAX)];
+
+fn watched(g: Group) -> bool {
+    WATCHED[0].load(Ordering::Relaxed) & g as u32 != 0
+}
+
+/// [`crate::shell::sysinfo`]'s groups that are seen now.
+pub(crate) fn watched_sys() -> u32 {
+    WATCHED[1].load(Ordering::Relaxed)
+}
+
+/// **Which readings anyone can see**, told by the renderer each pass: `bars` of ours, `sys` of
+/// [`crate::shell::sysinfo`]'s. What comes out is fresh at once.
+pub(crate) fn watch(bars: u32, sys: u32) {
+    if bars & !WATCHED[0].swap(bars, Ordering::Relaxed) != 0 {
+        want_refresh();
+    }
+    if sys & !WATCHED[1].swap(sys, Ordering::Relaxed) != 0 {
+        crate::shell::sysinfo::poke();
+    }
+}
+
+fn seen(g: Group) -> bool {
+    watched(g) || standing(g)
+}
+
+/// Whether a reading is taken on this round of its collector: `asked` for, on a screen (`shown`), or
+/// [`KEPT`] old.
+pub(crate) fn due(asked: bool, shown: bool, read: &mut Option<Instant>) -> bool {
+    let due = asked || shown || read.is_none_or(|t| t.elapsed() >= KEPT);
+    if due {
+        *read = Some(Instant::now());
+    }
+    due
+}
+
+/// A reading that stands on a band or in an open panel, whatever drawers are in.
+fn standing(g: Group) -> bool {
+    (WANTED_BAR.load(Ordering::Relaxed) | WANTED_PANEL.load(Ordering::Relaxed) | WANTED_EDGES.load(Ordering::Relaxed)) & g as u32 != 0
 }
 
 fn wanted_now() {
@@ -169,6 +219,9 @@ static VOLUME: AtomicU32 = AtomicU32::new(NOTHING);
 static MIC: AtomicU32 = AtomicU32::new(NOTHING);
 
 pub fn command(c: Command) {
+    if frozen() {
+        return;
+    }
     start();
     // The hand's value is shown at once; the system's read-back follows it.
     match c {
@@ -207,6 +260,9 @@ pub enum Switch {
 
 /// Flips `s`: shown at once, written on a thread of its own, read back by the next poll.
 pub fn switch(s: Switch) {
+    if frozen() {
+        return;
+    }
     use crate::shell::sources as src;
     let mut on = false;
     update(|d| {
@@ -252,6 +308,7 @@ struct Worker {
     tx: Sender<Box<dyn FnOnce() + Send>>,
     busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     since: Option<Instant>,
+    read: Option<Instant>,
 }
 
 impl Worker {
@@ -259,11 +316,12 @@ impl Worker {
         let (tx, rx) = channel::<Box<dyn FnOnce() + Send>>();
         let _ = std::thread::Builder::new().name(format!("bar-data-{group:?}")).spawn(move || {
             crate::shell::sources::thread_init();
+            crate::shell::quiet_thread();
             while let Ok(job) = rx.recv() {
                 job();
             }
         });
-        Worker { group, tx, busy: Default::default(), since: None }
+        Worker { group, tx, busy: Default::default(), since: None, read: None }
     }
 
     /// Runs `job` unless the worker is still busy; a job that outlives [`TIMEOUT`] leaves
@@ -286,35 +344,66 @@ impl Worker {
 }
 
 /// Readings held still for the offscreen shots (`examples/bar_shots.rs`): the canvas's own
-/// numbers, and no collector overwriting them.
+/// numbers, no collector overwriting them, and no slider or wheel reaching the real hardware.
 static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn frozen() -> bool {
+    FROZEN.load(Ordering::Relaxed)
+}
 
 pub fn freeze(d: Data) {
     FROZEN.store(true, Ordering::Relaxed);
     *lock(&DATA) = Some(d);
 }
 
-/// Writes into the readings and repaints the bar and the panel if anything changed.
+/// What of the readings widgets of these kinds draw, the rest left out: the same twice, and their bands are
+/// the same picture.
+pub fn drawn(d: &Data, kinds: impl IntoIterator<Item = crate::model::bar_widgets::Kind>) -> Data {
+    use crate::model::bar_widgets::Kind as W;
+    let mut out = Data::default();
+    for k in kinds {
+        match k {
+            W::Media => out.media = d.media.clone(),
+            W::Sysmon => (out.cpu, out.ram, out.down) = (d.cpu, d.ram, d.down),
+            W::Keyboard => out.layout = d.layout.clone(),
+            W::QuickSettings | W::Status => {
+                (out.volume, out.battery, out.wifi, out.bluetooth, out.network) = (d.volume, d.battery, d.wifi, d.bluetooth, d.network.clone());
+                // That there is traffic is an icon's word; how much is not.
+                out.down = out.down.or(d.down.map(|_| 0.0));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Writes into the readings and repaints the bar and the panel if anything they show changed. `f` only
+/// writes: a source is read before, never in it - every painted frame waits for this lock, and a
+/// monitor asked for its brightness under it stopped the renderer for 60 ms every two seconds.
 pub(crate) fn update(f: impl FnOnce(&mut Data)) {
-    if FROZEN.load(Ordering::Relaxed) {
+    if frozen() {
         return;
     }
-    let changed = {
+    let (before, after) = {
         let mut d = lock(&DATA);
         let before = d.clone().unwrap_or_default();
         let mut after = before.clone();
         f(&mut after);
-        let changed = after != before;
-        *d = Some(after);
-        changed
+        *d = Some(after.clone());
+        (before, after)
     };
-    if changed {
-        crate::shell::bar::repaint_all();
-        crate::shell::frame::data_changed();
+    if after == before {
+        return;
     }
+    // A network's speed is another number at every reading: that painted every band of every monitor anew.
+    if WANTED_PANEL.load(Ordering::Relaxed) != 0 || crate::shell::bar::draws_apart(&before, &after) {
+        crate::shell::bar::repaint_all();
+    }
+    crate::shell::frame::data_changed();
 }
 
 fn collect(rx: Receiver<Job>) {
+    crate::shell::quiet_thread();
     use crate::shell::sources as s;
     let mut workers: Vec<Worker> = [Group::System, Group::Audio, Group::Radios, Group::Power, Group::Media, Group::Keyboard, Group::Brightness]
         .into_iter()
@@ -327,8 +416,9 @@ fn collect(rx: Receiver<Job>) {
         let job = if WANTED.load(Ordering::Relaxed) == 0 {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            rx.recv_timeout(period)
+            rx.recv_timeout(if workers.iter().any(|w| wanted(w.group) && seen(w.group)) { period } else { KEPT })
         };
+        let asked = matches!(job, Ok(Job::Poke));
         match job {
             Err(RecvTimeoutError::Disconnected) => return,
             Ok(Job::Command(c)) => {
@@ -364,7 +454,7 @@ fn collect(rx: Receiver<Job>) {
             Ok(Job::Poke) | Err(RecvTimeoutError::Timeout) => {}
         }
         for w in workers.iter_mut() {
-            if !wanted(w.group) {
+            if !wanted(w.group) || !due(asked, seen(w.group), &mut w.read) {
                 continue;
             }
             match w.group {
@@ -422,7 +512,13 @@ fn collect(rx: Receiver<Job>) {
                     },
                     |d| d.plan = None,
                 ),
-                Group::Media => w.run(|| update(|d| d.media = s::media()), |d| d.media = None),
+                Group::Media => w.run(
+                    || {
+                        let media = s::media();
+                        update(|d| d.media = media)
+                    },
+                    |d| d.media = None,
+                ),
                 Group::Keyboard => w.run(
                     || {
                         let (l, all) = (s::layout(), s::layouts());
@@ -435,7 +531,13 @@ fn collect(rx: Receiver<Job>) {
                 ),
                 // No read-back while a write waits: it would show a value already superseded.
                 Group::Brightness if BRIGHTNESS.load(Ordering::Acquire) != NOTHING => {}
-                Group::Brightness => w.run(|| update(|d| d.brightness = s::brightness()), |d| d.brightness = None),
+                Group::Brightness => w.run(
+                    || {
+                        let brightness = s::brightness();
+                        update(|d| d.brightness = brightness)
+                    },
+                    |d| d.brightness = None,
+                ),
             }
         }
     }
@@ -443,4 +545,34 @@ fn collect(rx: Receiver<Job>) {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_no_one_sees_is_taken_seldom_and_at_once_when_asked() {
+        let mut read = None;
+        assert!(due(false, false, &mut read), "the first one is taken: a drawer never comes out empty");
+        assert!(!due(false, false, &mut read), "and is good for a while in a closed drawer");
+        assert!(due(true, false, &mut read), "asked for - the drawer comes out");
+        assert!(due(false, true, &mut read) && due(false, true, &mut read), "on a screen: every round");
+        read = Instant::now().checked_sub(KEPT);
+        assert!(read.is_none() || due(false, false, &mut read));
+    }
+
+    #[test]
+    fn a_band_is_another_picture_only_when_something_on_it_changed() {
+        use crate::model::bar_widgets::Kind as W;
+        let a = Data { cpu: Some(7.0), down: Some(812.0), volume: Some((40, false)), brightness: Some(Some(50)), wifi: Some(Some(true)), ..Default::default() };
+        let b = Data { cpu: Some(9.0), down: Some(95_000.0), brightness: Some(Some(80)), ..a.clone() };
+        let same = |k: &[W]| drawn(&a, k.iter().copied()) == drawn(&b, k.iter().copied());
+        assert!(same(&[W::QuickSettings, W::Clock, W::Workspaces, W::Status]), "none of them draws a load, a speed or the brightness");
+        assert!(!same(&[W::QuickSettings, W::Sysmon]), "the loads are on the band");
+        let muted = Data { volume: Some((40, true)), ..a.clone() };
+        assert!(drawn(&a, [W::QuickSettings]) != drawn(&muted, [W::QuickSettings]), "a mute is seen on its icon");
+        let cut = Data { down: None, ..a.clone() };
+        assert!(drawn(&a, [W::Status]) != drawn(&cut, [W::Status]), "and that the cable went");
+    }
 }

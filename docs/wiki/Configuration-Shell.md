@@ -1,10 +1,11 @@
 # Configuration: Shell
 
-The shell is everything NiriWin draws along the screen edges: the bands, the rims, and the drawers that grow out of them. There is one shell and one look (Amber); there are no layouts.
+The shell is everything NiriWin draws along the screen edges: the bands, the rims, and the drawers that grow out of them. There is one shell, there are no layouts, and it can wear one of seven [skins](#skins).
 One section, `[shell]`, holds all of it. A file is written in this form; the old `[bar]` and `[frame]` sections are only read (see [Old files](#old-files)).
 
 ```toml
 [shell]
+skin = "amber"             # amber | glass | notch | drops | showcase | stickers | shade
 scale = 1.0
 dashboard = true           # a drawer's switch
 dashboard-edge = "top"     # the edge it comes out of
@@ -26,6 +27,55 @@ preset = "amber"
 
 The default shell is the top edge as a band with the default widgets, the other edges off, no fixed drawers. **Reset** in the settings window returns the shell to it.
 There are no layouts. An old file's `kind` (`bar`, `frame`, `custom`), `style` and `[shell.layouts.*]` are read once into the one form and never written back (see [Old files](#old-files)).
+
+## Skins
+
+`skin` chooses the shell. The first two stand on your edges and draw your widgets; the other five are shells of their own.
+
+| `skin` | What it is |
+|---|---|
+| `amber` | The plain shell (the default). |
+| `glass` | Your edges as floating capsules and panels of liquid glass: soft in the middle, a lens along the rim that bends the desktop under it, with one light running round. What moves behind a panel moves in it. On an empty workspace, a clock of glass over the wallpaper, with the weather, the music, the week and the load on drops below it. |
+| `notch` | One cut in the top edge that turns into the panel, the search, the volume, a message or the power verbs; capsules beside it, a dock of your most used programs below. |
+| `drops` | Tabs hang from the top edge. The volume, a message and the search come away from the middle one as a drop; rest the pointer on the left tab for the workspaces, on the middle one for the song. |
+| `showcase` | A bar below. On an empty workspace the desktop is seen through a cut shape among widgets, a shape to each workspace; the cut turns into the panel and the search field, and the volume runs round it. |
+| `stickers` | Loose stickers with an ink outline and a hard shadow; the panel is stuck on card by card. The moon turns the page to night, until the next start; before that it goes by the clock. |
+| `shade` | No bar: words over the wallpaper and a black island with the workspaces. A click at the top brings down a shade with the switches, a click on the line at the foot brings up the programs. |
+
+What `glass`, `showcase` and `shade` show on an empty workspace lies under every window: a floating, sticky or unmanaged window stands over it and is moved as usual. A workspace is empty when no column stands on it.
+
+**A shell of its own** (`notch` to `shade`) has its own bands, colours and arrangement: `[shell.tokens]` and the accent do nothing on it. What it shows is what the plain shell shows: the workspaces, the tray, the media session, the levels, the switches, the notifications, the weather. A tray icon's popout and the shelf open as drawers on its own bodies. The wheel over its own things goes through the workspaces.
+
+### Your edges in a shell of its own
+
+Each of the five keeps its own edges, widgets, zone bindings and drawers, in a table of its name with the same keys as `[shell]`. Amber and Glass share `[shell.top]` to `[shell.bottom]`.
+
+```toml
+[shell.notch.left]          # an edge Notch does not use itself
+state = "band"
+thickness = 60
+widgets = [ { kind = "tasks", zone = "center" } ]
+
+[shell.notch.top]           # its own band: your widgets stand between its things
+widgets = [ { kind = "sysmon", zone = "right" } ]
+
+[shell.notch]
+dashboard-edge = "left"     # out of an edge, instead of the shell's own form
+inactive-opacity = 90       # this shell's; any skin but amber takes it, glass too
+```
+
+- The settings window edits the shell that is on, and its preview shows that shell. **Reset** puts back that shell alone.
+- On the shell's own band the `left` zone is the first free stretch, `center` and `right` the last one. What does not fit goes into **+N** as everywhere. The band is never thinner than what is on it; `state = "off"` puts the shell's own things there away.
+- Drawers open in the shell's own form until you put one on an edge. Remove it from the edge and it goes back to that form; remove it again and it is off. Hover triggers work for a drawer on an edge.
+
+### What else follows the skin
+
+The focus ring, the insertion hint, the tab strips, the overview, the chord sheet, the key tips and the settings window are drawn in the look of the shell that is on, and each shell has its own [window opacity](./Configuration-Layout.md). The ring's thickness stays yours (Glass draws it as a tube of coloured glass, half as wide again: a thicker `ring` shows more of the glass). A shell of its own has its own colours for a floating and a sticky window's ring; Amber and Glass use yours.
+
+On `glass`, `shape`, `hairline`, `active`, `pill-radius`, `inactive-fill` and the ground colours of `[shell.tokens]` do nothing; your accent and sizes stay.
+
+Switch in the settings window (**Shell**), in the Actions panel, or with the action [`next-skin`](./Configuration-Key-Bindings.md#system). A choice made on the shell is saved at once, unless the settings window holds unsaved edits.
+With animations off nothing travels: what is asked for is there at once.
 
 ## Edges
 
@@ -184,7 +234,7 @@ These keys sit directly in `[shell]`:
 
 ## Drawers
 
-Each drawer has a switch and an edge: `<drawer> = true` and `<drawer>-edge = "top"`.
+Each drawer has a switch and an edge: `<drawer> = true` and `<drawer>-edge = "top"`. Switched off, it no longer comes by itself or by a key; a button of the shell that stands for it (a search field, a clock) still opens it.
 Drawers: `dashboard` (top), `launcher` (bottom), `session` (right), `osd` (right), `notifications` (right), `utilities` (bottom); the edge is where it comes out unless the file says.
 A drawer also has a zone on its edge: `<drawer>-zone = "left" | "center" | "right"` (default `center`, so Utilities and Notifications are centred). A drawer a widget opens aligns to that widget instead.
 By default no drawer is fixed: only a `true` in the file (or placing it on the monitor mock in the settings window) turns one on.

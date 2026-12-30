@@ -78,6 +78,11 @@ pub fn request_resync() {
     crate::shell::overlay::wake();
 }
 
+/// Whether [`take_resync_request`] has one to take.
+pub fn resync_asked() -> bool {
+    RESYNC.load(Ordering::Relaxed) != 0
+}
+
 /// **Every environment change is a resync, never an exit** (spec, "Lifecycle, watchdog,
 /// rescue"). What the pump should say in the log about why it is resyncing, and `None`
 /// when nobody asked. Reading takes the request.
@@ -362,6 +367,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         | WM_SETTINGCHANGE
         | WM_POWERBROADCAST
         | WM_WTSSESSION_CHANGE => {
+            crate::shell::monitors::forget();
             RESYNC.store(msg, Ordering::Relaxed);
             DefWindowProcW(hwnd, msg, w, l)
         }

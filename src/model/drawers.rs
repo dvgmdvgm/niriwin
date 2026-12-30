@@ -152,6 +152,12 @@ pub struct Drawers {
     wait: Option<Wait>,
     /// The drawers past the popout, in [`KINDS`] order.
     more: [Drawer; 10],
+    /// Nothing opens because the pointer rests on an edge: a shell of its own is asked (ADR 0020), but for a
+    /// drawer the user stood on an edge there (ADR 0022).
+    pub asked_only: bool,
+    placed: [bool; 16],
+    /// How drawers come out and go back, when the skin says so; `None`: the shell's curves.
+    pub motions: Option<(Motion, Motion)>,
     scale: f64,
 }
 
@@ -195,6 +201,9 @@ impl Drawers {
             ranges: [None; 16],
             wait: None,
             more: [d; 10],
+            asked_only: false,
+            placed: [false; 16],
+            motions: None,
             scale: anim_scale,
         }
     }
@@ -258,9 +267,10 @@ impl Drawers {
                 self.close(o, now);
             }
         }
+        let out = self.motions.map_or(M_DEFAULT_SPATIAL, |m| m.0);
         let d = self.get_mut(k);
         d.why = Some(why);
-        d.shown.go_with(1.0, M_DEFAULT_SPATIAL, now);
+        d.shown.go_with(1.0, out, now);
     }
 
     /// **The pointer is over an edge** (`None`: over none), on a widget's slot or on its empty
@@ -278,7 +288,7 @@ impl Drawers {
     fn hover_edge_if(&mut self, over: Option<Side>, on_widget: bool, now: f64, moved_only: bool) {
         let side = over.filter(|_| !on_widget);
         let hover = [Kind::Dashboard, Kind::Osd, Kind::Utilities].into_iter();
-        let by = |k: &Kind| Some(self.edges[index(*k)]) == side && (!moved_only || self.hovers_by_edge(*k)) && self.in_trigger(*k);
+        let by = |k: &Kind| Some(self.edges[index(*k)]) == side && (!moved_only || self.hovers_by_edge(*k)) && self.in_trigger(*k) && self.hovers(*k);
         match hover.filter(by).find(|k| !self.get(*k).is_open()) {
             Some(k) => {
                 if self.held(Waiter::Drawer(k), self.delays[index(k)].unwrap_or(self.hover_delay), now) {
@@ -374,6 +384,7 @@ impl Drawers {
         for (k, d) in crate::model::shell_config::DRAWERS_KINDS.iter().zip(&s.drawers) {
             self.set_edge(*k, d.edge);
             self.zones[index(*k)] = d.zone;
+            self.placed[index(*k)] = d.on && !d.own;
             self.triggers[index(*k)] = d.trigger;
             self.areas[index(*k)] = (d.trigger_area.0 as f32, d.trigger_area.1 as f32);
             self.delays[index(*k)] = d.hover_delay;
@@ -383,6 +394,11 @@ impl Drawers {
         }
         self.hover_delay = s.hover_delay;
         self.by_edge = true;
+    }
+
+    /// Whether resting on its edge opens `k` at all.
+    fn hovers(&self, k: Kind) -> bool {
+        !self.asked_only || self.placed[index(k)]
     }
 
     /// The zone of its edge `k` comes out of.
@@ -403,9 +419,10 @@ impl Drawers {
     /// Close a drawer. caelestia's bar hides on the emphasized curve; drawers slide back on
     /// the same spatial curve they came out on.
     pub fn close(&mut self, k: Kind, now: f64) {
+        let own: Motion = if k == Kind::Popout { M_EMPHASIZED } else { M_DEFAULT_SPATIAL };
+        let m = self.motions.map_or(own, |m| m.1);
         let d = self.get_mut(k);
         d.why = None;
-        let m: Motion = if k == Kind::Popout { M_EMPHASIZED } else { M_DEFAULT_SPATIAL };
         d.shown.go_with(0.0, m, now);
     }
 
@@ -423,6 +440,14 @@ impl Drawers {
             }
             self.open(k, Why::Asked { visited: false }, now);
         }
+    }
+
+    /// [`toggle`](Self::toggle) by a press on a button that is drawn: a switch that is off keeps a drawer
+    /// from coming by itself or by a key, never from a hand that points at it.
+    pub fn press(&mut self, k: Kind, now: f64) {
+        let switches = std::mem::replace(&mut self.enabled, [true; 6]);
+        self.toggle(k, now);
+        self.enabled = switches;
     }
 
     /// Esc, or a click outside every drawer: everything asked for goes back.
@@ -463,7 +488,7 @@ impl Drawers {
         let over_util = over_util_edge || (self.utilities.shown.target() > 0.0 && inside(&z.utilities, z.slack)) || self.on_edge(Kind::Utilities);
         self.hover_rule(Kind::Utilities, over_util_edge, over_util, now);
         // A key-opened drawer the pointer has visited closes when the pointer leaves it.
-        if let Some(Why::Asked { visited }) = self.dashboard.why {
+        if let Some(Why::Asked { visited }) = self.dashboard.why.filter(|_| self.hovers(Kind::Dashboard)) {
             if over_dash && !visited {
                 self.dashboard.why = Some(Why::Asked { visited: true });
             } else if !over_dash && visited {
@@ -473,6 +498,9 @@ impl Drawers {
     }
 
     fn hover_rule(&mut self, k: Kind, edge: bool, over: bool, now: f64) {
+        if !self.hovers(k) {
+            return;
+        }
         match self.get(k).why {
             None if edge => self.open(k, Why::Hover, now),
             Some(Why::Hover) if !over => self.close(k, now),

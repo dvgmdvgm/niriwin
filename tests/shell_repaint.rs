@@ -108,7 +108,7 @@ fn a_window_thumbnail_no_frame_asks_for_goes_with_the_next_frame() {
     }
     thumb::want(monitor, dest, source, Box2 { l: 0.0, t: 0.0, r: 100.0, b: 80.0 });
     assert_eq!(thumb::count(monitor), 1, "the thumbnail is up");
-    frame::paint(&gpu, &surface, monitor);
+    frame::paint(&gpu, &surface, None, monitor);
     frame::set_hosting(false);
     assert_eq!(thumb::count(monitor), 0, "a frame that does not ask for it takes it down");
 }
@@ -122,4 +122,12 @@ fn live_surface_window(w: i32, h: i32) -> isize {
         let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), gpu_class, w!("s"), WS_POPUP | WS_VISIBLE, 0, 0, w, h, None, None, None, None).unwrap();
         hwnd.0 as isize
     }
+}
+
+#[test]
+fn a_rectangle_inside_another_is_neither_cleared_nor_presented_by_itself() {
+    let inside = Box2::new(10.0, 4.0, 60.0, 20.0);
+    let beside = Box2::new(0.0, 40.0, 60.0, 90.0);
+    let mut fp = Footprints::default();
+    assert_eq!(fp.done(vec![inside, BAND, beside, BAND]), vec![BAND, beside], "the same one twice is once");
 }

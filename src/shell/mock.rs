@@ -99,7 +99,7 @@ fn paint_all(kit: &Kit, r: &Request) -> Result<(Vec<u8>, Option<crate::model::fr
                 Some((w, h, px)) => kit.image([0.0, 0.0, r.w as f32, r.h as f32], None, 1.0, "mock-wallpaper", *w as i32, *h as i32, px),
                 None => kit.fill_rect(0.0, 0.0, r.w as f32, r.h as f32, 0x1C2036, 1.0),
             }
-            (drawer, hits) = crate::shell::frame::paint_draft(kit, r.shell.clone(), r.w as i32, r.h as i32, scale, r.outline, r.show_open);
+            (drawer, hits) = crate::shell::frame::paint_draft(kit, r.config.frame.skin, r.target == Target::Shell, r.shell.clone(), r.w as i32, r.h as i32, scale, r.outline, r.show_open);
         })
     })?;
     Ok((px, drawer, hits))

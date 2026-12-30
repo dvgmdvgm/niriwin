@@ -134,6 +134,9 @@ pub struct PresetView {
 pub enum Intent {
     /// One key's new value, through the one edit door ([`settings::edit`]).
     Edit(&'static str, Value),
+    /// One key chosen on the shell itself (a chord, a panel's button), where there is no Save to press:
+    /// written to the file at once - unless the window holds unsaved edits, which it then joins.
+    Keep(&'static str, Value),
     /// Several keys in one edit (a Shell tile writes two): one effect, so one snapshot and one undo step.
     EditAll(Vec<(&'static str, Value)>),
     /// A preset tile pressed: its axis is written and the old values stashed for Revert.
@@ -185,7 +188,7 @@ pub enum Intent {
     /// [`Intent::StartPickInto`] pressed and held, as [`Intent::HoldPick`] is [`Intent::StartPick`].
     HoldPickInto(usize),
     /// An exception's `from a window` (rule `.0`, exception `.1`): the release appends the
-    /// window's whole title to that exception, never the program or class (the parent's).
+    /// window's class and whole title to that exception, never the program (the parent's).
     StartPickIntoException(usize, usize),
     /// [`Intent::StartPickIntoException`] pressed and held, as [`Intent::HoldPickInto`] is [`Intent::StartPickInto`].
     HoldPickIntoException(usize, usize),
@@ -288,7 +291,7 @@ pub struct Session {
     held: bool,
     /// ...armed from this rule's panel: its release appends to the rule instead of showing the card.
     into: Option<usize>,
-    /// ...and, with `into`, this one of its exceptions: the release appends the title only.
+    /// ...and, with `into`, this one of its exceptions: the release appends the class and the title.
     into_exception: Option<usize>,
     /// The window the card is about, until the card makes way.
     report: Option<Identity>,
@@ -334,6 +337,12 @@ impl Session {
                 _ => Effect::default(),
             },
             Intent::Edit(id, value) => Effect { changed: self.edit(cfg, id, value), ..Effect::default() },
+            Intent::Keep(id, value) => {
+                let clean = self.dirty.count() == 0;
+                let changed = self.edit(cfg, id, value);
+                let kept = if clean && changed { self.apply(cfg, &Intent::Apply) } else { Effect::default() };
+                Effect { changed, ..kept }
+            }
             Intent::EditAll(edits) => {
                 let mut changed = false;
                 for (id, value) in edits {
@@ -457,7 +466,7 @@ impl Session {
                 }
                 (true, Some(id)) => match self.into.take() {
                     Some(at) => match self.into_exception.take() {
-                        Some(exception) => self.append_title(cfg, at, exception, id.clone()),
+                        Some(exception) => self.append_to_exception(cfg, at, exception, id.clone()),
                         None => self.append_pick(cfg, at, id.clone()),
                     },
                     None => {
@@ -629,16 +638,18 @@ impl Session {
         Effect { changed, ..Effect::default() }
     }
 
-    /// **A pick released over a window, armed from an exception's sub-card**: only the window's
-    /// whole title is appended, as `title contains` - the program and class are the parent's.
-    fn append_title(&mut self, cfg: &mut Config, at: usize, exception: usize, id: Identity) -> Effect {
-        let Some(rule) = cfg.rules.get(at).and_then(|r| r.exceptions.get(exception)) else {
+    /// **A pick released over a window, armed from an exception's sub-card**: the window's
+    /// class and whole title are appended, minus what the parent already asks for - the program is
+    /// the parent's.
+    fn append_to_exception(&mut self, cfg: &mut Config, at: usize, exception: usize, id: Identity) -> Effect {
+        let Some((parent, rule)) = cfg.rules.get(at).and_then(|r| Some((r, r.exceptions.get(exception)?))) else {
             return Effect::default();
         };
-        let rows: Vec<_> = rule_editor::appended_conditions(&rule.criteria, &id, true).into_iter().filter(|(f, ..)| *f == Field::Title).collect();
+        let has = [parent.criteria.as_slice(), rule.criteria.as_slice()].concat();
+        let rows: Vec<_> = rule_editor::appended_conditions(&has, &id, true).into_iter().filter(|(f, ..)| *f != Field::Exe).collect();
         if rows.is_empty() {
-            self.pick_note = Some(match id.title.is_some() {
-                true => "The exception already has that title.".into(),
+            self.pick_note = Some(match id.class.is_some() || id.title.is_some() {
+                true => "The exception or its rule already has that class and title.".into(),
                 false => "Nothing could be read from that window.".into(),
             });
             return Effect::default();

@@ -715,7 +715,7 @@ pub struct CameraMove {
 impl CameraMove {
     /// `tuning` `None` is overview motion off: the move is over before it starts.
     pub fn new(from: Camera, to: Camera, fade_from: f32, fade_to: f32, tuning: Option<(f32, f32)>) -> Self {
-        let mut progress = crate::model::spring::Spring::new([0.0], [1000.0], tuning.unwrap_or_default());
+        let mut progress = crate::model::spring::Spring::launched([0.0], [1000.0], tuning.unwrap_or_default());
         if tuning.is_none() {
             progress.snap([1000.0]);
         }

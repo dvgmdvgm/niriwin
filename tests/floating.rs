@@ -1379,6 +1379,60 @@ fn a_fullscreen_window_that_snaps_back_is_sent_back_and_never_struck() {
     assert!(in_strip(&b, 2), "still a column");
 }
 
+/// CS2, 2026-12-26: born over its monitor, tiled beside the view, it put itself back
+/// three times in 220 ms and was given up to the layer.
+fn fights_back(b: &mut Bench, own: Rect) {
+    b.observe_frame(game(9), ONE, MON, SETTLED + 1);
+    assert!(in_strip(b, 9));
+    // Past the grace; the shell's own checks and its observations both report it.
+    for at in [600, 700, 800, 900, 1_000] {
+        b.feed(DomainEvent::WindowMoved { id: WindowId(9), frame: own, at_ms: SETTLED + at });
+        assert!(in_strip(b, 9), "a check at {at} ms");
+    }
+    for at in [1_100, 1_200, 1_300, 1_400] {
+        let frame = match b.target(9) {
+            Target::MoveAndSize(r) => r,
+            Target::MoveOnly { x, y } => Rect::new(x, y, own.w, own.h),
+        };
+        b.observe_frame(game(9), frame, MON, SETTLED + at);
+        assert!(in_strip(b, 9), "at its target at {at} ms");
+        for more in [10, 20, 30, 40] {
+            b.observe_frame(game(9), own, MON, SETTLED + at + more);
+            assert!(in_strip(b, 9), "observed at {} ms", at + more);
+        }
+    }
+}
+
+#[test]
+fn a_window_born_fullscreen_that_snaps_back_stays_a_column() {
+    fights_back(&mut ruled("open-on-workspace-slot = 1"), ONE);
+}
+
+#[test]
+fn a_window_born_fullscreen_that_returns_to_an_old_place_stays_a_column() {
+    // The 14:46 launch: back to the place it had been parked at, at our own size.
+    fights_back(&mut ruled("open-on-workspace-slot = 1"), Rect::new(-2536.0, 50.0, 2528.0, 1340.0));
+}
+
+#[test]
+fn a_rule_that_tiles_a_window_outranks_the_three_strikes() {
+    let mut b = ruled("floating = false");
+    let framed = || {
+        let mut a = game(9);
+        a.style = WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX;
+        a
+    };
+    let own = Rect::new(1234.0, 567.0, 800.0, 600.0);
+    for at in [1, 600, 700, 800, 900] {
+        b.observe_frame(framed(), own, MON, SETTLED + at);
+        assert!(in_strip(&b, 9), "at {at} ms");
+    }
+    // The person still outranks the rule.
+    b.focus(9, SETTLED + 1_000);
+    b.press(Action::ToggleWindowFloating, SETTLED + 1_001);
+    assert!(!in_strip(&b, 9));
+}
+
 #[test]
 fn a_window_that_is_not_fullscreen_still_floats_after_three_strikes() {
     let mut b = fullscreen_bench();
