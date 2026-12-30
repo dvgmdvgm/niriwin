@@ -8,9 +8,14 @@
 
 Administrator rights are not needed and not asked for.
 
+## Installing
+
+Download the zip from the [latest release](https://github.com/dvgmdvgm/niriwin/releases/latest), unzip it anywhere and run `niriwin.exe`. There is no installer.
+The exe is not code-signed yet, so SmartScreen may warn you once: More info, then Run anyway.
+
 ## Building
 
-NiriWin has no installer or release builds yet. Build it with a Rust toolchain and the MSVC linker, **from PowerShell or cmd**: in Git Bash the GNU `link` shadows MSVC's `link.exe`.
+To build it yourself, use a Rust toolchain and the MSVC linker, **from PowerShell or cmd**: in Git Bash the GNU `link` shadows MSVC's `link.exe`.
 
 ```powershell
 cargo build --release
@@ -62,7 +67,7 @@ Hold Win (or Win+Shift, or Ctrl+Win) for a moment and the [chord sheet](./KeyTip
 The full list is in [Key Bindings](./Configuration-Key-Bindings.md).
 
 These chords are taken away from applications while NiriWin runs; `Win+Left` no longer means Back in a browser, for example.
-You can rebind any of them, move the whole scheme to Win, or hand the keys back to one program with a [window rule](./Configuration-Window-Rules.md) (`inhibit-binds = true`).
+You can rebind any of them, [move the scheme to Alt](./Configuration-Key-Bindings.md#using-alt-instead-of-win), or hand the keys back to one program with a [window rule](./Configuration-Window-Rules.md) (`inhibit-binds = true`).
 
 With the mouse, hold **Win** and:
 

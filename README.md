@@ -8,7 +8,7 @@
     <a href="docs/wiki/Getting-Started.md">Getting Started</a> | <a href="docs/wiki/Configuration-Introduction.md">Configuration</a> | <a href="docs/wiki/_Sidebar.md">Wiki</a> | <a href="#support">Support</a>
 </p>
 
-[![Moving focus along the strip](docs/media/01-strip.gif)](docs/media/01-strip.mp4)
+[![Snapping squeezes every window; NiriWin puts them on an endless strip](docs/media/00-how.gif)](docs/media/00-how.mp4)
 
 ## About
 
@@ -29,7 +29,17 @@ It is one statically linked `niriwin.exe`.
 Everything it keeps lives in a `data\` folder next to the exe; it writes nothing to the registry or to your user profile.
 Delete the folder and every trace is gone.
 
+## Seven shells
+
+The bars and panels along the screen edges wear one of seven [skins](docs/wiki/Configuration-Shell.md#skins), and the focus ring, tab strips, overview and settings window follow it.
+
+[![Six of the seven shells](docs/media/16-shells.jpg)](docs/media/16-shells.mp4)
+
+<sub>Drawn by NiriWin's own renderer over stand-in windows and sample readings.</sub>
+
 ## In action
+
+[![Moving focus along the strip](docs/media/01-strip.gif)](docs/media/01-strip.mp4)
 
 | | |
 |---|---|
@@ -47,6 +57,7 @@ More clips on the wiki pages for each feature.
 - [Tabbed columns](docs/wiki/Tabs.md) with a tab strip above the column
 - A [floating layer](docs/wiki/Floating-Windows.md) per monitor, with pinned (always-on-top) and sticky windows
 - [Overview](docs/wiki/Overview.md): every workspace of every monitor on one zoomable canvas, with drag and drop
+- Seven [shells](docs/wiki/Configuration-Shell.md#skins) with a launcher, a dashboard, a volume display and notifications, switched live
 - A [top bar](docs/wiki/Top-Bar.md) on every monitor: workspace pills with program icons, floating windows, a clock
 - Built for [multiple monitors](docs/wiki/Monitors.md), mixed DPI included; monitors are recognised by their EDID, so workspaces follow the screen after sleep or a re-plug
 - [Window rules](docs/wiki/Configuration-Window-Rules.md): open on a workspace or monitor, float, stick, tab together, keep the keyboard for a game
@@ -92,7 +103,7 @@ cargo build --release
 ```
 
 `build.bat` does the same build, offers to stop a running NiriWin first, then copies the exe to `dist\` and runs it from there.
-The default bindings use Alt: `Win+Left`/`Win+Right` to move between columns, `Win+Up`/`Win+Down` between workspaces, `Win+A` for the overview.
+The default bindings use Win: `Win+Left`/`Win+Right` to move between columns, `Win+Up`/`Win+Down` between workspaces, `Win+A` for the overview.
 Hold Win for a moment to see them all.
 Read [Getting Started](docs/wiki/Getting-Started.md) next.
 
@@ -114,6 +125,10 @@ See [Developing NiriWin](docs/wiki/Development-Developing-NiriWin.md) for buildi
 
 NiriWin is a reimplementation of the ideas of [niri](https://github.com/niri-wm/niri) for Windows; its names for actions, config keys and defaults follow niri wherever Windows lets them.
 niri, in turn, is inspired by [PaperWM](https://github.com/paperwm/PaperWM).
+
+The shells owe their ideas to people who make Linux desktops beautiful.
+The plain shell's frame, drawers and motion follow [caelestia](https://github.com/caelestia-dots/shell).
+Notch was inspired by [Ambxst](https://github.com/Axenide/Ambxst), Drops by [mel-edo's awesome-setup](https://github.com/mel-edo/awesome-setup), Showcase by [end4-pC](https://github.com/pctrade/end4-pC), Stickers by [Bruteon](https://github.com/Darkkal44/Bruteon) and Shade by [NAnDoroid](https://github.com/na-ive/nandoroid-shell).
 
 ## Tile Scrollably Elsewhere
 
