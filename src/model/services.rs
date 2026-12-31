@@ -28,12 +28,12 @@ pub fn wanted(s: &ShellSettings, win_opens_launcher: bool) -> Services {
     let launcher = drawer(D::Launcher);
     Services {
         tray: w(W::Tray),
-        sysdata: w(W::Status) || w(W::QuickSettings) || w(W::Sysmon) || drawer(D::Dashboard),
-        media_art: w(W::Media) || drawer(D::Dashboard),
+        sysdata: s.desk || w(W::Weather) || w(W::Status) || w(W::QuickSettings) || w(W::Sysmon) || drawer(D::Dashboard),
+        media_art: s.desk || w(W::Media) || drawer(D::Dashboard),
         focus_title: w(W::FocusedTitle),
         apps: launcher,
         win_tap: launcher && win_opens_launcher,
         radios: w(W::QuickSettings) || drawer(D::Utilities),
-        visualiser: w(W::Media) || drawer(D::Dashboard),
+        visualiser: s.desk || w(W::Media) || drawer(D::Dashboard),
     }
 }

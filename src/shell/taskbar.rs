@@ -429,7 +429,7 @@ pub fn follow_work(monitors: &[crate::shell::monitors::MonitorInfo]) -> bool {
         .map(|m| {
             let b = m.bounds;
             let mon = crate::model::shell_layout::Monitor { ui_scale, ..crate::model::shell_layout::Monitor::new((b.right - b.left) as f32, (b.bottom - b.top) as f32, m.dpi as f32 / 96.0) };
-            let r = crate::model::shell_layout::layout(&s, &mon).reserve.map(|v| v.round() as i32);
+            let r = crate::model::shell_layout::reserved(&s, &mon).map(|v| v.round() as i32);
             (b, RECT { left: b.left + r[1], top: b.top + r[0], right: b.right - r[2], bottom: b.bottom - r[3] })
         })
         .collect();

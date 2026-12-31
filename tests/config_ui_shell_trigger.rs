@@ -24,6 +24,7 @@ fn window() -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(6);
+    ui.set_studio(true);
     (ui, said)
 }
 
@@ -101,11 +102,14 @@ fn dragging_an_area_handle_and_typing_a_value_send_the_same_edit() {
 fn the_shells_hover_delay_and_a_drawers_override_send_their_edits() {
     let mut cfg = Config::default();
     let (ui, said, _) = selected(&mut cfg);
+    find(&ui, "Drawer hover delay", AccessibleRole::TextInput).set_accessible_value("80");
+    assert_eq!(said.borrow().last(), Some(&Intent::Edit("shell.dashboard-hover-delay", Value::Text("80".into()))));
+    // The shell's own is a behaviour of the whole, on the page.
+    ui.set_studio(false);
+    ui.set_shell_part(2);
     assert_eq!(find(&ui, "Hover delay", AccessibleRole::TextInput).accessible_value().as_deref(), Some("150"));
     find(&ui, "Hover delay", AccessibleRole::TextInput).set_accessible_value("200");
     assert_eq!(said.borrow().last(), Some(&Intent::Edit("shell.hover-delay", Value::Text("200".into()))));
-    find(&ui, "Drawer hover delay", AccessibleRole::TextInput).set_accessible_value("80");
-    assert_eq!(said.borrow().last(), Some(&Intent::Edit("shell.dashboard-hover-delay", Value::Text("80".into()))));
 }
 
 #[test]

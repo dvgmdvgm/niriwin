@@ -24,6 +24,7 @@ fn window() -> ConfigWindow {
     ui.window().set_size(slint::LogicalSize::new(1100.0, 9000.0));
     wire(&ui, |_: Intent| {});
     ui.set_tab(6);
+    ui.set_studio(true);
     ui
 }
 
@@ -90,6 +91,7 @@ fn hovering_a_slot_row_lights_its_mouse_button() {
     let cfg = Config::default();
     showing(&ui, &cfg);
     ui.invoke_widget_pick(0);
+    ui.set_facet(1);
     let lit = |ui: &ConfigWindow, name: &str| {
         ElementHandle::find_by_accessible_label(ui, name).any(|e| e.accessible_value().as_deref() == Some("lit"))
     };

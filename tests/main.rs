@@ -39,6 +39,8 @@ mod action_verbs;
 mod action_vocabulary;
 mod animation;
 mod appbars;
+mod auto_hide;
+mod auto_hide_frames;
 mod bar_config;
 mod bar_drawers;
 mod bar_edges;

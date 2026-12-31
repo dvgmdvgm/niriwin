@@ -25,6 +25,7 @@ fn window() -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(6);
+    ui.set_studio(true);
     (ui, said)
 }
 
@@ -54,7 +55,7 @@ fn options(ui: &ConfigWindow) -> Vec<String> {
 #[test]
 fn the_empty_right_zone_of_the_top_band_shows_its_bindings_with_the_volume_defaults() {
     let (ui, _) = click_top_right(EdgeState::Band);
-    assert_eq!(ui.get_zone_title().as_str(), "Top · right");
+    assert_eq!(ui.get_zone_title().as_str(), "Top edge · right");
     let (opts, rows) = (options(&ui), ui.get_zone_rows());
     assert_eq!(rows.row_count(), 5);
     let up = rows.row_data(3).unwrap();
@@ -86,7 +87,7 @@ fn middle_bound_to_toggle_mute_is_a_zone_edit_and_reset_puts_the_default_back() 
 #[test]
 fn a_rims_zone_is_selectable_the_same_way() {
     let (ui, _) = click_top_right(EdgeState::Rim);
-    assert_eq!(ui.get_zone_title().as_str(), "Top · right");
+    assert_eq!(ui.get_zone_title().as_str(), "Top edge · right");
 }
 
 #[test]
@@ -98,5 +99,5 @@ fn a_zone_is_selected_by_its_accessible_default_action_too() {
     show(&ui, &Session::new(&cfg).snapshot(&cfg));
     let zone = ElementHandle::find_by_accessible_label(&ui, "Top edge right zone").find(|e| e.accessible_role() == Some(AccessibleRole::Button)).expect("a zone button");
     zone.invoke_accessible_default_action();
-    assert_eq!(ui.get_zone_title().as_str(), "Top · right");
+    assert_eq!(ui.get_zone_title().as_str(), "Top edge · right");
 }

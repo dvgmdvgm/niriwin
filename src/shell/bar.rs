@@ -102,6 +102,13 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 fn top_thickness(cfg: &Config) -> u32 {
     cfg.worn().top_thickness()
 }
+/// [`top_thickness`] as windows are kept out of it: none when the edge hides itself.
+fn top_reserved(cfg: &Config) -> u32 {
+    let shell = cfg.worn();
+    if shell.edge(crate::model::shell_config::Side::Top).hides() { 0 } else { shell.top_thickness() }
+}
+/// The thickness of a top edge that hides itself, logical px; 0: it stays, where the shell answered.
+static HIDDEN: AtomicU32 = AtomicU32::new(0);
 /// Every colour below is kept in the order a person writes it, `0x00RRGGBB` - the new
 /// renderer's own order (`crate::shell::paint::Kit`), and there is no Win32 brush left on
 /// this surface to keep a second, transposed copy for (ticket 19).
@@ -183,6 +190,7 @@ struct Bar {
     hwnd: isize,
     /// The monitor's corner on the screen; the band's own is where the shell answered.
     corner: (i32, i32),
+    width: i32,
     /// This monitor's effective DPI, as last placed - the scale the two DIP constants
     /// the shell's own metrics do not derive (the pill's radius, the accent stripe) are
     /// converted by. Everything else on the bar is derived from the edge's thickness in device
@@ -260,7 +268,7 @@ static SYNCED: AtomicBool = AtomicBool::new(false);
 /// the model's `overview_area` is the same rectangle before its margin.
 pub fn below(bounds: (i32, i32, i32, i32), scale: f64) -> (i32, i32, i32, i32) {
     let bar = if ENABLED.load(Ordering::Relaxed) {
-        ((lock(&CONFIG).as_ref().map_or(32, top_thickness) as f64 * scale).round() as i32).clamp(0, bounds.3 / 4)
+        ((lock(&CONFIG).as_ref().map_or(32, top_reserved) as f64 * scale).round() as i32).clamp(0, bounds.3 / 4)
     } else {
         0
     };
@@ -275,13 +283,16 @@ pub fn configure(cfg: &Config) {
     let shell = cfg.worn();
     let top = shell.edge(Side::Top);
     let enabled = top.state.is_on();
-    let height = top_thickness(cfg);
+    let height = top_reserved(cfg);
     // The Bar layout's edges are drawn in the monitor's window pair, which exists while any of
     // them is on; whether it does is the frame's to keep, told here before any `sync` asks.
     crate::shell::frame::set_hosting(SIDES.iter().any(|s| shell.edge(*s).state.is_on()));
+    let g = cfg.margin;
+    crate::shell::frame::set_hiding(shell.edges.iter().any(|e| e.hides()), [g.left, g.right, g.top, g.bottom].iter().all(|m| *m <= 0.0));
     // The two keys that are a **reservation** rather than a picture, and whether either
     // of them actually moved (ticket 41).
-    let was_h = lock(&CONFIG).as_ref().map_or(32, top_thickness);
+    let was_h = lock(&CONFIG).as_ref().map_or(32, top_reserved);
+    HIDDEN.store(if top.hides() { top_thickness(cfg) } else { 0 }, Ordering::Relaxed);
     let was_on = ENABLED.swap(enabled, Ordering::Relaxed);
     let reserved = was_on != enabled || was_h != height;
     let colours = apply_tokens(cfg);
@@ -413,13 +424,9 @@ pub fn repaint_all() {
     }
 }
 
-/// Whether the bands look different with `b` than with `a`. A shell of its own draws the readings its own way:
-/// any of them counts.
+/// Whether the bands look different with `b` than with `a`.
 pub(crate) fn draws_apart(a: &crate::shell::bar_data::Data, b: &crate::shell::bar_data::Data) -> bool {
     let Some(cfg) = lock(&CONFIG).clone() else { return true };
-    if cfg.frame.skin.own() {
-        return true;
-    }
     let shell = cfg.worn();
     let edges = crate::model::shell_config::SIDES.into_iter().map(|s| shell.edge(s)).filter(|e| e.state.is_on());
     let kinds: Vec<WKind> = edges.flat_map(|e| &e.widgets).filter(|w| w.enabled).map(|w| w.kind).collect();
@@ -736,16 +743,13 @@ fn own_click(monitor: MonitorId, slot: &crate::model::shell_slots::Slot, x: f32,
     if !slot.more.is_empty() {
         return crate::shell::frame::open_overflow(monitor, slot);
     }
-    let Some(w) = widget(slot.index) else { return };
     if let Some(panel) = crate::model::shell_pointer::panel_under(slot, x, y) {
         // The drawer comes out of the widget's edge, placed by its zone and span (the monitor's pixels).
         crate::shell::bar_panel::toggle(monitor, slot.index, panel, slot.side, slot.zone, (slot.at.l, slot.at.r), "");
-    } else if w.kind == WKind::Custom {
+    } else {
+        // What the same widget does on any other edge: a custom button's command, the launcher, the dashboard.
         crate::shell::bar_panel::close();
-        let ok = crate::shell::sources::launch(&w.command);
-        if !ok {
-            note(format!("bar: custom button could not start `{}`", w.command));
-        }
+        crate::shell::frame::edge_input(monitor, x, y, bw::Button::Left);
     }
 }
 
@@ -785,7 +789,7 @@ fn drain() -> Vec<(MonitorId, i32, i32, Button)> {
 /// `None` before the bar was ever placed there.
 pub(crate) fn panel_anchor(monitor: MonitorId, from: PanelAnchor) -> Option<(i32, i32, u32)> {
     let dpi = lock(&BARS).iter().find(|b| b.monitor == monitor).map(|b| b.dpi)?;
-    let bar = (band(monitor)?, dpi);
+    let bar = (lock(&BARS).iter().find(|b| b.monitor == monitor).and_then(band_of)?, dpi);
     let mine = preset::spots_of(monitor);
     let at = mine.iter().find_map(|s| match (s, from) {
         (Spot::Shelf { at }, PanelAnchor::Button) => Some(*at),
@@ -809,7 +813,7 @@ pub fn shelf_index() -> Option<usize> {
 /// not an outside press on the open panel.
 pub(crate) fn over_shelf_count(x: i32, y: i32) -> bool {
     let bars = lock(&BARS);
-    bars.iter().filter_map(|b| band(b.monitor).map(|at| (b, at))).any(|(b, bar_at)| {
+    bars.iter().filter_map(|b| band_of(b).map(|at| (b, at))).any(|(b, bar_at)| {
         preset::spots_of(b.monitor).iter().any(|s| match s {
             Spot::Shelf { at } => {
                 (bar_at.left + at.left..bar_at.left + at.right).contains(&x) && (bar_at.top + at.top..bar_at.top + at.bottom).contains(&y)
@@ -856,19 +860,19 @@ fn drop_bars() -> bool {
 /// One monitor's bar, made known to the catcher it stands on. Its reservation is
 /// [`crate::shell::appbars`]': the band's corner on the picture is where the shell answered.
 fn place(m: &MonitorInfo) {
-    let corner = (m.bounds.left, m.bounds.top);
+    let (corner, width) = ((m.bounds.left, m.bounds.top), m.bounds.right - m.bounds.left);
     let key = m.key.clone().unwrap_or_default();
     let known = lock(&BARS).iter().any(|b| b.monitor == m.id);
     let changed = if known {
         let mut bars = lock(&BARS);
         let b = bars.iter_mut().find(|b| b.monitor == m.id).unwrap();
-        let moved = (b.corner, b.dpi) != (corner, m.dpi);
-        (b.corner, b.dpi, b.key, b.device, b.primary) = (corner, m.dpi, key, m.device.clone(), m.primary);
+        let moved = (b.corner, b.width, b.dpi) != (corner, width, m.dpi);
+        (b.corner, b.width, b.dpi, b.key, b.device, b.primary) = (corner, width, m.dpi, key, m.device.clone(), m.primary);
         moved
     } else {
         let Some(catcher) = crate::shell::frame::catcher_of(m.id) else { return };
         crate::shell::bar_drop::register(hwnd(catcher));
-        lock(&BARS).push(Bar { monitor: m.id, hwnd: catcher, corner, dpi: m.dpi, key, device: m.device.clone(), primary: m.primary });
+        lock(&BARS).push(Bar { monitor: m.id, hwnd: catcher, corner, width, dpi: m.dpi, key, device: m.device.clone(), primary: m.primary });
         true
     };
     // The one Direct2D device context there is lives on the curtain's render thread, which
@@ -881,6 +885,12 @@ fn place(m: &MonitorInfo) {
 /// Where the shell put `monitor`'s top band on the screen: the `ABM_QUERYPOS` answer.
 fn band(monitor: MonitorId) -> Option<RECT> {
     crate::shell::appbars::answered(monitor, crate::model::shell_config::Side::Top).map(|r| RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 })
+}
+
+/// [`band`], or where one that hides itself stands when it is out: at the monitor's own corner.
+fn band_of(b: &Bar) -> Option<RECT> {
+    let high = (HIDDEN.load(Ordering::Relaxed) * b.dpi / 96) as i32;
+    band(b.monitor).or_else(|| (high > 0).then(|| RECT { left: b.corner.0, top: b.corner.1, right: b.corner.0 + b.width, bottom: b.corner.1 + high }))
 }
 
 /// The band's corner on `monitor`'s picture: where the shell answered less the monitor's corner.

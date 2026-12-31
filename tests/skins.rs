@@ -130,40 +130,39 @@ fn the_settings_window_can_be_read_on_every_shell_of_its_own() {
     assert_eq!(Skin::Amber.window_palette(&Palette::default()), Palette::default());
 }
 
-/// It keeps windows out of its own bands, reads everything it shows, and leaves the user's edges in the file:
-/// what is edited on it is its own table (ADR 0022, `own_edges`).
+/// A skin fills in the thickness the user has not said and moves nothing (ADR 0024, `own_edges`).
 #[test]
-fn a_shell_of_its_own_wears_its_bands_over_the_users_edges() {
-    use niriwin::model::bar_widgets::Kind as W;
-    use niriwin::model::shell_config::{EdgeState, Side};
-    let text = "[shell]\nskin = \"drops\"\n[shell.bottom]\nstate = \"band\"\nthickness = 90\n[shell.left]\nstate = \"rim\"\n";
-    let cfg = Config::parse(text);
-    assert!(cfg.diagnostics.is_empty(), "{:?}", cfg.diagnostics);
-    let own = cfg.shell_settings();
-    assert_eq!((own.edge(Side::Top).state, own.edge(Side::Bottom).state, own.edge(Side::Left).state), (EdgeState::Band, EdgeState::Off, EdgeState::Off), "what the settings window edits");
-    let worn = cfg.worn();
-    assert_eq!(worn.top_thickness(), 38);
-    assert!([Side::Bottom, Side::Left, Side::Right].iter().all(|s| !worn.edge(*s).state.is_on()));
-    for k in [W::Tray, W::Media, W::QuickSettings, W::Sysmon] {
-        assert!(worn.placed(k), "{k:?} is read");
-    }
-    for skin in [Skin::Amber, Skin::Glass] {
-        let mut cfg = Config::parse(text);
+fn a_skin_wears_the_users_edges_as_they_are() {
+    use niriwin::model::shell_config::{EdgeState, Side, SIDES};
+    let mut cfg = Config::parse("[shell.bottom]\nstate = \"band\"\nthickness = 90\n[shell.left]\nstate = \"rim\"\n");
+    let users = cfg.shell_settings();
+    for skin in SKINS {
         cfg.frame.skin = skin;
-        let users = cfg.shell_settings();
-        assert_eq!((users.edge(Side::Bottom).state, users.edge(Side::Left).state), (EdgeState::Band, EdgeState::Rim));
-        assert_eq!(cfg.worn(), users, "{skin:?} stands on the user's");
+        assert_eq!(cfg.shell_settings(), users, "{skin:?}: what the builder edits");
+        let worn = cfg.worn();
+        for s in SIDES {
+            let (a, b) = (worn.edge(s), users.edge(s));
+            assert_eq!((a.state, &a.widgets, a.auto_hide, &a.zones), (b.state, &b.widgets, b.auto_hide, &b.zones), "{skin:?} {s:?}");
+        }
+        assert_eq!(worn.edge(Side::Bottom).thickness, Some(90.0), "{skin:?}: what was said stays");
+        assert_eq!(worn.edge(Side::Left).thickness, None, "{skin:?}: a rim has nothing to fill");
+        assert_eq!(worn.edge(Side::Top).thickness, skin.band(Side::Top), "{skin:?}");
+        assert_eq!(worn.edge(Side::Top).state, EdgeState::Band);
+        assert_eq!(worn.drawers, users.drawers, "{skin:?}");
     }
 }
 
-/// A shell of its own is asked for what it opens: the pointer resting on its edge opens nothing.
+/// Whatever the thickness, a skin's bodies stand on the band whole and leave a line of text its room.
 #[test]
-fn nothing_of_a_shell_of_its_own_opens_by_hover() {
-    let mut d = Drawers::new(1.0);
-    d.asked_only = true;
-    for t in 0..20 {
-        d.hover_edge_moved(Some(niriwin::model::shell_config::Side::Top), false, t as f64 * 100.0);
-        d.pointer(Some((400.0, 1.0)), &Default::default(), t as f64 * 100.0);
+fn a_skins_lane_follows_the_thickness() {
+    use niriwin::model::shell_config::{Side, SIDES};
+    for skin in SKINS.into_iter().filter(|k| k.own()) {
+        for side in SIDES {
+            for deep in [16.0, 24.0, 32.0, 38.0, 48.0, 68.0, 90.0, 120.0] {
+                let (off, high) = skin.lane(side, deep);
+                assert!(off >= 0.0 && off + high <= deep + 0.01, "{skin:?} {side:?} {deep}: {off} + {high}");
+                assert!(high >= (deep * 0.6f64).min(skin.band(Side::Top).unwrap() * 0.6), "{skin:?} {side:?} {deep}: {high} is too little");
+            }
+        }
     }
-    assert!(!d.dashboard.is_open() && !d.osd.is_open());
 }

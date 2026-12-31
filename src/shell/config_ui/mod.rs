@@ -1367,23 +1367,32 @@ fn strip_request(ui: &ConfigWindow, cfg: &Config) {
 
 /// The inspector's preview: `w` alone on its edge, in that edge's form, centred in its zone.
 fn widget_request(ui: &ConfigWindow, cfg: &Config, w: &crate::model::bar_widgets::Widget) {
+    // As much of the edge as the widget itself takes, if the picture of the monitor has told it.
+    let vertical = matches!(w.edge, Side::Left | Side::Right);
+    let at = usize::try_from(ui.get_widget_selected()).ok().and_then(|i| crate::model::shell_config::locate(&cfg.shell_settings().edges.map(|e| e.widgets), i));
+    let long = MOCK_HITS.with(|h| {
+        let (hits, pw) = &*h.borrow();
+        let k = ui.get_shell_monitor_w() as f32 / (*pw).max(1) as f32;
+        hits.iter().find(|h| Some((h.side as usize, h.index)) == at).map(|h| if vertical { h.at.h() } else { h.at.w() } * k)
+    });
+    let long = (long.unwrap_or(280.0) + 160.0).clamp(220.0, 640.0) as u32 * 2;
     let mut w = w.clone();
     (w.enabled, w.zone) = (true, crate::model::bar_widgets::Zone::Center);
     let px = edge_px(cfg, w.edge) as u32 * 2;
-    let size = if matches!(w.edge, Side::Left | Side::Right) { (px, 360) } else { (720, px) };
+    let size = if vertical { (px, long) } else { (long, px) };
     draw(ui, Target::Widget, cfg, one_edge(cfg, w.edge, vec![w.clone()]), size, size.0 / 2);
 }
 
 /// An edge's thickness in logical pixels as it is drawn: the file's, else the style's own.
 fn edge_px(cfg: &Config, side: Side) -> f64 {
     use crate::model::shell_config::{EdgeState, BAR_WIDTH_DEFAULT, RIM_DEFAULT};
-    let s = cfg.shell_settings();
+    let s = cfg.worn();
     let e = s.edge(side);
     match (e.state, side) {
         (EdgeState::Rim, _) => e.thickness.unwrap_or(RIM_DEFAULT),
         // An off edge reads as the band it would be: the file's thickness stays on the page.
-        (EdgeState::Band | EdgeState::Off, Side::Left | Side::Right) => e.thickness.unwrap_or(BAR_WIDTH_DEFAULT),
-        (EdgeState::Band | EdgeState::Off, _) => e.thickness.unwrap_or(crate::model::bar_style::preset_height(s.preset)),
+        (EdgeState::Band | EdgeState::Off, Side::Left | Side::Right) => e.thickness.or(cfg.frame.skin.band(side)).unwrap_or(BAR_WIDTH_DEFAULT),
+        (EdgeState::Band | EdgeState::Off, _) => e.thickness.or(cfg.frame.skin.band(side)).unwrap_or(crate::model::bar_style::preset_height(s.preset)),
     }
 }
 
@@ -1444,6 +1453,7 @@ fn bar_widgets_view(ui: &ConfigWindow) {
         None => true,
         Some(o) => w.monitors.includes(o.key.as_deref().unwrap_or(""), &o.name, o.primary),
     };
+    let drawers = cfg.shell_settings().drawers;
     let edges: Vec<EdgeData> = SIDES
         .iter()
         .map(|&side| {
@@ -1458,6 +1468,8 @@ fn bar_widgets_view(ui: &ConfigWindow) {
                     enabled: w.enabled,
                     zone_i: w.zone as i32,
                     rank: 0,
+                    glyph: kind_glyph(w.kind).into(),
+                    hint: w.kind.hidden_when().into(),
                 })
                 .collect();
             let rows_enabled = rows.iter().filter(|w| w.enabled).count();
@@ -1480,17 +1492,21 @@ fn bar_widgets_view(ui: &ConfigWindow) {
                 side: word.into(),
                 state: e.state as i32,
                 thickness: e.thickness.map(|t| t.to_string()).unwrap_or_default().into(),
+                hides: e.auto_hide,
                 slots: ModelRc::new(VecModel::from({
                     let mut by_zone = rows.clone();
                     by_zone.sort_by_key(|w| w.zone_i);
                     by_zone
                 })),
                 widgets: ModelRc::new(VecModel::from(rows)),
+                rows: (0..3).map(|z| counts[z] + drawers.iter().filter(|d| d.on && d.edge == side && d.zone as usize == z).count() as i32).max().unwrap_or(0),
                 counts: ModelRc::new(VecModel::from(counts.to_vec())),
+                zones: strings(zone_names(side).map(String::from).to_vec()),
             }
         })
         .collect();
     sync(ui.get_edges(), edges, |m| ui.set_edges(m));
+    library(ui, &list, &drawers);
     mock_chips(ui);
     mock_request(ui, &cfg, &here);
     strip_request(ui, &cfg);
@@ -1525,6 +1541,83 @@ fn bar_widgets_view(ui: &ConfigWindow) {
     ui.set_widget_monitors_options(ModelRc::new(VecModel::from(monitors.into_iter().map(SharedString::from).collect::<Vec<_>>())));
 }
 
+/// What the three zones of an edge are called there.
+fn zone_names(side: Side) -> [&'static str; 3] {
+    if matches!(side, Side::Left | Side::Right) { ["Top", "Middle", "Bottom"] } else { ["Left", "Centre", "Right"] }
+}
+
+/// A widget kind's glyph in the builder (Segoe Fluent Icons and Segoe MDL2 Assets both have it).
+fn kind_glyph(k: crate::model::bar_widgets::Kind) -> &'static str {
+    use crate::model::bar_widgets::Kind::*;
+    match k {
+        Workspaces => "\u{E8A9}",
+        Floats => "\u{E8A7}",
+        Layer => "\u{E81E}",
+        Deaf => "\u{E7BA}",
+        Shelf => "\u{E7B8}",
+        Clock => "\u{E823}",
+        Media => "\u{E8D6}",
+        Sysmon => "\u{E9D9}",
+        Keyboard => "\u{E765}",
+        QuickSettings => "\u{E767}",
+        Actions => "\u{ECA5}",
+        Power => "\u{E7E8}",
+        Custom => "\u{E756}",
+        Logo => "\u{E71D}",
+        FocusedTitle => "\u{E8D2}",
+        Tray => "\u{E70E}",
+        Status => "\u{E701}",
+        Tasks => "\u{E7C4}",
+        Weather => "\u{E753}",
+        Dashboard => "\u{F246}",
+        Notifications => "\u{EA8F}",
+    }
+}
+
+/// **The builder's library**: every widget kind on its shelf, then the drawers, each with how many stand already.
+fn library(ui: &ConfigWindow, list: &[crate::model::bar_widgets::Widget], drawers: &[crate::model::shell_config::Drawer; 6]) {
+    use crate::model::bar_widgets::{KINDS, SHELVES};
+    let head = |h: &str| LibraryData { heading: h.to_uppercase().into(), kind: -1, drawer: -1, ..Default::default() };
+    let mut rows = Vec::new();
+    for (n, shelf) in SHELVES.iter().enumerate() {
+        rows.push(head(shelf));
+        rows.extend(KINDS.iter().enumerate().filter(|(_, k)| k.shelf() == n).map(|(i, k)| LibraryData {
+            kind: i as i32,
+            drawer: -1,
+            title: k.title().into(),
+            about: k.about().into(),
+            glyph: kind_glyph(*k).into(),
+            placed: list.iter().filter(|w| w.kind == *k).count() as i32,
+            ..Default::default()
+        }));
+    }
+    rows.push(head("Drawers"));
+    const GLYPHS: [&str; 6] = ["\u{F246}", "\u{E721}", "\u{E7E8}", "\u{E767}", "\u{EA8F}", "\u{E90F}"];
+    rows.extend(crate::model::shell_config::DRAWERS.iter().enumerate().map(|(i, name)| {
+        let row = settings::entries().iter().find(|e| e.id == format!("frame.{name}")).expect("a drawer has its row");
+        LibraryData { kind: -1, drawer: i as i32, title: row.label.into(), about: row.note.into(), glyph: GLYPHS[i].into(), placed: drawers[i].on as i32, ..Default::default() }
+    }));
+    sync(ui.get_library(), rows, |m| ui.set_library(m));
+}
+
+/// The skins as their tiles draw them.
+fn skin_tiles(cfg: &Config) -> Vec<SkinData> {
+    use crate::model::skin::{Skin, SKINS};
+    SKINS
+        .iter()
+        .map(|k| {
+            let (ground, ink, accent, second) = match k {
+                Skin::Amber | Skin::Glass => (cfg.palette.background, 0xF5_F6_F8, cfg.palette.accent, config::mix(cfg.palette.accent, 0xFF_FF_FF, 0.4)),
+                k => {
+                    let c = k.colours();
+                    (if *k == Skin::Showcase { 0x74_34_3A } else { c.ground }, c.ink, c.accent, c.second)
+                }
+            };
+            SkinData { word: k.word().into(), title: k.title().into(), ground: rgb(ground), ink: rgb(ink), accent: rgb(accent), second: rgb(second), form: *k as i32 }
+        })
+        .collect()
+}
+
 /// What the zone page shows of the selected zone: its title, and per button the action it has,
 /// the default and whether the file's own differs from it.
 fn zone_page(ui: &ConfigWindow, cfg: &Config) {
@@ -1544,7 +1637,7 @@ fn zone_page(ui: &ConfigWindow, cfg: &Config) {
             own: now[b] != default[b],
         })
         .collect();
-    ui.set_zone_title(format!("{} · {}", titled(side.word()), bw::ZONE_WORDS[z]).into());
+    ui.set_zone_title(format!("{} edge · {}", titled(side.word()), zone_names(side)[z].to_lowercase()).into());
     ui.set_zone_rows(ModelRc::new(VecModel::from(rows)));
     ui.set_zone_action_options(ModelRc::new(VecModel::from(
         choices.into_iter().map(|a| SharedString::from(if a.is_empty() { "(none)".to_string() } else { a })).collect::<Vec<_>>(),
@@ -1570,14 +1663,12 @@ fn widget_page(ui: &ConfigWindow, cfg: &Config, w: &crate::model::bar_widgets::W
     };
     let side = w.edge.word();
     ui.set_widget_title(format!("{} - {}{} edge, {zone} zone", w.kind.title(), side[..1].to_uppercase(), &side[1..]).into());
+    ui.set_widget_hint(w.kind.hidden_when().into());
+    ui.set_widget_has_panel(w.kind.panel().is_some());
     widget_request(ui, cfg, w);
-    ui.set_widget_has_count(w.kind == Kind::Workspaces);
-    ui.set_widget_count(w.workspaces.unwrap_or(bw::DEFAULT_WORKSPACES).to_string().into());
-    ui.set_widget_has_tray(w.kind == Kind::Tray);
-    ui.set_widget_tray_options(ModelRc::new(VecModel::from(
-        crate::model::tray_place::MODES.iter().map(|m| SharedString::from(*m)).collect::<Vec<_>>(),
-    )));
-    ui.set_widget_tray_mode(w.tray_mode.unwrap_or_default() as i32);
+    let old = ui.get_widget_options();
+    let options: Vec<TokenData> = bw::options(w.kind).enumerate().map(|(n, o)| option_data(o, &w.option(o.key), old.row_data(n))).collect();
+    sync(old, options, |m| ui.set_widget_options(m));
     ui.set_widget_open_options(ModelRc::new(VecModel::from(
         bw::OPEN_WORDS.iter().map(|m| SharedString::from(titled(m))).collect::<Vec<_>>(),
     )));
@@ -1586,6 +1677,7 @@ fn widget_page(ui: &ConfigWindow, cfg: &Config, w: &crate::model::bar_widgets::W
     let look = bw::look_of(&cfg.bar_style, w);
     let rows: Vec<TokenData> = bw::OVERRIDABLE
         .iter()
+        .filter(|n| bw::takes(w.kind, n))
         .filter_map(|n| bs::token(n))
         .map(|t| {
             let mut d = token_data(t.name.to_string(), t, &(t.get)(&look), None);
@@ -1594,6 +1686,25 @@ fn widget_page(ui: &ConfigWindow, cfg: &Config, w: &crate::model::bar_widgets::W
         })
         .collect();
     ui.set_widget_looks(ModelRc::new(VecModel::from(rows)));
+}
+
+/// One option of a widget's kind as its row shows it.
+fn option_data(o: &crate::model::bar_widgets::Opt, now: &str, old: Option<TokenData>) -> TokenData {
+    use crate::model::bar_widgets::Ask;
+    let mut d = TokenData { key: o.key.into(), label: o.label.into(), note: o.note.into(), ..TokenData::default() };
+    match o.ask {
+        Ask::Switch => d.checked = now == "true",
+        Ask::Number(lo, hi, unit) => (d.kind, d.minimum, d.maximum, d.value, d.unit) = (1, lo as f32, hi as f32, now.parse().unwrap_or(0.0), unit.into()),
+        Ask::Choice(words) => {
+            d.kind = 2;
+            d.options = match old {
+                Some(o) if o.options.iter().eq(words.iter().map(|w| SharedString::from(*w))) => o.options,
+                _ => strings(words.iter().map(|w| w.to_string()).collect()),
+            };
+            d.current = words.iter().position(|w| *w == now).map_or(-1, |i| i as i32);
+        }
+    }
+    d
 }
 
 /// Where a drop landed on the diagram: the edge and zone (indices) and `rank`, the place among the
@@ -1613,6 +1724,45 @@ fn door_on(send: &impl Fn(Intent), side: Side, state: i32, op: crate::model::she
         Some(id) if state != 2 => send(Intent::EditAll(vec![(id, Value::Chosen("band")), op])),
         _ => send(Intent::Edit(op.0, op.1)),
     }
+}
+
+thread_local! {
+    /// Where the window was before the builder took the monitor: its corner and size, physical px.
+    static BEFORE_STUDIO: std::cell::Cell<Option<(slint::PhysicalPosition, slint::PhysicalSize)>> = const { std::cell::Cell::new(None) };
+}
+
+/// **The builder opens large**: the window takes nine tenths of the work area of the monitor it is on, and goes back
+/// to where it was when the builder is left. A window already larger stays as it is.
+fn studio(ui: &ConfigWindow, open: bool) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let w = ui.window();
+    if !open {
+        // Nothing stays chosen for the page's small picture.
+        ui.set_widget_selected(-1);
+        ui.set_drawer_selected(-1);
+        ui.set_zone_selected(-1);
+        if let Some((at, size)) = BEFORE_STUDIO.take() {
+            w.set_size(size);
+            w.set_position(at);
+        }
+        bar_widgets_view(ui);
+        return;
+    }
+    let Some(h) = hwnd_of(ui) else { return };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool() {
+        return;
+    }
+    let r = info.rcWork;
+    let (rw, rh) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+    let size = slint::PhysicalSize::new(rw * 9 / 10, rh * 9 / 10);
+    let now = w.size();
+    if now.width >= size.width && now.height >= size.height {
+        return;
+    }
+    BEFORE_STUDIO.set(Some((w.position(), now)));
+    w.set_size(size);
+    w.set_position(slint::PhysicalPosition::new(r.left + (rw / 20) as i32, r.top + (rh / 20) as i32));
 }
 
 /// A drop on the diagram (a widget's move or a kind's insert) as one edit through the door; on an
@@ -1654,8 +1804,18 @@ fn wire_bar(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
     use crate::model::bar_widgets::{self as bw, Zone};
     let list = || BAR_SHOWN.with(|b| b.borrow().as_ref().map(|(c, _)| c.shell_settings().flat())).unwrap_or_default();
     let weak = ui.as_weak();
+    ui.on_studio_toggled(move |open| {
+        if let Some(ui) = weak.upgrade() {
+            studio(&ui, open);
+        }
+    });
+    let weak = ui.as_weak();
     ui.on_widget_pick(move |i| {
         let Some(ui) = weak.upgrade() else { return };
+        // The rail follows to the edge it stands on.
+        if let Some(w) = usize::try_from(i).ok().and_then(|i| list().get(i).cloned()) {
+            ui.set_rail_edge(w.edge as i32);
+        }
         ui.set_widget_selected(i);
         ui.set_drawer_selected(-1);
         ui.set_zone_selected(-1);
@@ -1807,16 +1967,11 @@ fn wire_bar(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
     let s2 = send.clone();
     ui.on_widgets_reset(move || door(&s2, WidgetEdit::ResetAll));
     let (s, weak) = (send.clone(), ui.as_weak());
-    ui.on_widget_count_set(move |text| {
-        if let (Some(index), Ok(count)) = (selected(&weak), text.trim().parse()) {
-            door(&s, WidgetEdit::SetCount { index, count });
-        }
-    });
-    let (s, weak) = (send.clone(), ui.as_weak());
-    ui.on_widget_tray(move |i| {
-        let mode = usize::try_from(i).ok().and_then(|i| crate::model::tray_place::MODES.get(i)).and_then(|w| crate::model::tray_place::Mode::parse(w));
-        if let (Some(index), Some(mode)) = (selected(&weak), mode) {
-            door(&s, WidgetEdit::SetTrayMode { index, mode });
+    ui.on_widget_option(move |key, value| {
+        let kind = selected(&weak).and_then(|i| list().get(i).map(|w| w.kind));
+        let known = kind.and_then(|k| bw::options(k).find(|o| o.key == key.as_str()));
+        if let (Some(index), Some(o)) = (selected(&weak), known) {
+            door(&s, WidgetEdit::SetOption { index, key: o.key, value: value.to_string() });
         }
     });
     let (s, weak) = (send.clone(), ui.as_weak());
@@ -1898,19 +2053,21 @@ fn wire_bar(ui: &ConfigWindow, send: impl Fn(Intent) + Clone + 'static) {
 
 fn shell_tab(ui: &ConfigWindow, snap: &Snapshot) {
     let cfg = &snap.config;
+    let settled = cfg.shell_settings().drawers;
     let drawers: Vec<DrawerData> = crate::model::shell_config::DRAWERS
         .iter()
-        .zip(cfg.shell_settings().drawers)
-        .map(|(name, d)| {
+        .zip(settled)
+        .enumerate()
+        .map(|(n, (name, d))| {
             let row = settings::entries().iter().find(|e| e.id == format!("frame.{name}")).expect("a drawer has its row");
             DrawerData {
                 name: (*name).into(),
                 label: row.label.into(),
-                note: if d.own { "Opens in this shell's own form. Put it on an edge to have it come out of there.".into() } else { row.note.into() },
-                // In the shell's own form it stands on no edge: it is there to be put on one.
-                on: d.on && !d.own,
+                note: row.note.into(),
+                on: d.on,
                 edge: d.edge as i32,
                 zone: d.zone as i32,
+                rank: settled[..n].iter().filter(|o| o.on && o.edge == d.edge && o.zone == d.zone).count() as i32,
                 hovers: matches!(*name, "dashboard" | "osd" | "utilities"),
                 trigger: d.trigger as i32,
                 area_offset: d.trigger_area.0.to_string().into(),
@@ -1929,6 +2086,8 @@ fn shell_tab(ui: &ConfigWindow, snap: &Snapshot) {
     sync(ui.get_behaviour_knobs(), knobs(settings::BEHAVIOUR, cfg), |m| ui.set_behaviour_knobs(m));
     ui.set_frame_units(choice_index("frame.units", cfg));
     ui.set_frame_skin(choice_index("frame.skin", cfg));
+    sync(ui.get_skins(), skin_tiles(cfg), |m| ui.set_skins(m));
+    ui.set_shell_desk(cfg.shell_settings().desk);
     ui.set_weather_location(cfg.frame.weather_location.as_str().into());
     ui.set_avatar(cfg.frame.avatar.as_str().into());
     show_tray(ui, cfg, &crate::shell::tray_host::icons());

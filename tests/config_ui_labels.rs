@@ -51,12 +51,19 @@ fn no_label_is_worn_by_two_controls_of_the_window() {
     ];
     // label -> (tab, role) of every control wearing it.
     let mut worn: BTreeMap<String, Vec<(i32, AccessibleRole)>> = BTreeMap::new();
-    for tab in 0..TABS {
+    // The Shell tab's parts are pages of their own, and the builder another.
+    let shell = 6;
+    let views = (0..TABS).filter(|t| *t != shell).map(|t| (t, 0, false)).chain((0..4).map(|p| (shell, p, false))).chain([(shell, 0, true)]);
+    for (view, (tab, part, studio)) in views.enumerate() {
         ui.set_tab(tab);
+        ui.set_shell_part(part);
+        ui.set_studio(studio);
+        // The skin stands over every part of the Shell tab: one control, seen again.
+        let again = tab == shell && (part > 0 || studio);
         let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
         root.visit_descendants(|i| {
-            if i.is_visible() && i.is_accessible() && controls.contains(&i.accessible_role()) && !label(i).is_empty() {
-                worn.entry(label(i)).or_default().push((tab, i.accessible_role()));
+            if i.is_visible() && i.is_accessible() && controls.contains(&i.accessible_role()) && !label(i).is_empty() && !(again && matches!(label(i).as_str(), "Skin" | "Shell part")) {
+                worn.entry(label(i)).or_default().push((view as i32, i.accessible_role()));
             }
             ControlFlow::<()>::Continue(())
         });

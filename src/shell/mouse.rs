@@ -148,6 +148,7 @@ pub fn drain_cursor() -> Vec<(f64, f64)> {
 
 fn note_cursor(pt: POINT) {
     let heard = SCREENS.lock().map_or(true, |mut s| {
+        crate::shell::frame::edge_touched((pt.x as f64, pt.y as f64), &s.0);
         let hears = crate::model::layout::corner_hears((pt.x as f64, pt.y as f64), &s.0);
         std::mem::replace(&mut s.1, hears) || hears
     });

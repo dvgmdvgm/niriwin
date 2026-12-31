@@ -4,7 +4,7 @@
 //! every window ([`stage`]); only a panel asked for over windows brings it up over them ([`paint`]).
 
 use super::*;
-use crate::model::figure::{self, Figure, RAYS};
+use crate::model::figure::{self, RAYS};
 
 const F: Face = Face::Sans;
 /// Figures and headings: Rubik, wide at weight.
@@ -56,7 +56,7 @@ pub fn stage(p: &mut P) {
 
 pub fn paint(p: &mut P) {
     let k = p.roomy();
-    p.zoom(k, |p| over(p, k));
+    p.zoom(k, over);
 }
 
 /// Where the cut is now, and what decides it.
@@ -64,7 +64,8 @@ struct Cut {
     at: Vec<(f32, f32)>,
     /// Where it is going, standing straight.
     goal: Vec<(f32, f32)>,
-    /// The cut's middle now, the screen's middle, the figure's size.
+    /// The cut's middle now, the desk's middle, the figure's size.
+    cx: f32,
     cy: f32,
     mx: f32,
     my: f32,
@@ -90,7 +91,6 @@ fn ground(p: &mut P, t: &Cut) {
 
 /// The cut, a step further on its way: once a frame, whichever pass asks first.
 fn cut(p: &mut P) -> Cut {
-    let band = 52.0 / p.roomy();
     let up = crate::shell::overview_ui::is_up(p.m.id);
     let active = p.desks().iter().position(|d| d.active).unwrap_or(0);
     let bare = p.empty_desk() && !up;
@@ -100,19 +100,21 @@ fn cut(p: &mut P) -> Cut {
     let asked = main || find || power;
 
     // Where the cut is going.
-    let (mx, my) = (p.w / 2.0, (p.h - band) / 2.0);
-    let r = (p.h * 0.30).min(p.w * 0.175);
-    let open: Figure = figure::plate(p.w + 160.0, p.h * 1.25, 8.0);
-    let (to, cy) = if main {
-        (figure::plate(740.0, 392.0, 60.0), my)
+    let free = p.free();
+    let (mx, my) = ((free.l + free.r) / 2.0, (free.t + free.b) / 2.0);
+    let r = (free.h() * 0.31).min(free.w() * 0.175);
+    let mid = |x: Box2| ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
+    // Asked for something, the cut is that, where the user stood it.
+    let (to, (cx, cy)) = if main {
+        (figure::plate(740.0, 392.0, 60.0), mid(panel_at(p)))
     } else if find {
-        (figure::plate(680.0, 78.0, 39.0), p.h * 0.215)
+        (figure::plate(680.0, 78.0, 39.0), mid(field_at(p)))
     } else if power {
-        (figure::plate(452.0, 148.0, 54.0), my)
+        (figure::plate(452.0, 148.0, 54.0), mid(verbs_at(p)))
     } else if bare {
-        (figure::of_desk(active, r), my)
+        (figure::of_desk(active, r), (mx, my))
     } else {
-        (open.clone(), my)
+        (figure::plate(p.w * 2.0 + 160.0, p.h * 2.0, 8.0), (mx, my))
     };
     let feel = (150.0, 0.60);
     if p.look.rays.len() != RAYS {
@@ -134,8 +136,8 @@ fn cut(p: &mut P) -> Cut {
     }
     p.look.moving |= moving;
     p.look.springing |= moving;
-    let goal = to.iter().enumerate().map(|(i, v)| (mx + figure::angle(i).cos() * v, cy + figure::angle(i).sin() * v)).collect();
-    let cy = p.to("cy", 0, cy, feel);
+    let goal = to.iter().enumerate().map(|(i, v)| (cx + figure::angle(i).cos() * v, cy + figure::angle(i).sin() * v)).collect();
+    let (cx, cy) = (p.to("cx", 0, cx, feel), p.to("cy", 0, cy, feel));
     // A new desk's figure comes in on a turn.
     if p.look.tab != active + 1 {
         if p.look.tab > 0 && bare && !still {
@@ -152,19 +154,32 @@ fn cut(p: &mut P) -> Cut {
         .enumerate()
         .map(|(i, s)| {
             let a = figure::angle(i) + turn;
-            (mx + a.cos() * s.pos()[0], cy + a.sin() * s.pos()[0])
+            (cx + a.cos() * s.pos()[0], cy + a.sin() * s.pos()[0])
         })
         .collect();
-    Cut { at, goal, cy, mx, my, r, active, bare, asked, moving }
+    Cut { at, goal, cx, cy, mx, my, r, active, bare, asked, moving }
 }
 
-/// Over the windows: the bar, and what is asked for - `k` times as large, but for the bar.
-fn over(p: &mut P, k: f32) {
+fn panel_at(p: &mut P) -> Box2 {
+    p.place(Kind::Dashboard, 740.0, 392.0, 26.0)
+}
+
+/// The search field: the programs found stand under it.
+fn field_at(p: &mut P) -> Box2 {
+    let x = p.place(Kind::Launcher, 680.0, 392.0, 26.0);
+    b(x.l, x.t, 680.0, 78.0)
+}
+
+fn verbs_at(p: &mut P) -> Box2 {
+    p.place(Kind::Session, 452.0, 148.0, 26.0)
+}
+
+/// Over the windows: what is asked for.
+fn over(p: &mut P) {
     let c = p.c;
-    let band = 52.0 / k;
     let t = cut(p);
     let (main, find, power) = (p.open(Kind::Dashboard), p.open(Kind::Launcher), p.open(Kind::Session));
-    let Cut { at: ref cut, cy, mx, my, asked, moving, bare, .. } = t;
+    let Cut { at: ref cut, cx, cy, asked, moving, bare, .. } = t;
     // On an empty desk the ground below does it, and what floats there stays in sight.
     p.look.lid = if asked { p.look.lid || !bare } else { p.look.lid && !bare && moving };
     if p.look.lid {
@@ -187,23 +202,21 @@ fn over(p: &mut P, k: f32) {
         }
     }
 
-    volume(p, cut, (asked || bare) && !moving, (mx, cy), band);
-    let desks = p.desks();
-    if p.home(Side::Bottom) {
-        p.zoom(1.0 / k, |p| bar(p, &desks));
-    }
-
+    volume(p, cut, (asked || bare) && !moving, (cx, cy));
     let a = p.yes("pan", 0, main, if main { (120.0, 1.0) } else { (900.0, 1.0) });
-    p.scene(a.powi(3), 0.95 + 0.05 * a, mx, my, |p| panel(p, b(mx - 370.0, my - 196.0, 740.0, 392.0)));
+    let x = panel_at(p);
+    p.scene(a.powi(3), 0.95 + 0.05 * a, (x.l + x.r) / 2.0, (x.t + x.b) / 2.0, |p| panel(p, x));
     let a = p.yes("fnd", 0, find, if find { (120.0, 1.0) } else { (900.0, 1.0) });
-    p.scene(a.powi(3), 1.0, 0.0, 0.0, |p| search(p, mx, p.h * 0.215, a));
+    let x = field_at(p);
+    p.scene(a.powi(3), 1.0, 0.0, 0.0, |p| search(p, x.l + 340.0, x.t + 39.0, a));
     let a = p.yes("pow", 0, power, if power { (120.0, 1.0) } else { (900.0, 1.0) });
-    p.scene(a.powi(3), 0.95 + 0.05 * a, mx, my, |p| verbs(p, b(mx - 206.0, my - 54.0, 412.0, 108.0)));
+    let x = verbs_at(p);
+    p.scene(a.powi(3), 0.95 + 0.05 * a, (x.l + x.r) / 2.0, (x.t + x.b) / 2.0, |p| verbs(p, x.grow(-20.0)));
     letter(p);
 }
 
 /// The volume runs round the cut; with windows, round the screen.
-fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32), band: f32) {
+fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32)) {
     let c = p.c;
     let on = p.open(Kind::Osd);
     let a = p.yes("rim", 0, on, SOFT);
@@ -241,7 +254,8 @@ fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32), ban
     }
     let text = line.unwrap_or_else(|| format!("{:.0}", v * 100.0));
     let w = p.wide(&text, (N, 20.0, 700)) + 78.0;
-    let q = b(p.w / 2.0 - w / 2.0, p.h - band - 62.0 + 16.0 * (1.0 - a), w, 48.0);
+    let q = p.place(Kind::Osd, w, 48.0, 22.0);
+    let q = p.back(Kind::Osd, q, 16.0 * (1.0 - a));
     p.mark(q.grow(18.0));
     p.scene(a, 1.0, 0.0, 0.0, |p| {
         p.rr(q, 24.0, c.second, 1.0);
@@ -250,108 +264,16 @@ fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32), ban
     });
 }
 
-fn bar(p: &mut P, desks: &[Desk]) {
-    let c = p.c;
-    let (y, h) = (p.h - 45.0, 36.0);
-    let mid = y + h / 2.0;
-    // Settings and the song.
-    let song = p.media();
-    let name = song.as_ref().map(|m| m.title.clone()).unwrap_or_else(|| "Panel".into());
-    let f = (F, 14.0, 600);
-    let w = p.wide(&name, f).min(200.0);
-    let a = b(12.0, y, w + 88.0, h);
-    p.solid(a);
-    let over = p.hit(a, Hit::Clock);
-    p.rr(a, 18.0, if over { gfx::mix(CARD, c.ink, 0.12) } else { CARD }, 1.0);
-    p.ico("tune", a.l + 23.0, mid, 19.0, c.ink, false);
-    p.text(&name, b(a.l + 42.0, y, w + 4.0, h), f, Align::Start, c.ink, 1.0);
-    let playing = song.is_some_and(|m| m.playing);
-    for (i, k) in [0.4, 0.9, 0.6, 1.0, 0.5].into_iter().enumerate() {
-        let k = if playing { k } else { 0.25 };
-        p.rr(b(a.r - 33.0 + i as f32 * 4.6, mid - 7.0 * k, 2.8, 14.0 * k), 1.4, c.accent, 1.0);
-    }
-    // The desks.
-    let n = desks.len() as f32;
-    let q = b(a.r + 8.0, y, n * 28.0 + 12.0, h);
-    p.solid(q);
-    p.rr(q, 18.0, CARD2, 1.0);
-    p.hit(q, Hit::Pill);
-    let on = desks.iter().position(|d| d.active).unwrap_or(0);
-    let x = p.to("ws", 0, on as f32 * 28.0, BOUNCE);
-    let spin = x / 28.0 * 0.7;
-    if !desks.is_empty() {
-        petals(p, q.l + 20.0 + x, mid, 17.0, 9.0, 0.08, spin, c.accent);
-    }
-    for (i, d) in desks.iter().enumerate() {
-        let r = b(q.l + 6.0 + i as f32 * 28.0, y, 28.0, h);
-        let over = p.hit(r, Hit::Workspace(i));
-        if !d.apps.is_empty() && !d.active {
-            p.dot(r.l + 14.0, mid, 11.5, c.ink, if over { 0.22 } else { 0.11 });
-        }
-        p.text(d.number(), r, (F, 13.5, if d.active { 800 } else { 550 }), Align::Center, if d.active { c.on } else if d.apps.is_empty() { c.dim } else { c.ink }, 1.0);
-    }
-    // The right end: the time, the sky, the state, the tray.
-    let clock = p.clock();
-    let w = p.wide(&clock, (N, 15.0, 650)) + 28.0;
-    let t = b(p.w - 12.0 - w, y, w, h);
-    p.solid(t);
-    p.hit(t, Hit::Clock);
-    p.rr(t, 18.0, c.accent, 1.0);
-    p.text(&clock, t, (N, 15.0, 650), Align::Center, c.on, 1.0);
-    let mut right = t.l - 8.0;
-    if let Some(s) = p.weather() {
-        let v = format!("{:.0}°", s.temp);
-        let w = p.wide(&v, f) + 50.0;
-        let r = b(right - w, y, w, h);
-        p.solid(r);
-        p.rr(r, 18.0, CARD, 1.0);
-        p.ico(&s.icon, r.l + 22.0, mid, 19.0, c.second, true);
-        p.text(&v, b(r.l + 36.0, y, w - 40.0, h), f, Align::Start, c.ink, 1.0);
-        right = r.l - 8.0;
-    }
-    let st = p.status();
-    let w = st.len() as f32 * 26.0 + 14.0;
-    let r = b(right - w, y, w, h);
-    p.solid(r);
-    p.hit(r, Hit::Clock);
-    p.rr(r, 18.0, CARD2, 1.0);
-    for (i, (g, _)) in st.iter().enumerate() {
-        p.ico(g, r.l + 20.0 + i as f32 * 26.0, mid, 18.0, c.ink, false);
-    }
-    right = r.l - 8.0;
-    let n = p.tray_count() as f32;
-    if n > 0.0 {
-        let r = b(right - n * 28.0 - 12.0, y, n * 28.0 + 12.0, h);
-        p.solid(r);
-        p.rr(r, 18.0, CARD2, 1.0);
-        p.tray(r.r - 6.0, mid, 17.0, 28.0);
-        right = r.l - 8.0;
-    }
-    p.take(Side::Bottom, 0.0, q.r);
-    p.take(Side::Bottom, right + 8.0, p.w);
-    // The window in front, between the two, while nobody else stands there.
-    let alone = ![Zone::Left, Zone::Center, Zone::Right].into_iter().any(|z| p.guest(Side::Bottom, z));
-    let title = if alone { p.title().to_string() } else { String::new() };
-    let w = p.wide(&title, f).min((right - q.r - 60.0).max(0.0));
-    if !title.is_empty() && w > 60.0 {
-        let r = b((p.w - w) / 2.0 - 16.0, y, w + 32.0, h);
-        if r.l > q.r + 8.0 && r.r < right {
-            p.rr(r, 18.0, c.ground, 0.72);
-            p.mark(r);
-            p.text(&title, b(r.l + 14.0, y, w + 6.0, h), f, Align::Center, c.ink, 1.0);
-        }
-    }
-}
-
 /// The widgets come in from the sides one after another, and leave together.
 fn widgets(p: &mut P, on: bool, mx: f32, my: f32, r: f32, active: usize) {
-    if p.w < 1180.0 {
+    let free = p.free();
+    if free.w() < 1180.0 {
         return;
     }
-    let w = 352.0f32.min(p.w * 0.23);
-    let l = (p.w * 0.022).max(24.0);
-    let right = p.w - l - w;
-    let top = (my - 330.0).max(28.0);
+    let w = 352.0f32.min(free.w() * 0.23);
+    let l = free.l + (free.w() * 0.022).max(24.0);
+    let right = free.l + free.r - l - w;
+    let top = (my - 330.0).max(free.t + 28.0);
     let one = |p: &mut P, i: usize, side: f32, x: Box2, f: &dyn Fn(&mut P, Box2)| {
         let k = p.yes("wd", i, on, if on { (210.0 - (i % 6) as f32 * 26.0, 0.64) } else { (420.0, 1.0) });
         if k < 0.01 {
@@ -611,7 +533,8 @@ fn letter(p: &mut P) {
     let n = p.note();
     let k = p.yes("note", 0, n.is_some(), if n.is_some() { BOUNCE } else { SOFT });
     let Some(n) = n.filter(|_| k > 0.01) else { return };
-    let x = b(p.w - 396.0 + 430.0 * (1.0 - k), 20.0, 376.0, 88.0);
+    let x = p.place(Kind::Notifications, 376.0, 88.0, 20.0);
+    let x = p.back(Kind::Notifications, x, if matches!(p.side(Kind::Notifications), Side::Left | Side::Right) { 430.0 } else { 150.0 } * (1.0 - k));
     p.shade(x, 34.0, 14.0, 7.0, 0.34);
     p.solid(x);
     p.hit(x, Hit::Notif(n.id));

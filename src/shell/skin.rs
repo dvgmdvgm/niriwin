@@ -56,7 +56,7 @@ pub fn drawing() -> Option<(Skin, Colours)> {
 }
 
 /// Whether the matter of that frame is the shader's. If not, its bodies are [`crate::shell::dress`]'s: a
-/// shell of its own, and any shell in the configurator's picture.
+/// skin of its own, and any skin in the configurator's picture.
 pub fn shaded() -> bool {
     SHADED.with(Cell::get)
 }

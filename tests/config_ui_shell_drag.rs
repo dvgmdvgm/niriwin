@@ -30,6 +30,7 @@ fn window_at(width: f32) -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(6);
+    ui.set_studio(true);
     (ui, said)
 }
 
@@ -123,19 +124,96 @@ fn a_widget_dropped_on_an_off_edge_makes_it_a_band_and_a_drawer_makes_it_a_rim()
 }
 
 #[test]
-fn dragging_a_widget_off_the_monitor_removes_it_and_undo_puts_it_back_in_one_step() {
+fn dragging_a_widget_to_the_library_removes_it_and_undo_puts_it_back_in_one_step() {
     let (ui, said) = window();
     let cfg = Config::default();
     showing(&ui, &cfg);
     let flat = cfg.shell_settings().flat();
     let clock = flat.iter().position(|w| w.kind == Kind::Clock).unwrap();
     let chip = find(&ui, "Clock (mock)", AccessibleRole::Button);
-    let screen = find(&ui, "Monitor mock", AccessibleRole::Image);
-    let off = (screen.absolute_position().x + screen.size().width + 40.0, centre(&screen).1);
-    drag(&ui, centre(&chip), off);
+    drag(&ui, centre(&chip), centre(&find(&ui, "Widget Tray", AccessibleRole::Button)));
     assert_eq!(last_edit(&said), Intent::Edit(WIDGETS, Value::Widget(WidgetEdit::Remove(clock))));
     find(&ui, "Undo", AccessibleRole::Button).invoke_accessible_default_action();
     assert_eq!(last_edit(&said), Intent::Edit("bar.widgets", Value::Widgets(flat)));
+}
+
+/// A widget that shows nothing on the desktop now is still an object on the rail: it can be found, chosen,
+/// moved and taken away there.
+#[test]
+fn a_widget_that_shows_nothing_can_be_found_and_taken_away_on_the_rail() {
+    let (ui, said) = window();
+    let mut cfg = Config::default();
+    for kind in [Kind::Tasks, Kind::Deaf, Kind::Floats] {
+        assert!(niriwin::model::settings::edit(&mut cfg, WIDGETS, &Value::Widget(WidgetEdit::Insert { kind, edge: Side::Bottom, zone: Zone::Center, position: None })));
+    }
+    cfg.shell_file.state[Side::Bottom as usize] = Some(EdgeState::Band);
+    showing(&ui, &cfg);
+    ui.set_rail_edge(Side::Bottom as i32);
+    let flat = cfg.shell_settings().flat();
+    let at = |k: Kind| flat.iter().position(|w| w.kind == k && w.edge == Side::Bottom).unwrap();
+    let card = find(&ui, "Tasks, Centre", AccessibleRole::Button);
+    assert!(card.size().height >= 36.0 && card.size().width >= 100.0, "large enough to take: {:?}", card.size());
+    assert!(card.accessible_description().unwrap_or_default().contains("Empty until"), "it says why it is not to be seen");
+    card.invoke_accessible_default_action();
+    assert_eq!(ui.get_widget_selected(), at(Kind::Tasks) as i32);
+    find(&ui, "Remove Tasks", AccessibleRole::Button).invoke_accessible_default_action();
+    assert_eq!(last_edit(&said), Intent::Edit(WIDGETS, Value::Widget(WidgetEdit::Remove(at(Kind::Tasks)))));
+    for name in ["Deafness, Centre", "Floating windows, Centre"] {
+        find(&ui, name, AccessibleRole::Button);
+    }
+}
+
+/// On the rail a card is dragged to another place of its edge, and a thing of the library onto it.
+#[test]
+fn the_rail_takes_a_card_and_a_thing_of_the_library() {
+    let (ui, said) = window();
+    let cfg = Config::default();
+    showing(&ui, &cfg);
+    let flat = cfg.shell_settings().flat();
+    let floats = flat.iter().position(|w| w.kind == Kind::Floats).unwrap();
+    let first = centre(&find(&ui, "Workspaces, Left", AccessibleRole::Button));
+    drag(&ui, centre(&find(&ui, "Floating windows, Right", AccessibleRole::Button)), (first.0, first.1 - 14.0));
+    let Intent::Edit(WIDGETS, Value::Widget(WidgetEdit::Move { index, edge, zone, position })) = last_edit(&said) else { panic!("{:?}", said.borrow().last()) };
+    assert_eq!((index, edge, zone, position), (floats, Side::Top, Zone::Left, Some(0)), "before the first card of the zone");
+    drag(&ui, centre(&find(&ui, "Widget Media", AccessibleRole::Button)), (first.0, first.1 + 60.0));
+    let Intent::Edit(WIDGETS, Value::Widget(WidgetEdit::Insert { kind, edge, zone, .. })) = last_edit(&said) else { panic!("{:?}", said.borrow().last()) };
+    assert_eq!((kind, edge, zone), (Kind::Media, Side::Top, Zone::Left));
+}
+
+/// Without a drag: a click in the library adds to the chosen place, and a drawer is a card like any other.
+#[test]
+fn a_click_in_the_library_adds_to_the_chosen_place() {
+    let (ui, said) = window();
+    let mut cfg = all_bands();
+    showing(&ui, &cfg);
+    find(&ui, "Left edge center zone", AccessibleRole::Button).invoke_accessible_default_action();
+    find(&ui, "Widget Weather", AccessibleRole::Button).invoke_accessible_default_action();
+    let Intent::Edit(WIDGETS, Value::Widget(WidgetEdit::Insert { kind, edge, zone, .. })) = last_edit(&said) else { panic!("{:?}", said.borrow().last()) };
+    assert_eq!((kind, edge, zone), (Kind::Weather, Side::Left, Zone::Center));
+    find(&ui, "Drawer Launcher", AccessibleRole::Button).invoke_accessible_default_action();
+    let placed = WidgetEdit::PlaceDrawer { drawer: Drawer::Launcher, edge: Side::Left, zone: Zone::Center };
+    assert_eq!(last_edit(&said), Intent::Edit(WIDGETS, Value::Widget(placed.clone())));
+    assert!(niriwin::model::settings::edit(&mut cfg, WIDGETS, &Value::Widget(placed)));
+    showing(&ui, &cfg);
+    find(&ui, "Remove Launcher drawer", AccessibleRole::Button).invoke_accessible_default_action();
+    assert_eq!(last_edit(&said), Intent::Edit(WIDGETS, Value::Widget(WidgetEdit::RemoveDrawer(Drawer::Launcher))));
+}
+
+/// The skin's tiles are over the builder, and choosing one says the skin and nothing about what stands where.
+#[test]
+fn a_skin_chosen_in_the_builder_is_one_edit_and_moves_nothing() {
+    let (ui, said) = window();
+    let mut cfg = all_bands();
+    showing(&ui, &cfg);
+    let cards = |ui: &ConfigWindow| -> Vec<String> {
+        (0..4).flat_map(|e| { ui.set_rail_edge(e); ElementHandle::find_by_element_type_name(ui, "card").filter_map(|c| c.accessible_label().map(String::from)).collect::<Vec<_>>() }).collect()
+    };
+    let (before, n) = (cards(&ui), said.borrow().len());
+    find(&ui, "Stickers", AccessibleRole::RadioButton).invoke_accessible_default_action();
+    assert_eq!(said.borrow()[n..], [Intent::Edit("frame.skin", Value::Chosen("stickers"))]);
+    cfg.frame.skin = niriwin::model::skin::Skin::Stickers;
+    showing(&ui, &cfg);
+    assert_eq!(cards(&ui), before);
 }
 
 #[test]

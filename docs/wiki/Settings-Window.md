@@ -29,6 +29,7 @@ While the settings window is in front, NiriWin's own chords do nothing, so you c
 | **Input** | Mouse and keyboard, chord sheet, and an Advanced fold: the masking key and native frame resize |
 | **Overview** | Zoom and the niri compatibility switches |
 | **Content drag** | The shelf switch and how dragged items are helped |
+| **Shell** | The skin; the [builder](./Configuration-Shell.md#the-builder) of edges, widgets and drawers; the style, the behaviour and the contents of the dashboard and tray |
 | **Shelf** | The Shelf button and clipboard history |
 | **Bindings** | Every action and its chord |
 | **Rules** | Window rules |

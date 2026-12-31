@@ -21,6 +21,30 @@ const W: i32 = 1600;
 const H: i32 = 900;
 const W_F: f32 = W as f32;
 
+/// Something of everything on the top band, every drawer on an edge.
+const ARRANGED: &str = r#"
+[shell]
+dashboard = true
+launcher = true
+session = true
+session-edge = "top"
+session-zone = "right"
+osd = true
+osd-edge = "bottom"
+notifications = true
+notifications-zone = "left"
+[shell.top]
+widgets = [
+  { kind = "logo", zone = "left" },
+  { kind = "workspaces", zone = "left" },
+  { kind = "dashboard", zone = "center" },
+  { kind = "weather", zone = "right" },
+  { kind = "notifications", zone = "right" },
+  { kind = "keyboard", zone = "right" },
+  { kind = "clock", zone = "right" },
+]
+"#;
+
 fn own() -> impl Iterator<Item = Skin> {
     SKINS.into_iter().filter(|k| k.own())
 }
@@ -42,7 +66,7 @@ fn show_with(id: MonitorId, active: usize, floats: Vec<(WindowId, Option<String>
 }
 
 fn dress(skin: Skin, id: MonitorId, active: usize) {
-    let mut cfg = Config::default();
+    let mut cfg = Config::parse(ARRANGED);
     cfg.frame.skin = skin;
     bar::configure(&cfg);
     bar_data::freeze(bar_data::Data { volume: Some((50, false)), brightness: Some(Some(40)), wifi: Some(Some(true)), bluetooth: Some(Some(true)), night_light: Some(false), dnd: Some(false), mic: Some((50, false)), cpu: Some(10.0), ram: Some(40.0), ..Default::default() });
@@ -56,7 +80,6 @@ fn dress(skin: Skin, id: MonitorId, active: usize) {
         let mut m = Mon::offscreen(id, W, H, 1.0);
         m.drawers.apply_shell(&st.settings.shell);
         m.drawers.motions = skin.drawers();
-        m.drawers.asked_only = skin.own();
         st.mons.push(m);
     }
     show(id, active);
@@ -118,10 +141,7 @@ fn every_act_is_in_reach_in_every_shell() {
         dress(skin, id, 0);
         let mut now = 1000.0;
         run(&gpu, id, &mut now, 1500.0, |_, _| ());
-        let rest = hits();
-        for h in [Hit::Workspace(0), Hit::Workspace(2), Hit::Pill, Hit::Clock] {
-            assert!(rest.contains(&h), "{skin:?} at rest has no {h:?}");
-        }
+        assert_eq!(frame::slots(id).len(), 7, "{skin:?} draws every widget it is given");
         ask(Kind::Dashboard, true, now);
         run(&gpu, id, &mut now, 1500.0, |_, _| ());
         let main = hits();
@@ -400,29 +420,34 @@ fn a_real_windows_swap_chain_takes_every_shell() {
     }
 }
 
-/// What the user adds to a shell of its own (ADR 0022) is there, under the pointer and out of the way: the
-/// widget between the shell's own things, the edge beside them, the drawer out of the edge it was put on.
+/// **The arrangement is the user's under every skin** (ADR 0024): the same widgets on the same edges in the same
+/// zones and order, none over another, each under the pointer, and a drawer out of the edge it was put on.
 #[test]
-fn what_is_added_to_a_shell_stands_clear_of_its_own_things_and_answers() {
-    use niriwin::model::bar_widgets::{Kind as W, Zone};
-    use niriwin::model::settings::{edit, Value};
-    use niriwin::model::shell_config::{Side, WidgetEdit, WIDGETS};
+fn one_arrangement_stands_the_same_under_every_skin_and_answers() {
+    use niriwin::model::bar_widgets::{Button, Kind as W, Zone};
+    use niriwin::model::shell_config::Side;
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let gpu = gpu();
-    for (n, skin) in own().enumerate() {
+    let text = r#"
+[shell]
+dashboard = true
+dashboard-edge = "left"
+[shell.top]
+widgets = [ { kind = "keyboard", zone = "left" }, { kind = "workspaces", zone = "left" }, { kind = "clock", zone = "center", date = true }, { kind = "power", zone = "right" } ]
+[shell.left]
+state = "band"
+widgets = [ { kind = "clock", zone = "center" }, { kind = "workspaces", zone = "right" } ]
+[shell.bottom]
+state = "band"
+widgets = [ { kind = "sysmon", zone = "right" }, { kind = "logo", zone = "right" } ]
+"#;
+    type Place = (Side, usize, W, Zone);
+    let mut first: Option<Vec<Place>> = None;
+    for (n, skin) in SKINS.into_iter().enumerate() {
         let id = MonitorId(78_700 + n as u64);
         dress(skin, id, 0);
-        let mut now = 1000.0;
-        run(&gpu, id, &mut now, 600.0, |_, _| ());
-        let bare: Vec<Box2> = frame::state().mons[0].hits.iter().filter(|h| h.1 != Hit::Inert).map(|h| h.0).collect();
-        let home = if skin.home(Side::Top).is_some() { Side::Top } else { Side::Bottom };
-        let mut cfg = Config::default();
+        let mut cfg = Config::parse(text);
         cfg.frame.skin = skin;
-        for (kind, edge, zone) in [(W::Keyboard, home, Zone::Left), (W::Power, home, Zone::Right), (W::Clock, Side::Left, Zone::Center)] {
-            assert!(edit(&mut cfg, WIDGETS, &Value::Widget(WidgetEdit::Insert { kind, edge, zone, position: None })));
-        }
-        assert!(edit(&mut cfg, "shell.left.state", &Value::Chosen("band")));
-        assert!(edit(&mut cfg, WIDGETS, &Value::Widget(WidgetEdit::PlaceDrawer { drawer: Kind::Dashboard, edge: Side::Left, zone: Zone::Center })));
         bar::configure(&cfg);
         {
             let mut st = frame::state();
@@ -430,28 +455,52 @@ fn what_is_added_to_a_shell_stands_clear_of_its_own_things_and_answers() {
             let shell = st.settings.shell.clone();
             st.mons[0].drawers.apply_shell(&shell);
         }
-        run(&gpu, id, &mut now, 600.0, |_, _| ());
+        let mut now = 1000.0;
+        let plain = |now: f64| gpu.kit.offscreen(W as u32, H as u32, |kit| frame::paint_offscreen(kit, id, now)).expect("a frame");
+        if skin == Skin::Amber { (0..40).for_each(|i| drop(plain(now + i as f64 * 17.0))) } else { run(&gpu, id, &mut now, 600.0, |_, _| ()); }
         let slots = frame::slots(id);
-        for (side, kind) in [(home, W::Keyboard), (home, W::Power), (Side::Left, W::Clock)] {
-            let s = slots.iter().find(|s| s.side == side && s.kind == kind).unwrap_or_else(|| panic!("{skin:?} has no {kind:?}"));
-            assert!(s.at.l >= 0.0 && s.at.r <= W_F && s.at.t >= 0.0 && s.at.b <= H as f32, "{skin:?}: {kind:?} is on the screen: {:?}", s.at);
-            if side == home {
-                let on: Vec<_> = frame::state().mons[0].hits.iter().filter(|h| h.1 != Hit::Inert && !h.0.intersect(&s.at).is_empty()).cloned().collect();
-                assert!(on.is_empty(), "{skin:?}: {kind:?} at {:?} is under the shell's own {on:?}", s.at);
-            }
-            let (x, y) = ((s.at.l + s.at.r) / 2.0, (s.at.t + s.at.b) / 2.0);
-            assert!(frame::edge_input(id, x, y, niriwin::model::bar_widgets::Button::Middle) || kind != W::Power, "{skin:?}: {kind:?} hears its button");
+        let mut stand: Vec<Place> = slots.iter().map(|s| (s.side, s.index, s.kind, s.zone)).collect();
+        stand.sort_by_key(|p| (p.0, p.1));
+        assert_eq!(*first.get_or_insert_with(|| stand.clone()), stand, "{skin:?} stands otherwise");
+        for (i, s) in slots.iter().enumerate() {
+            assert!(s.at.l >= 0.0 && s.at.r <= W_F && s.at.t >= 0.0 && s.at.b <= H as f32, "{skin:?}: {:?} is off the screen: {:?}", s.kind, s.at);
+            assert!(slots[i + 1..].iter().all(|o| o.side != s.side || o.at.intersect(&s.at).is_empty()), "{skin:?}: something lies over {:?}", s.kind);
+            assert!(frame::edge_input(id, (s.at.l + s.at.r) / 2.0, (s.at.t + s.at.b) / 2.0, Button::Middle), "{skin:?}: {:?} hears no button", s.kind);
         }
-        let still: Vec<Box2> = frame::state().mons[0].hits.iter().filter(|h| h.1 != Hit::Inert).map(|h| h.0).collect();
-        assert!(!bare.is_empty() && still.len() + 2 >= bare.len(), "{skin:?} keeps its own things");
-        // The panel comes out of the left edge, not in the shell's own form.
-        ask(Kind::Dashboard, true, now);
-        run(&gpu, id, &mut now, 1500.0, |_, _| ());
-        assert!(hits().iter().any(|h| matches!(h, Hit::Tab(_))), "{skin:?}: the panel of the plain shell");
-        assert!(!hits().contains(&Hit::Away), "{skin:?}: and nothing of its own form");
-        let r = frame::state().mons[0].region.iter().filter(|b| b.w() > 300.0 && b.h() > 200.0 && b.h() < 600.0).cloned().collect::<Vec<_>>();
-        assert!(r.iter().any(|b| b.l < 120.0), "{skin:?}: out of the left edge: {r:?}");
+        if skin.own() {
+            ask(Kind::Dashboard, true, now);
+            run(&gpu, id, &mut now, 1500.0, |_, _| ());
+            let wifi = frame::state().mons[0].hits.iter().find(|h| h.1 == Hit::Panel(panels::Ctl::Wifi)).map(|h| h.0).unwrap_or_else(|| panic!("{skin:?}: the panel in its own form"));
+            assert!(wifi.l < W_F / 2.0, "{skin:?}: out of the left edge: {wifi:?}");
+        }
         undress();
+    }
+}
+
+/// The names and the icons of the workspaces are shown or not by the widget's options, under every skin alike.
+#[test]
+fn the_workspaces_options_change_the_widget_under_every_skin() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    for (n, skin) in SKINS.into_iter().enumerate() {
+        let wide = |k: usize, options: &str| {
+            let id = MonitorId(78_750 + n as u64 * 4 + k as u64);
+            dress(skin, id, 1);
+            let mut cfg = Config::parse(&format!("[shell.top]\nwidgets = [ {{ kind = \"workspaces\", zone = \"left\"{options} }} ]\n"));
+            cfg.frame.skin = skin;
+            bar::configure(&cfg);
+            frame::state().settings.shell = cfg.worn();
+            let app = vec![(WindowId(1), vec![Some("C:\\Windows\\explorer.exe".to_string())])];
+            bar::show(BarSnapshot { monitor: id, pills: vec![pill("1 \u{b7} Main".into(), false, &app), pill("2 \u{b7} Code".into(), true, &app)], floats: vec![], sunken: false, zones: vec![], shelf: None, tasks: Default::default(), motion: Motion::Workspace { dy: 0.0 } });
+            let mut now = 1000.0;
+            if skin == Skin::Amber { (0..3).for_each(|i| drop(gpu.kit.offscreen(W as u32, H as u32, |kit| frame::paint_offscreen(kit, id, now + i as f64)))) } else { run(&gpu, id, &mut now, 60.0, |_, _| ()); }
+            let s = frame::slots(id);
+            undress();
+            s[0].at.w()
+        };
+        let (all, no_names, no_icons, active) = (wide(0, ""), wide(1, ", names = \"none\""), wide(2, ", icons = \"none\""), wide(3, ", names = \"active\", icons = \"active\""));
+        assert!(no_names < all - 20.0 && no_icons < all - 10.0, "{skin:?}: {all} with both, {no_names} without names, {no_icons} without icons");
+        assert!(active < all && active > no_names.min(no_icons) * 0.5, "{skin:?}: {active} on the active one alone");
     }
 }
 
@@ -610,6 +659,11 @@ fn a_press_on_what_is_drawn_opens_it_in_every_shell_though_its_switch_is_off() {
             for on in [true, false] {
                 let id = MonitorId(79_100 + n as u64 * 4 + desk as u64 * 2 + on as u64);
                 dress(skin, id, desk);
+                // (On the bottom edge: a press on the top one waits for an application bar's own window.)
+                let mut cfg = Config::parse(&ARRANGED.replace("[shell.top]", "[shell.top]\nstate = \"off\"\n[shell.bottom]\nstate = \"band\""));
+                cfg.frame.skin = skin;
+                bar::configure(&cfg);
+                frame::state().settings.shell = cfg.worn();
                 frame::state().mons.clear();
                 let all = RECT { left: 0, top: 0, right: W, bottom: H };
                 let info = niriwin::shell::monitors::MonitorInfo { id, device: String::new(), bounds: all, work_area: all, dpi: 96, primary: true, key: None, label: None };
@@ -618,23 +672,16 @@ fn a_press_on_what_is_drawn_opens_it_in_every_shell_though_its_switch_is_off() {
                 let mut now = frame::now_ms();
                 run(&gpu, id, &mut now, 1500.0, |_, _| ());
                 frame::pump(0);
-                let laid: Vec<(Box2, Hit)> = { let st = frame::state(); st.mons[0].low.hits.iter().chain(&st.mons[0].hits).cloned().collect() };
-                let buttons: Vec<(Box2, Hit, Kind)> = {
-                    let st = frame::state();
-                    let m = &st.mons[0];
-                    m.hits.iter().chain(&m.low.hits).filter_map(|(b, h)| match h {
-                        Hit::Logo => Some((*b, h.clone(), Kind::Launcher)),
-                        Hit::Clock => Some((*b, h.clone(), Kind::Dashboard)),
-                        Hit::Power => Some((*b, h.clone(), Kind::Session)),
-                        _ => None,
-                    }).collect()
-                };
-                for (b, hit, kind) in buttons {
-                    // Where nothing else lies over it: Shade's clock is the whole band under its island.
-                    let top = |x: f32, y: f32| laid.iter().rev().find(|h| h.0.contains(x, y)).map(|h| h.1.clone());
-                    let y = ((b.t + b.b) / 2.0).max(1.0);
-                    let Some(x) = (1..20).map(|i| b.l + b.w() * i as f32 / 20.0).find(|x| top(*x, y).as_ref() == Some(&hit)) else { continue };
-                    let (x, y) = (x as i32, y as i32);
+                // The widgets that open a drawer, and what an empty desk has.
+                use niriwin::model::bar_widgets::Kind as W;
+                let mut buttons: Vec<(Box2, Kind)> = frame::slots(id).iter().filter_map(|s| match s.kind {
+                    W::Logo => Some((s.at, Kind::Launcher)),
+                    W::Dashboard | W::Weather | W::Notifications => Some((s.at, Kind::Dashboard)),
+                    _ => None,
+                }).collect();
+                buttons.extend(frame::state().mons[0].low.hits.iter().filter(|h| h.1 == Hit::Logo).map(|h| (h.0, Kind::Launcher)));
+                for (b, kind) in buttons {
+                    let (x, y) = (((b.l + b.r) / 2.0) as i32, ((b.t + b.b) / 2.0).max(1.0) as i32);
                     let h = unsafe { WindowFromPoint(POINT { x, y }) };
                     let at = LPARAM(((y as isize) << 16) | x as isize);
                     unsafe {
@@ -644,7 +691,7 @@ fn a_press_on_what_is_drawn_opens_it_in_every_shell_though_its_switch_is_off() {
                     pressed += 1;
                     let mut st = frame::state();
                     if !st.mons[0].drawers.get(kind).is_open() {
-                        dead.push(format!("{skin:?}, desk {desk}, switch {on}: {hit:?} at {x},{y}"));
+                        dead.push(format!("{skin:?}, desk {desk}, switch {on}: {kind:?} at {x},{y}"));
                     }
                     st.mons[0].drawers.dismiss(now);
                 }

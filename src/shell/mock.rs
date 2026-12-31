@@ -79,15 +79,16 @@ fn paint_all(kit: &Kit, r: &Request) -> Result<(Vec<u8>, Option<crate::model::fr
     let sample = BarSnapshot {
         monitor,
         pills: vec![
-            pill("1".into(), false, &[(WindowId(1), vec![app()])]),
-            pill("2".into(), true, &[(WindowId(2), vec![app()]), (WindowId(3), vec![app()])]),
+            pill("1 \u{b7} web".into(), false, &[(WindowId(1), vec![app()])]),
+            pill("2 \u{b7} code".into(), true, &[(WindowId(2), vec![app()]), (WindowId(3), vec![app()])]),
             pill("3".into(), false, &[]),
         ],
-        floats: vec![],
+        // Something of everything: a widget that waits for something on the desktop is still to be seen here.
+        floats: vec![(WindowId(4), app())],
         sunken: false,
         tasks: Default::default(),
         zones: vec![],
-        shelf: None,
+        shelf: Some(crate::model::bar::ShelfView { at: crate::model::config::ShelfButton::Right, count: 2 }),
         motion: Motion::Workspace { dy: 0.0 },
     };
     let scale = r.w as f32 / r.monitor_w.max(1) as f32;

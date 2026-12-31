@@ -24,6 +24,7 @@ fn window(tab: i32, cfg: &Config) -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(tab);
+    ui.set_shell_part(1);
     show(&ui, &Session::new(cfg).snapshot(cfg));
     (ui, said)
 }

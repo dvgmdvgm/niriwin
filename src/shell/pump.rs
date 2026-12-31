@@ -310,6 +310,7 @@ impl Pump {
         if fg.0.is_null()
             || keyboard::ours_foreground()
             || crate::shell::frame::desktop_or_ours(fg)
+            || crate::shell::frame::tiled_whole(fg)
             || unsafe { GetWindowRect(fg, &mut r) }.is_err()
         {
             return Vec::new();

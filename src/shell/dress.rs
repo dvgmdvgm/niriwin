@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows_numerics::Vector2;
 
+use crate::model::bar_widgets::{Kind as WKind, Zone};
 use crate::model::figure;
 use crate::model::frame::{rounded, Box2, Cmd, Outline};
 use crate::model::shell_config::Side;
@@ -263,7 +264,7 @@ pub fn hint(kit: &Kit, d: &Dress, w: f32, h: f32, radius: f32, rgb: u32, u: f32)
 // ------------------------------------------------------------------------------ bodies
 
 /// **One body of this shell's matter**: what a zone of an edge, a tab strip or a drawer stands on.
-/// `flat`: it is over something of the shell's own already, so it throws no shade. Glass's own bands and
+/// `flat`: it is over something of the skin's own already, so it throws no shade. Glass's own bands and
 /// panels are the shader's; this is its matter where the shader does not reach.
 pub fn body(kit: &Kit, d: &Dress, x: Box2, r: f32, u: f32, flat: bool) {
     let r = r.min(x.w() / 2.0).min(x.h() / 2.0);
@@ -309,7 +310,10 @@ pub fn chosen_on_edge(kit: &Kit, x: Box2) {
     let u = unit();
     let (cx, cy) = ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
     let on = BODIES.with(|v| v.borrow().iter().find(|b| b.contains(cx, cy)).copied());
-    chosen(kit, &now(), on.map_or(x, |b| x.intersect(&b.grow(-4.0 * u))), u);
+    let d = now();
+    // Stickers' own body is its buttons' height already.
+    let rim = if d.skin == Skin::Stickers { 0.0 } else { 4.0 * u };
+    chosen(kit, &d, on.map_or(x, |b| x.intersect(&b.grow(-rim))), u);
 }
 
 /// **What is chosen** on such a body: the active workspace, the shown tab.
@@ -335,34 +339,208 @@ pub fn chosen(kit: &Kit, d: &Dress, x: Box2, u: f32) {
     }
 }
 
-/// **The bodies of an edge of a shell of its own**: one to each zone of `spans` (along the edge, in the
-/// kit's units), inside `band`.
-pub fn band(kit: &Kit, d: &Dress, side: Side, band: Box2, spans: &[(f32, f32)], home: bool, u: f32) {
-    let v = matches!(side, Side::Left | Side::Right);
-    let deep = if v { band.w() } else { band.h() };
-    // On the shell's own band the line is already its things' height.
-    let i = if home { 0.0 } else { (deep * 0.1).clamp(2.0 * u, 7.0 * u) };
-    let mut out = Vec::new();
-    let air = 11.0 * u;
-    for &(a, z) in spans {
-        let mut x = if v { Box2::new(band.l + i, a - air, band.r - i, z + air) } else { Box2::new(a - air, band.t + i, z + air, band.b - i) };
-        let r = corner(d.skin) * u;
-        // A tab of Drops hangs from its edge: the edge cuts it.
-        if d.skin == Skin::Drops {
-            match side {
-                Side::Top => x.t -= 40.0 * u,
-                Side::Bottom => x.b += 40.0 * u,
-                Side::Left => x.l -= 40.0 * u,
-                Side::Right => x.r += 40.0 * u,
+/// One widget where it stands on its band: what it is (`None`: a zone's "+N"), its zone, its span along the edge.
+#[derive(Clone, Copy)]
+pub struct Seat {
+    pub kind: Option<WKind>,
+    pub zone: Zone,
+    pub span: (f32, f32),
+}
+
+/// The air between what a widget writes and the end of its own body, logical px.
+pub fn air(skin: Skin) -> f32 {
+    match skin {
+        Skin::Notch | Skin::Shade => 12.0,
+        Skin::Showcase => 13.0,
+        Skin::Stickers => 9.0,
+        _ => 8.0,
+    }
+}
+
+/// The room between what two neighbours write, in the caller's units: `gap` is the user's between their bodies,
+/// 0 the skin's.
+pub fn between(skin: Skin, gap: f32, u: f32) -> f32 {
+    let own = match skin {
+        Skin::Notch | Skin::Showcase => 8.0,
+        Skin::Stickers => 9.0,
+        Skin::Shade => 4.0,
+        _ => 2.0,
+    };
+    (2.0 * air(skin) + if gap > 0.0 { gap } else { own }) * u
+}
+
+/// How far from the end of its edge the first widget writes.
+pub fn end(skin: Skin, u: f32) -> f32 {
+    let (off, body) = match skin {
+        Skin::Notch => (8.0, 0.0),
+        Skin::Drops => (8.0, 6.0),
+        Skin::Showcase => (12.0, 0.0),
+        Skin::Stickers => (16.0, 10.0),
+        _ => (10.0, 0.0),
+    };
+    (off + body + air(skin)) * u
+}
+
+/// How much of a lane `deep` is its zones' own rim, where the widgets stand on a common body.
+pub fn rim_of(skin: Skin, deep: f32) -> f32 {
+    if skin == Skin::Stickers { deep * 0.15 } else { 0.0 }
+}
+
+/// Whether a workspace there is nothing to say of is a dot.
+pub fn dots(skin: Skin) -> bool {
+    matches!(skin, Skin::Notch | Skin::Drops | Skin::Shade)
+}
+
+/// What a widget of `kind` is given to stand on by itself, and what is written on it: the body's colour (`None`:
+/// none, it is on its zone's), ink, quiet ink, accent, ink on the accent.
+fn dressing(d: &Dress, kind: WKind) -> (Option<u32>, [u32; 4]) {
+    let c = &d.c;
+    let plain = [c.ink, c.dim, c.accent, c.on];
+    match d.skin {
+        Skin::Showcase => match kind {
+            // The time is the one thing in the accent.
+            WKind::Clock => (Some(c.accent), [c.on, gfx::mix(c.on, c.accent, 0.25), c.on, c.accent]),
+            WKind::Media | WKind::Dashboard => (Some(showcase::CARD), [c.ink, gfx::mix(c.dim, c.ink, 0.5), c.accent, c.on]),
+            WKind::Weather | WKind::Notifications => (Some(showcase::CARD), [c.ink, gfx::mix(c.dim, c.ink, 0.5), c.second, c.on]),
+            WKind::Logo => (Some(showcase::CARD3), [c.second, c.dim, c.second, c.on]),
+            _ => (Some(showcase::CARD2), [c.ink, gfx::mix(c.dim, c.ink, 0.4), c.accent, c.on]),
+        },
+        Skin::Stickers => {
+            let k = stickers::page(look::is_night());
+            let loud = |rgb: u32| (Some(rgb), [k.on, k.on, k.on, rgb]);
+            match kind {
+                WKind::Workspaces | WKind::Floats | WKind::Layer | WKind::Deaf => (None, plain),
+                WKind::Logo => loud(k.b),
+                WKind::Dashboard => loud(k.a),
+                WKind::Notifications | WKind::Power => loud(k.r),
+                WKind::Weather | WKind::Actions => loud(k.y),
+                WKind::Custom | WKind::Shelf => loud(k.g),
+                _ => (Some(k.sheet), plain),
             }
         }
-        body(kit, d, x, r, u, false);
-        out.push(x);
+        Skin::Shade => match kind {
+            WKind::Workspaces | WKind::Tasks | WKind::Floats | WKind::Shelf => (Some(0x00_00_00), [0xFF_FF_FF, 0x8A_90_96, c.accent, c.on]),
+            // Words on the wallpaper: the quiet ones too have to be read there.
+            _ => (None, [c.ink, gfx::mix(c.dim, c.ink, 0.5), c.second, c.on]),
+        },
+        _ => (None, plain),
+    }
+}
+
+/// The ink, quiet ink, accent and the ink on it of a widget of `kind`.
+pub fn ink_of(d: &Dress, kind: WKind) -> (u32, u32, u32, u32) {
+    let [fg, quiet, accent, on] = dressing(d, kind).1;
+    (fg, quiet, accent, on)
+}
+
+/// **A cut in an edge**: `a` to `z` along it and `deep` from it inward, its shoulders of radius `e` running into
+/// the edge, its far corners of radius `r`. `edge` is where the edge's own line is.
+#[allow(clippy::too_many_arguments)]
+pub fn cut(side: Side, edge: f32, a: f32, z: f32, deep: f32, e: f32, r: f32) -> Outline {
+    let r = r.min(deep / 2.0).min((z - a) / 2.0).max(0.0);
+    let e = e.min(deep - r).max(0.0);
+    let at = |along: f32, d: f32| match side {
+        Side::Top => (along, edge + d),
+        Side::Bottom => (along, edge - d),
+        Side::Left => (edge + d, along),
+        Side::Right => (edge - d, along),
+    };
+    // A mirrored picture turns its arcs the other way.
+    let flip = matches!(side, Side::Bottom | Side::Left);
+    let line = |along, d| {
+        let (x, y) = at(along, d);
+        Cmd::Line(x, y)
+    };
+    let arc = |along, d, r, cw: bool| {
+        let (x, y) = at(along, d);
+        Cmd::Arc { x, y, r, cw: cw != flip }
+    };
+    let (x, y) = at(a - e, 0.0);
+    vec![
+        Cmd::Move(x, y),
+        arc(a, e, e, true),
+        line(a, deep - r),
+        arc(a + r, deep, r, false),
+        line(z - r, deep),
+        arc(z, deep - r, r, false),
+        line(z, e),
+        arc(z + e, 0.0, e, true),
+        Cmd::Close,
+    ]
+}
+
+/// **The bodies of a band's widgets** in a skin of its own: one to each of them, or one to a zone, as the skin
+/// has it; `band` is their lane, `seats` in the kit's units along it.
+pub fn band(kit: &Kit, d: &Dress, side: Side, band: Box2, seats: &[Seat], u: f32) {
+    let v = matches!(side, Side::Left | Side::Right);
+    let across = |a: f32, z: f32, rim: f32| if v { Box2::new(band.l + rim, a, band.r - rim, z) } else { Box2::new(a, band.t + rim, z, band.b - rim) };
+    let pad = air(d.skin) * u;
+    let r = corner(d.skin) * u;
+    let deep = if v { band.w() } else { band.h() };
+    let mut out = Vec::new();
+    for zone in crate::model::bar_widgets::ZONES {
+        let here: Vec<&Seat> = seats.iter().filter(|s| s.zone == zone).collect();
+        let Some((a, z)) = here.iter().map(|s| s.span).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1))) else { continue };
+        match d.skin {
+            // In the middle of an edge the edge itself is cut.
+            Skin::Notch if zone == Zone::Center => {
+                let edge = match side {
+                    Side::Top => band.t - 8.0 * u,
+                    Side::Bottom => band.b + 8.0 * u,
+                    Side::Left => band.l - 8.0 * u,
+                    Side::Right => band.r + 8.0 * u,
+                };
+                let o = cut(side, edge, a - pad - 4.0 * u, z + pad + 4.0 * u, deep + 12.0 * u, 14.0 * u, 18.0 * u);
+                gfx::fill_outline(kit, &o, d.c.ground, 0.94);
+                out.push(across(a - pad, z + pad, 0.0));
+            }
+            Skin::Notch | Skin::Showcase | Skin::Shade => {
+                for s in here {
+                    let x = across(s.span.0 - pad, s.span.1 + pad, 0.0);
+                    match (d.skin, s.kind.and_then(|k| dressing(d, k).0)) {
+                        (Skin::Notch, _) => body(kit, d, x, r, u, false),
+                        (_, Some(rgb)) => rr(kit, x, r, rgb, 1.0),
+                        _ => {}
+                    }
+                    out.push(x);
+                }
+            }
+            Skin::Stickers => {
+                let whole = across(a - pad - 10.0 * u, z + pad + 10.0 * u, 0.0);
+                body(kit, d, whole, r, u, false);
+                let rim = rim_of(d.skin, deep);
+                for s in here {
+                    let x = across(s.span.0 - pad, s.span.1 + pad, rim);
+                    if let Some(rgb) = s.kind.and_then(|k| dressing(d, k).0) {
+                        let (rr2, line) = (9.0 * u, d.line());
+                        rr(kit, Box2::new(x.l + 2.5 * u, x.t + 2.5 * u, x.r + 2.5 * u, x.b + 2.5 * u), rr2, line, 1.0);
+                        rr(kit, x, rr2, line, 1.0);
+                        rr(kit, x.grow(-2.0 * u), rr2 - 2.0 * u, rgb, 1.0);
+                    }
+                    out.push(x);
+                }
+            }
+            _ => {
+                // One body to a zone. A tab of Drops hangs from its edge: the edge cuts it.
+                let i = if d.skin == Skin::Drops { 0.0 } else { (deep * 0.1).clamp(2.0 * u, 7.0 * u) };
+                let mut x = across(a - pad - 6.0 * u, z + pad + 6.0 * u, i);
+                if d.skin == Skin::Drops {
+                    match side {
+                        Side::Top => x.t -= 40.0 * u,
+                        Side::Bottom => x.b += 40.0 * u,
+                        Side::Left => x.l -= 40.0 * u,
+                        Side::Right => x.r += 40.0 * u,
+                    }
+                }
+                body(kit, d, x, r.min(deep * 0.5), u, false);
+                out.push(x);
+            }
+        }
     }
     BODIES.with(|v| *v.borrow_mut() = out);
 }
 
-/// **A rim of a shell of its own**: the edge is there, and takes its drawers and its wheel.
+/// **A rim of a skin of its own**: the edge is there, and takes its drawers and its wheel.
 pub fn rim(kit: &Kit, d: &Dress, side: Side, x: Box2, u: f32) {
     let v = matches!(side, Side::Left | Side::Right);
     // A line in the middle third to take hold of; the rest of the edge is the desktop's.
@@ -380,7 +558,7 @@ pub fn rim(kit: &Kit, d: &Dress, side: Side, x: Box2, u: f32) {
     }
 }
 
-/// **The body of a drawer that comes out of an edge** in a shell of its own.
+/// **The body of a drawer that comes out of an edge** in a skin of its own.
 pub fn drawer(kit: &Kit, d: &Dress, x: Box2, u: f32) {
     let r = drawer_corner(d.skin) * u;
     if d.skin == Skin::Stickers {

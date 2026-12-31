@@ -193,7 +193,7 @@ pub enum Hit {
     Lasso(Box2, f32),
     /// Inside a drawer, on nothing that acts: swallowed, closes nothing.
     Inert,
-    /// Beside what a shell of its own has open: a click sends it away.
+    /// Beside what a skin of its own has open: a click sends it away.
     Away,
     /// The stickers' day or night.
     Night,
@@ -249,6 +249,8 @@ pub struct Mon {
     pub hits: Vec<(Box2, Hit)>,
     /// The edges' boxes as last painted (band or rim): where a zone's bindings answer.
     pub edges: [Option<Box2>; 4],
+    /// How far out each edge is, 0 away to 1 whole: what every painter of this frame goes by (ADR 0023).
+    pub out: [f32; 4],
     /// The catcher's region as the painter wants it, and as it was last applied.
     pub region: Vec<Box2>,
     region_applied: Vec<Box2>,
@@ -293,7 +295,7 @@ pub struct Mon {
     /// The drawers out, and the rectangles left to the shader, as the last writing had them.
     pub outs: Vec<crate::shell::skin::Out>,
     marks: Vec<Box2>,
-    /// What a shell of its own keeps between frames.
+    /// What a skin of its own keeps between frames.
     pub look: look::Look,
     /// The empty desk's shell, under every window ([`Skin::stage`]).
     pub low: Low,
@@ -388,6 +390,7 @@ impl Mon {
             zones: Zones::default(),
             hits: Vec::new(),
             edges: [None; 4],
+            out: [1.0; 4],
             region: Vec::new(),
             region_applied: Vec::new(),
             fp: Default::default(),
@@ -434,21 +437,31 @@ pub fn paint_offscreen(kit: &crate::shell::paint::Kit, monitor: MonitorId, now: 
 /// drawer, `ms` into its opening; the drawer's rectangle comes back.
 pub fn paint_draft(kit: &crate::shell::paint::Kit, skin: Skin, whole: bool, shell: crate::model::shell_config::ShellSettings, w: i32, h: i32, scale: f32, outline: Option<(f32, f32)>, show_open: Option<crate::shell::mock::ShowOpen>) -> (Option<Box2>, Vec<crate::shell::mock::MockHit>) {
     let monitor = crate::shell::mock::MOCK_MONITOR;
+    crate::shell::widgets::preset::forget_motion(monitor);
     let mut st = state();
     let mut mon = Mon::offscreen(monitor, w, h, scale);
+    // The picture is what is edited: an edge that hides itself stands out in it, under a mark.
+    let hides = shell.edges.clone().map(|e| e.hides());
+    let mut shell = shell;
+    shell.edges.iter_mut().for_each(|e| e.auto_hide = false);
     mon.drawers.apply_shell(&shell);
     let snaps = crate::shell::bar::snapshot_of(monitor).into_iter().collect();
     let live = (std::mem::replace(&mut st.settings.shell, shell), std::mem::replace(&mut st.mons, vec![mon]), std::mem::replace(&mut st.snaps, snaps), std::mem::replace(&mut st.settings.skin, skin));
     // The preview is a picture: always at rest, never animated.
     crate::shell::dress::set_unit(scale);
-    if skin.own() && whole {
+    if skin.own() {
         paint_own(kit, &mut st, 0, f64::MAX, outline, show_open);
     } else if skin != Skin::Amber {
-        // One edge on its own, or Glass without its shader: the same bodies, drawn.
+        // Glass without its shader: the same bodies, drawn.
         let colours = crate::shell::bar::style_now().1;
         crate::shell::skin::dressed(skin, colours, || paint_band(kit, &mut st, monitor, f64::MAX, outline, show_open));
     } else {
         paint_band(kit, &mut st, monitor, f64::MAX, outline, show_open);
+    }
+    for (e, _) in st.mons[0].edges.iter().zip(hides).filter(|(_, hides)| *hides && whole) {
+        if let Some(b) = e {
+            mark_hiding(kit, b, w as f32, scale);
+        }
     }
     let drawer = st.mons[0].open_widget().map(|w| w.at);
     // The widgets as laid out (not the "+N" slots): where the configurator's hits are.
@@ -456,6 +469,23 @@ pub fn paint_draft(kit: &crate::shell::paint::Kit, skin: Skin, whole: bool, shel
     crate::shell::widgets::preset::keep_edges(monitor, &[]);
     (st.settings.shell, st.mons, st.snaps, st.settings.skin) = live;
     (drawer, hits)
+}
+
+/// The mock's mark of an edge that hides itself: dashes along its side that faces the desktop.
+fn mark_hiding(kit: &crate::shell::paint::Kit, b: &Box2, w: f32, scale: f32) {
+    let (thick, dash) = ((2.0 * scale).max(1.5), 14.0 * scale.max(0.5));
+    let accent = crate::shell::bar::style_now().1.accent;
+    let flat = b.w() > b.h();
+    let (len, at) = if flat { (b.w(), if b.t <= 0.0 { b.b - thick } else { b.t }) } else { (b.h(), if b.r < w { b.r - thick } else { b.l }) };
+    for i in 0..(len / (dash * 2.0)).ceil() as usize {
+        let from = i as f32 * dash * 2.0;
+        let long = dash.min(len - from);
+        if flat {
+            kit.fill_rect(b.l + from, at, long, thick, accent, 1.0);
+        } else {
+            kit.fill_rect(at, b.t + from, thick, long, accent, 1.0);
+        }
+    }
 }
 
 /// **The Bar layout's picture of `monitor`**: the bar's band on the monitor's own, and the
@@ -466,6 +496,7 @@ fn paint_band(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorId
     m.region.clear();
     m.hits.clear();
     m.dirty = false;
+    m.out = m.drawers.bands(now);
     let (x, y, h) = paint_edges(kit, st, monitor, now);
     open_shown(st, idx, show_open);
     point_at(kit, st, idx, outline);
@@ -543,39 +574,34 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
     let (w, h, scale) = (st.mons[idx].w as f32, st.mons[idx].h as f32, st.mons[idx].scale);
     let ui = st.settings.ui_scale;
     let mon = Monitor { ui_scale: ui, rounding: st.settings.rounding, smoothing: st.settings.smoothing, ..Monitor::new(w, h, scale / ui) };
-    let mut l = shell_layout::layout(&s, &mon);
+    let out = st.mons[idx].out;
+    let mut l = shell_layout::layout_out(&s, &mon, out);
     // The side edges start where the painted top band ends: it is `scale` pixels high, while
     // `scale / ui` would put them lower under `[shell] scale`, leaving a strip of desktop between.
-    let top_px = (s.top_thickness() as f32 * scale).round();
+    let top_full = (s.top_thickness() as f32 * scale).round();
+    let top_px = shell_layout::seen(top_full, out[0]);
     for side in [Side::Left, Side::Right] {
         if let Some(r) = l.edges[side as usize].as_mut() {
             r.t = top_px;
         }
     }
+    if let Some(r) = l.edges[0].as_mut().filter(|_| s.edge(Side::Top).hides()) {
+        // No bar of the system's: it stands on the screen's own edge, as thick as it is painted.
+        *r = Box2::new(0.0, top_px - top_full, w, top_px);
+    }
     st.mons[idx].edges = l.edges;
     let skin = st.settings.skin;
     let own = skin.own();
-    // Where on a band of the shell's own the user's widgets stand, and which stretches of it are free.
-    let taken = st.mons[idx].look.taken.clone().filter(|_| own);
-    let home = |side: Side| {
-        let (off, high) = skin.lane(side).filter(|_| s.edge(side).state == EdgeState::Band)?;
-        let free = gaps(&taken.as_ref()?[(side == Side::Bottom) as usize], w, 8.0 * scale);
-        let (off, high) = (off as f32 * scale, high as f32 * scale);
-        Some((if side == Side::Bottom { h - off - high } else { off }, high, free))
-    };
     let (style, colours) = crate::shell::bar::style_now();
     let mut region = Vec::new();
     for side in SIDES {
         let Some(r) = l.edges[side as usize] else { continue };
         // Every edge that is on is drawn, a rim as well as a band; the top is the bar's own band.
         if own {
-            // Its own bands are what stands on them; any other edge is the user's, whole.
-            if home(side).is_none() {
-                if s.edge(side).state == EdgeState::Rim {
-                    crate::shell::dress::rim(kit, &crate::shell::dress::now(), side, r, scale);
-                }
-                region.push(r);
+            if s.edge(side).state == EdgeState::Rim {
+                crate::shell::dress::rim(kit, &crate::shell::dress::now(), side, r, scale);
             }
+            region.push(r);
         } else if side != Side::Top && s.edge(side).state.is_on() {
             // (A skin makes them itself; its look has no hairline either.)
             if crate::shell::skin::drawing().is_none() {
@@ -595,17 +621,16 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
     }
     let open = |side| st.mons[idx].open_widget().filter(|w| w.side == side).map(|w| w.index);
     let mut preset = Vec::new();
-    if !own {
+    if !own && top_px > 0.0 {
         preset.push(crate::shell::widgets::preset::Preset {
             monitor,
             side: Side::Top,
-            thickness: (s.top_thickness() as f32 * scale).round() as i32,
+            thickness: top_full as i32,
             width: st.mons[idx].w,
             open: open(Side::Top),
-            at: None,
+            at: s.edge(Side::Top).hides().then_some((0, (top_px - top_full) as i32)),
             widgets: Vec::new(),
             zones: shelf_side == Side::Top,
-            free: None,
             band: Default::default(),
         });
     }
@@ -613,10 +638,18 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
         let e = s.edge(side);
         let (Some(r), true) = (l.edges[side as usize], e.state == crate::model::shell_config::EdgeState::Band && e.widgets.iter().any(|w| w.enabled)) else { continue };
         let vertical = matches!(side, Side::Left | Side::Right);
-        // In the shell's own line, between its things.
-        let (r, free) = match home(side) {
-            Some((top, high, free)) => (Box2::new(r.l, top, r.r, top + high), Some(free)),
-            None => (r, None),
+        // In a skin of its own the widgets stand in its lane of the band.
+        let r = if own {
+            let (off, high) = skin.lane(side, f64::from(if vertical { r.w() } else { r.h() } / scale));
+            let (off, high) = (off as f32 * scale, high as f32 * scale);
+            match side {
+                Side::Top => Box2::new(r.l, r.t + off, r.r, r.t + off + high),
+                Side::Bottom => Box2::new(r.l, r.b - off - high, r.r, r.b - off),
+                Side::Left => Box2::new(r.l + off, r.t, r.l + off + high, r.b),
+                Side::Right => Box2::new(r.r - off - high, r.t, r.r - off, r.b),
+            }
+        } else {
+            r
         };
         preset.push(crate::shell::widgets::preset::Preset {
             monitor,
@@ -627,7 +660,6 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
             at: Some((r.l.round() as i32, r.t.round() as i32)),
             widgets: e.widgets.clone(),
             zones: shelf_side == side,
-            free,
             band: Default::default(),
         });
     }
@@ -638,10 +670,6 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
     }
     let band = preset.iter().find(|p| p.side == Side::Top).map_or((0, 0, 0), |p| p.band.get());
     let _ = now;
-    if own {
-        let slots = crate::shell::widgets::preset::hits(monitor).0;
-        region.extend(slots.iter().filter(|sl| home(sl.side).is_some()).map(|sl| sl.at.grow(6.0 * scale)));
-    }
     let m = &mut st.mons[idx];
     m.region.extend(region);
     // Where the tray icons stand for the host.
@@ -649,21 +677,6 @@ fn paint_edges(kit: &crate::shell::paint::Kit, st: &mut State, monitor: MonitorI
     m.tray_rects.extend(crate::shell::widgets::preset::tray_rects(monitor));
     m.tray_bar = tray_side.and_then(|sd| l.edges[sd as usize]);
     band
-}
-
-/// What `taken` leaves free of a band `len` long, `air` off everything.
-fn gaps(taken: &[(f32, f32)], len: f32, air: f32) -> Vec<(f32, f32)> {
-    let mut t = taken.to_vec();
-    t.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out = Vec::new();
-    let mut from = 0.0f32;
-    for (a, b) in t.into_iter().chain([(len, len)]) {
-        if a - from > 5.0 * air {
-            out.push((from + air, a - air));
-        }
-        from = from.max(b);
-    }
-    out
 }
 
 /// **A press on an edge widget** (any button or wheel step): the widget under the point, on
@@ -802,8 +815,9 @@ fn press_widget(id: MonitorId, w: &crate::model::bar_widgets::Widget, slot: &cra
         return true;
     }
     match (button, w.kind) {
-        // The Logo opens the launcher, on any edge.
+        // The Logo opens the launcher, on any edge; what is a summary of it, the dashboard.
         (B::Left, K::Logo) => press_drawer(Kind::Launcher),
+        (B::Left, K::Dashboard | K::Weather | K::Notifications) => press_drawer(Kind::Dashboard),
         // A widget with a panel: its drawer grows out of its edge, centred on it. An icon-only
         // widget on a vertical edge gives its text to the drawer.
         (B::Left, k) if k.panel().is_some() => {
@@ -953,6 +967,12 @@ pub fn set_hosting(on: bool) {
     HOSTING.store(on, Ordering::Relaxed);
 }
 
+/// Whether some edge hides itself, and whether no margin stands round the strip. Set by `bar::configure`.
+pub fn set_hiding(hides: bool, flush: bool) {
+    HIDES.store(hides, Ordering::Relaxed);
+    FLUSH.store(flush, Ordering::Relaxed);
+}
+
 /// The catcher of `monitor`, if it has one.
 pub fn catcher_of(monitor: MonitorId) -> Option<isize> {
     state().mons.iter().find(|m| m.id == monitor).map(|m| m.catcher)
@@ -974,6 +994,15 @@ impl Settings {
 impl State {
     pub fn measure(&self, scale: f32) -> Measure {
         self.settings.measure(scale)
+    }
+
+    /// Each edge's thickness on monitor `idx` when it is out, device px.
+    fn thick(&self, idx: usize) -> [f32; 4] {
+        let (m, set) = (&self.mons[idx], &self.settings);
+        let mut t = set.layout(m.scale, m.w as f32, m.h as f32).reserve;
+        // The top one is painted at the painter's scale (`paint_edges`).
+        t[0] = (set.shell.top_thickness() as f32 * m.scale).round();
+        t
     }
 }
 
@@ -1003,7 +1032,6 @@ pub fn configure(cfg: &Config) {
                 m.drawers.set_anim_scale(scale);
                 m.drawers.enabled = enabled;
                 m.drawers.motions = skin.drawers();
-                m.drawers.asked_only = skin.own();
                 if chosen {
                     m.look = Default::default();
                 }
@@ -1024,12 +1052,12 @@ pub fn configure(cfg: &Config) {
 }
 
 /// The readings on the screen beside the bands' own ([`edge_groups`]), of `bar_data` and of `sysinfo`: all of
-/// them with a `drawer` out or in a shell of its own, what is written on Glass's empty `desk`
+/// them with a `drawer` out or on the empty desk of a skin of its own, what is written on Glass's empty `desk`
 /// ([`look::paint_low`]: the loads and the song; its weather keeps a pace of its own), none otherwise.
 pub fn readings_out(skin: Skin, drawer: bool, desk: bool) -> (u32, u32) {
     use crate::shell::bar_data::Group as G;
     match () {
-        _ if drawer || skin.own() => (u32::MAX, u32::MAX),
+        _ if drawer || (desk && skin.own()) => (u32::MAX, u32::MAX),
         _ if desk => (G::System as u32 | G::Media as u32, 0),
         _ => (0, 0),
     }
@@ -1048,8 +1076,9 @@ pub fn frame_groups(cfg: &Config) -> u32 {
     use crate::shell::bar_data::Group as G;
     let s = cfg.worn();
     let mut groups = edge_groups(cfg);
-    let shows: Vec<_> = s.shows.iter().map(|k| crate::model::bar_widgets::Widget::new(*k, Zone::Center)).collect();
-    groups |= crate::shell::bar::data_groups(&shows);
+    if s.desk {
+        groups |= G::Media as u32 | G::System as u32;
+    }
     if groups == 0 && !SIDES.iter().any(|d| s.edge(*d).state.is_on()) {
         return 0;
     }
@@ -1192,9 +1221,9 @@ pub fn data_changed() {
     if !hosting() {
         return;
     }
-    let (own, guests, desk) = {
+    let (own, desk) = {
         let st = state();
-        (st.settings.skin.own(), st.settings.shell.edges.iter().any(|e| e.state.is_on() && !e.widgets.is_empty()), st.mons.iter().any(|m| m.low.shown) || (st.settings.skin.own() && st.settings.shell.edges.iter().any(|e| e.state.is_on() && e.widgets.iter().any(|w| w.enabled && w.kind == crate::model::bar_widgets::Kind::Sysmon))))
+        (st.settings.skin.own(), st.mons.iter().any(|m| m.low.shown))
     };
     let drawer_out = state().mons.iter().any(|m| {
         crate::model::drawers::KINDS.iter().any(|k| m.drawers.get(*k).shown.target() > 0.0)
@@ -1218,7 +1247,7 @@ pub fn data_changed() {
         }
     }
     // The bands' own readings, and what an empty desk's shell adds to them.
-    let sig = (if own && !guests { 0 } else { crate::shell::widgets::signature() }) ^ (if own || desk { look::signature(desk && !alone) } else { 0 });
+    let sig = crate::shell::widgets::signature() ^ (if desk && !alone { look::signature() } else { 0 });
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if *seen != sig {
         *seen = sig;
@@ -1367,7 +1396,6 @@ pub fn sync(monitors: &[MonitorInfo]) {
                     let mut drawers = Drawers::new(scale_anim);
                     drawers.enabled = enabled;
                     drawers.motions = skin.drawers();
-                    drawers.asked_only = skin.own();
                     drawers.apply_shell(&st.settings.shell);
                     let mut life = Life::default();
                     life.still = scale_anim <= 0.0;
@@ -1380,11 +1408,11 @@ pub fn sync(monitors: &[MonitorInfo]) {
                         h,
                         picture: picture.0 as isize,
                         catcher: catcher.0 as isize,
-                        drawers,
                         widget: None,
                         zones: Zones::default(),
                         hits: Vec::new(),
                         edges: [None; 4],
+                        out: drawers.bands(0.0),
                         region: Vec::new(),
                         region_applied: Vec::new(),
                         fp: Default::default(),
@@ -1413,6 +1441,7 @@ pub fn sync(monitors: &[MonitorInfo]) {
                         low: Default::default(),
                         sight: Default::default(),
                         drag_from: 0.0,
+                        drawers,
                     });
                     made.push((info.id, picture.0 as isize, w, h));
                 }
@@ -1644,7 +1673,7 @@ fn skin_moving(skin: Skin, m: &Mon, now: f64) -> bool {
 }
 
 fn moving(m: &Mon, now: f64) -> bool {
-    m.look.moving || moving_over(m, now)
+    m.look.moving || moving_over(m, now) || m.drawers.bands(now) != m.out
 }
 
 /// Something of the picture over the windows moves that is no shell's own.
@@ -1716,6 +1745,9 @@ pub fn step(minute_crossed: bool) -> Vec<MonitorId> {
         m.sight.moved |= skin == Skin::Glass && behind.contains(&m.id);
         let alive = skin_moving(skin, m, now);
         m.drawers.tick(now);
+        // Until the last of a slide is painted: a band stopped short of the edge is a line left on it.
+        let bands = m.drawers.bands(now);
+        m.dirty |= std::mem::replace(&mut m.out, bands) != bands;
         // A hover panel whose delay ran out under a pointer at rest opens now.
         if m.drawers.panel_due(now) {
             panel |= hover_panel(m, m.wait_at, now);
@@ -1739,7 +1771,7 @@ pub fn step(minute_crossed: bool) -> Vec<MonitorId> {
             out.push(m.id);
         } else if over || look || alive || load || sight {
             m.fx_only = alive && !over && !m.look.moving;
-            // A shell of its own keeps one clock and one set of springs for its two pictures; Glass
+            // A skin of its own keeps one clock and one set of springs for its two pictures; Glass
             // writes with them on the empty desk alone.
             m.still = (skin == Skin::Glass && !(over || alive || sight), !m.dirty && !m.look.moving && !alive);
             out.push(m.id);
@@ -1935,7 +1967,8 @@ fn see(gpu: &crate::shell::gpu::Gpu, st: &mut State, idx: usize, now: f64) {
     let mut glass: Vec<Box2> = Vec::new();
     if !m.aside {
         glass.extend(m.outs.iter().map(|o| looked_at(m, &o.rest)));
-        if m.sight.float {
+        // (A band that hides itself comes out over the windows.)
+        if m.sight.float || m.drawers.hides() {
             glass.extend(capsules(m, &st.settings.shell).into_iter().map(|c| c.0));
         }
         glass.retain(|b| !b.is_empty());
@@ -2059,7 +2092,8 @@ fn capsules(m: &Mon, shell: &crate::model::shell_config::ShellSettings) -> Vec<(
 /// The facts of a monitor's skinned frame, as the shader takes them.
 fn scene_of(st: &State, idx: usize, now: f64) -> crate::shell::skin::Scene<'_> {
     let m = &st.mons[idx];
-    let band = std::array::from_fn(|i| m.edges[i].map_or(0.0, |b| if i == 1 || i == 2 { b.w() } else { b.h() }));
+    // What of each is on the screen.
+    let band = std::array::from_fn(|i| m.edges[i].map_or(0.0, |b| [b.b, b.r, m.w as f32 - b.l, m.h as f32 - b.t][i]));
     let caps: Vec<Box2> = capsules(m, &st.settings.shell).into_iter().map(|c| c.0).collect();
     // The active pill lies in its capsule with the same air all round.
     let air = 3.0 * m.scale;
@@ -2161,25 +2195,30 @@ pub fn choose_skin(skin: Skin) {
     crate::shell::config_ui::post(crate::model::configurator::Intent::Keep("frame.skin", crate::model::settings::Value::Chosen(skin.word())));
 }
 
-/// **A frame of a shell of its own** ([`look`]): the user's edges under it (ADR 0022), and over it the
-/// drawers that stand on an edge or that it has no form for. The rectangles painted come back.
+/// **A frame of a skin of its own** ([`look`]): its forms for the drawers that are out, the user's edges and
+/// widgets on its bodies (ADR 0024), and over them the drawers it has no form for. The rectangles painted come
+/// back.
 fn paint_own(kit: &crate::shell::paint::Kit, st: &mut State, idx: usize, now: f64, outline: Option<(f32, f32)>, show_open: Option<crate::shell::mock::ShowOpen>) -> Vec<Box2> {
     use crate::shell::skin::dressed;
     let (skin, monitor, s) = (st.settings.skin, st.mons[idx].id, st.mons[idx].scale);
     let colours = crate::shell::bar::style_now().1;
     crate::shell::dress::set_unit(s);
-    if st.mons[idx].look.taken.is_none() {
-        // Where its own things stand is known once they have been laid out: the first time, out of sight.
-        kit.clip(0.0, 0.0, 0.0, 0.0, || drop(look::paint(kit, st, idx, now)));
+    let m = &mut st.mons[idx];
+    m.out = m.drawers.bands(now);
+    if st.mons[idx].edges.iter().all(Option::is_none) {
+        // Where the widgets stand, and with them what a drawer grows from, is known once they have been laid out:
+        // the first time, out of sight.
+        kit.clip(0.0, 0.0, 0.0, 0.0, || dressed(skin, colours, || { paint_edges(kit, st, monitor, now); }));
     }
     st.mons[idx].region.clear();
     st.mons[idx].hits.clear();
-    dressed(skin, colours, || paint_edges(kit, st, monitor, now));
-    let edges = std::mem::take(&mut st.mons[idx].region);
     open_shown(st, idx, show_open);
+    // The forms first: the bands lie over whatever fills the desktop behind a panel.
     let mut painted = look::paint(kit, st, idx, now);
-    painted.extend(edges.iter().map(|b| b.grow(16.0 * s)));
-    st.mons[idx].region.extend(edges);
+    let forms = std::mem::take(&mut st.mons[idx].region);
+    dressed(skin, colours, || paint_edges(kit, st, monitor, now));
+    painted.extend(st.mons[idx].region.iter().map(|b| b.grow(16.0 * s)));
+    st.mons[idx].region.extend(forms);
     point_at(kit, st, idx, outline);
     let n = st.mons[idx].region.len();
     let band = st.mons[idx].edges[0].map_or(0.0, |e| e.b);
@@ -2189,7 +2228,7 @@ fn paint_own(kit: &crate::shell::paint::Kit, st: &mut State, idx: usize, now: f6
     painted
 }
 
-/// One frame of `monitor`'s shell of its own in memory, premultiplied BGRA, and the rectangles it says it
+/// One frame of `monitor`'s skin of its own in memory, premultiplied BGRA, and the rectangles it says it
 /// painted in (shots and tests).
 pub fn own_offscreen(kit: &crate::shell::paint::Kit, monitor: MonitorId, now: f64) -> Result<(Vec<u8>, Vec<Box2>), String> {
     let mut st = state();
@@ -2228,7 +2267,7 @@ pub fn next_deadline_ms() -> Option<f64> {
     }
     let now = now_ms();
     let st = state();
-    let watch = st.mons.iter().any(|m| m.drawers.watching()).then_some(now + WATCH_MS);
+    let watch = st.mons.iter().any(|m| m.drawers.watching() || m.drawers.watching_bands()).then_some(now + WATCH_MS);
     let sight = st.mons.iter().filter(|m| m.sight.moved).map(|m| m.sight.at + LIVE_MS).reduce(f64::min);
     st.mons
         .iter()
@@ -2265,6 +2304,13 @@ pub fn pump(at_ms: u64) -> Vec<crate::model::events::DomainEvent> {
     }
     if crate::shell::keyboard::take_win_tap() {
         toggle(Kind::Launcher);
+    }
+    // Over a window that runs as administrator the hook hears nothing: the pump's own second does.
+    if HIDES.load(Ordering::Relaxed) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let screens: Vec<_> = state().mons.iter().map(|m| crate::model::geom::Rect::new(m.bounds.left as f64, m.bounds.top as f64, m.w as f64, m.h as f64)).collect();
+        edge_touched((p.x as f64, p.y as f64), &screens);
     }
     drain_events(at_ms)
 }
@@ -2311,6 +2357,7 @@ fn step_aside() {
     let full = !fg.0.is_null()
         && !crate::shell::keyboard::ours_foreground()
         && !desktop_or_ours(fg)
+        && !tiled_whole(fg)
         && unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(fg, &mut r) }.is_ok();
     let mut st = state();
     for m in st.mons.iter_mut() {
@@ -2334,6 +2381,13 @@ fn step_aside() {
             m.dirty = true;
         }
     }
+}
+
+/// **A window of the strip that merely fills the monitor**: with every band hiding itself and no margin
+/// a full-width column covers it all, and is no fullscreen program. One of those has taken its title bar off.
+pub(crate) fn tiled_whole(h: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_STYLE, WS_CAPTION};
+    HIDES.load(Ordering::Relaxed) && FLUSH.load(Ordering::Relaxed) && unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32 & WS_CAPTION.0 == WS_CAPTION.0
 }
 
 /// The desktop (it covers the whole monitor too) and NiriWin's own windows (the overview, the
@@ -2725,9 +2779,45 @@ pub fn watch_pointer() {
     if !hosting() {
         return;
     }
+    let touched = AT_EDGE.swap(false, Ordering::Relaxed);
+    if HIDES.load(Ordering::Relaxed) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        edge_pointer((p.x, p.y), touched, now_ms());
+    }
     let watched: Vec<MonitorId> = state().mons.iter().filter(|m| m.drawers.watching()).map(|m| m.id).collect();
     for id in watched {
         pointer_from_cursor(id);
+    }
+}
+
+/// Some edge hides itself; no margin stands round the strip; the pointer reached an edge since the last pass.
+static HIDES: AtomicBool = AtomicBool::new(false);
+static FLUSH: AtomicBool = AtomicBool::new(false);
+static AT_EDGE: AtomicBool = AtomicBool::new(false);
+
+/// **The pointer moved to `p`** (the mouse hook's word, on its thread): at an edge of one of `screens` the
+/// render thread looks. Nothing of ours stands at an edge whose band is away, so nothing else would say it.
+pub fn edge_touched(p: (f64, f64), screens: &[crate::model::geom::Rect]) {
+    if HIDES.load(Ordering::Relaxed) && shell_layout::at_edge(p, screens) && !AT_EDGE.swap(true, Ordering::Relaxed) {
+        crate::shell::curtain::nudge();
+    }
+}
+
+/// The bands that hide themselves, with the pointer at `p` of the screen ([`Drawers::hover_bands`]): on every
+/// monitor when it `touched` an edge, else where one is out or waits.
+pub fn edge_pointer(p: (i32, i32), touched: bool, now: f64) {
+    let mut st = state();
+    for i in 0..st.mons.len() {
+        let thick = st.thick(i);
+        let m = &mut st.mons[i];
+        if !m.drawers.hides() || !(touched || m.drawers.watching_bands()) {
+            continue;
+        }
+        let (x, y) = (p.0 - m.bounds.left, p.1 - m.bounds.top);
+        let at = (!m.aside && x >= 0 && y >= 0 && x < m.w && y < m.h).then_some((x as f32, y as f32));
+        let held = m.dragging.is_some() || crate::shell::task_menu::is_open();
+        m.dirty |= m.drawers.hover_bands(at, (m.w as f32, m.h as f32), m.scale, thick, held, now);
     }
 }
 
@@ -3482,9 +3572,9 @@ fn click(id: MonitorId, x: f32, y: f32, button: Button) {
         Button::Right => crate::model::bar_widgets::Button::Right,
         Button::Middle => crate::model::bar_widgets::Button::Middle,
     };
-    // In a shell of its own what is painted there answers first; the empty band is still the zone's.
+    // In a skin of its own what a form has there answers first; beside it the bands are still the bands.
     let own = state().settings.skin.own();
-    let own = own.then(|| hit_at(id, x, y)).flatten().filter(|h| *h != Hit::Inert);
+    let own = own.then(|| hit_at(id, x, y)).flatten().filter(|h| !matches!(h, Hit::Inert | Hit::Away));
     if own.is_none() && edge_input(id, x, y, b) {
         return;
     }
@@ -3509,15 +3599,6 @@ fn wheel(id: MonitorId, x: f32, y: f32, delta: i32) {
     let up = delta > 0;
     use crate::model::actions::Action;
     use crate::model::events::BarSpot;
-    // On the bands of a shell of its own the wheel goes through the workspaces wherever nothing else turns.
-    let band = {
-        let st = state();
-        st.settings.skin.own() && st.mons.iter().any(|m| m.id == id && m.edges.iter().flatten().any(|e| e.contains(x, y)))
-    };
-    let hit = match hit {
-        Some(Hit::Inert | Hit::Clock | Hit::Logo | Hit::Tray(_) | Hit::Panel(_) | Hit::LauncherItem(_) | Hit::Away) | None if band => Some(Hit::Pill),
-        h => h,
-    };
     match hit {
         Some(Hit::Pill) | Some(Hit::Workspace(_)) | Some(Hit::Window { .. }) => {
             ask(id, BarSpot::Act(if up { Action::WorkspaceUp } else { Action::WorkspaceDown }));

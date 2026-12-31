@@ -61,7 +61,32 @@ fn controls(ui: &ConfigWindow, label: &str) -> Vec<ElementHandle> {
         .collect()
 }
 
+/// Every part of the Shell tab in turn, then the builder on each edge and with each part of the inspector;
+/// `each` says when to stop there.
+fn everywhere(ui: &ConfigWindow, mut each: impl FnMut() -> bool) -> bool {
+    ui.set_studio(false);
+    for part in 0..4 {
+        ui.set_shell_part(part);
+        if each() {
+            return true;
+        }
+    }
+    ui.set_studio(true);
+    for (edge, facet) in (0..4).flat_map(|e| (0..3).map(move |f| (e, f))) {
+        ui.set_rail_edge(edge);
+        ui.set_facet(facet);
+        if each() {
+            return true;
+        }
+    }
+    false
+}
+
 fn one(ui: &ConfigWindow, label: &str, role: AccessibleRole) -> ElementHandle {
+    let there = |ui: &ConfigWindow| controls(ui, label).into_iter().any(|e| e.accessible_role() == Some(role));
+    if !there(ui) {
+        everywhere(ui, || there(ui));
+    }
     let all: Vec<_> = controls(ui, label).into_iter().filter(|e| e.accessible_role() == Some(role)).collect();
     assert!(!all.is_empty(), "no {role:?} labelled {label:?} on the Shell tab");
     all.into_iter().next().unwrap()
@@ -72,14 +97,12 @@ fn label_of(id: &str) -> &'static str {
 }
 
 #[test]
-fn the_shell_scale_stands_under_reset_and_the_frame_sketch_reads_it() {
+fn the_shell_scale_is_a_slider_and_the_frame_sketch_reads_it() {
     let (ui, said) = window();
     let mut cfg = Config::default();
     cfg.frame.scale = 1.5;
     show(&ui, &plain(&cfg));
-    let reset = one(&ui, "Reset", AccessibleRole::Button);
     let scale = one(&ui, label_of("frame.scale"), AccessibleRole::Slider);
-    assert!(scale.absolute_position().y > reset.absolute_position().y, "after the button");
     assert_eq!(scale.accessible_value().as_deref(), Some("1.5"));
     scale.set_accessible_value("1.2");
     assert_eq!(said.borrow().last(), Some(&Intent::Edit("frame.scale", Value::Text("1.2".into()))));
@@ -240,11 +263,15 @@ fn the_tab_row_has_one_shell_tab_and_no_bar_or_frame_tab() {
 }
 
 /// A label on the tab.
+fn on_the_tab_as_it_is(ui: &ConfigWindow, label: &str) -> bool {
+    everywhere(ui, || !controls(ui, label).is_empty())
+}
+
 fn on_the_tab(ui: &ConfigWindow, label: &str) -> bool {
     let cfg = Config::default();
     show(ui, &plain(&cfg));
     show_tray(ui, &cfg, &[telegram()]);
-    !controls(ui, label).is_empty()
+    everywhere(ui, || !controls(ui, label).is_empty())
 }
 
 #[test]
@@ -271,6 +298,7 @@ fn every_key_the_shell_takes_in_the_file_has_a_control_on_the_shell_tab() {
             continue;
         }
         let label = match drawer {
+            _ if id == "shell.desk" => "Dressed empty desk".to_string(),
             Some(d) => format!("Drawer {}", shell_label(&format!("shell.{d}"))),
             None => shell_label(&id),
         };
@@ -295,7 +323,7 @@ fn every_key_the_shell_takes_in_the_file_has_a_control_on_the_shell_tab() {
         };
         // The preset tiles carry their own names; the widget list is the edges' lists.
         let found = match id.as_str() {
-            "bar.widgets" => !controls(&ui, "Monitor mock").is_empty(),
+            "bar.widgets" => on_the_tab(&ui, "Monitor mock"),
             "bar.preset" => on_the_tab(&ui, &label),
             _ => on_the_tab(&ui, &label),
         };
@@ -318,7 +346,10 @@ fn every_key_the_shell_takes_in_the_file_has_a_control_on_the_shell_tab() {
     let custom = cfg.shell_settings().edges.iter().flat_map(|e| e.widgets.iter()).position(|w| w.kind == niriwin::model::bar_widgets::Kind::Custom);
     ui.invoke_widget_pick(custom.unwrap() as i32);
     for label in niriwin::model::bar_widgets::FIELD_LABELS {
-        assert!(!ElementHandle::find_by_accessible_label(&ui, label).collect::<Vec<_>>().is_empty(), "the widget field \"{label}\" has no control");
+        // (A button has no panel of its own to open.)
+        if label != "Panel opens on" {
+            assert!(everywhere(&ui, || ElementHandle::find_by_accessible_label(&ui, label).next().is_some()), "the widget field \"{label}\" has no control");
+        }
     }
 }
 
@@ -329,7 +360,7 @@ fn one_reset_button_returns_the_shell_to_its_default() {
     for tile in ["Bar", "Frame", "Custom"] {
         assert!(ElementHandle::find_by_accessible_label(&ui, tile).all(|e| e.accessible_role() != Some(AccessibleRole::RadioButton)), "{tile}: no layout tiles");
     }
-    one(&ui, "Reset", AccessibleRole::Button).invoke_accessible_default_action();
+    one(&ui, "Reset arrangement", AccessibleRole::Button).invoke_accessible_default_action();
     assert_eq!(said.borrow().last(), Some(&Intent::Edit(shell_config::RESET_SHELL, Value::Pressed)));
 }
 
@@ -341,8 +372,8 @@ fn four_edge_sections_each_say_their_state_and_thickness_and_the_mock_holds_the_
     show(&ui, &plain(&cfg));
     for side in SIDES {
         let title = side_title(side.word());
-        assert!(!controls(&ui, &format!("{title} state")).is_empty(), "{title} state");
-        assert!(!controls(&ui, &format!("{title} thickness")).is_empty(), "{title} thickness");
+        assert!(on_the_tab_as_it_is(&ui, &format!("{title} state")), "{title} state");
+        assert!(on_the_tab_as_it_is(&ui, &format!("{title} thickness")), "{title} thickness");
     }
     assert_eq!(one(&ui, "Left edge thickness", AccessibleRole::Slider).accessible_value().as_deref(), Some("48"));
     // The top edge's widgets are chips on the mock; a click on one picks it.
@@ -368,7 +399,7 @@ fn a_widget_names_its_edge_and_the_whole_list_leaves_with_that_one_change() {
     let flat: Vec<_> = cfg.shell_settings().edges.iter().flat_map(|e| e.widgets.clone()).collect();
     let clock = flat.iter().position(|w| w.kind == niriwin::model::bar_widgets::Kind::Clock).unwrap();
     ui.invoke_widget_pick(clock as i32);
-    one(&ui, "Edge", AccessibleRole::Combobox);
+    one(&ui, "Widget edge", AccessibleRole::Combobox);
     ui.invoke_widget_field(clock as i32, "edge".into(), "left".into());
     let got = said.borrow().last().cloned();
     let Some(Intent::Edit("bar.widgets", Value::Widgets(v))) = got else { panic!("{got:?}") };
@@ -392,9 +423,9 @@ fn the_drawers_are_a_palette_on_the_mock_and_their_keys_still_speak_through_the_
 fn there_is_one_style_the_preset_s_and_no_scheme_controls() {
     let (ui, _) = window();
     show(&ui, &plain(&Config::default()));
-    assert!(!controls(&ui, label_of("bar.shape")).is_empty() && !controls(&ui, label_of("frame.rounding")).is_empty());
+    assert!(on_the_tab_as_it_is(&ui, label_of("bar.shape")) && on_the_tab_as_it_is(&ui, label_of("frame.rounding")));
     for gone in ["Scheme source", "Scheme variant", "Frame light or dark", "Frame opacity", "Transparency", "scheme"] {
-        assert!(controls(&ui, gone).is_empty(), "{gone} is gone with the Frame look");
+        assert!(!on_the_tab_as_it_is(&ui, gone), "{gone} is gone with the Frame look");
     }
 }
 
@@ -420,11 +451,13 @@ fn a_skin_is_chosen_by_its_word() {
     let mut cfg = Config::default();
     cfg.frame.skin = niriwin::model::skin::Skin::Glass;
     show(&ui, &snapshot(&cfg));
-    assert_eq!(one(&ui, "glass", AccessibleRole::RadioButton).accessible_checked(), Some(true));
-    one(&ui, "amber", AccessibleRole::RadioButton).invoke_accessible_default_action();
+    assert_eq!(one(&ui, "Glass", AccessibleRole::RadioButton).accessible_checked(), Some(true));
+    one(&ui, "Amber", AccessibleRole::RadioButton).invoke_accessible_default_action();
     assert_eq!(said.borrow().last(), Some(&Intent::Edit("frame.skin", Value::Chosen("amber"))));
     // Every skin the program has can be chosen here.
-    for word in niriwin::model::skin::SKIN_WORDS {
-        one(&ui, word, AccessibleRole::RadioButton);
+    for skin in niriwin::model::skin::SKINS {
+        one(&ui, skin.title(), AccessibleRole::RadioButton);
     }
+    one(&ui, "Skin", AccessibleRole::RadioGroup).set_accessible_value("shade");
+    assert_eq!(said.borrow().last(), Some(&Intent::Edit("frame.skin", Value::Chosen("shade"))));
 }

@@ -95,6 +95,8 @@ pub fn signature() -> u64 {
     let d = crate::shell::bar_data::current();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (network_icon(&d), bluetooth_icon(&d), battery_icon(&d)).hash(&mut h);
+    let sky = crate::shell::frame::sys_link::weather().map(|w| (w.temp.round() as i32, w.icon, w.description));
+    (sky, crate::shell::frame::notifs::list().iter().filter(|n| !n.leaving).count()).hash(&mut h);
     h.finish()
 }
 

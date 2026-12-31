@@ -2,6 +2,7 @@
 
 Every monitor has a bar along its top edge.
 It takes real space, like the taskbar does: maximised and snapped windows see a smaller work area and never go under it.
+It can also [hide itself](#hiding-the-bar), and then it takes none.
 
 ## What it shows
 
@@ -32,14 +33,22 @@ A fullscreen program covers the bar, but its space stays reserved.
 [shell.top]
 state = "band"   # "off" removes the bar from every monitor
 thickness = 32   # logical pixels; absent: the preset's own
+auto-hide = true # off the screen until the pointer rests at the top; absent: false
 ```
 
 The bar is the top edge's widgets; the full form, with the widgets' variants and overrides, is on the [Shell](./Configuration-Shell.md) page.
+
+### Hiding the bar
+
+If your monitor can burn in, or you want the space, there are two ways, both in the settings window under **Shell**, beside the top edge:
+
+- **Auto-hide** slides the bar off the screen. Rest the pointer at the top of the screen and it comes back over your windows; move away and it goes. While hidden not a pixel of it is left. The [Shell](./Configuration-Shell.md#auto-hide) page says how it behaves with panels, fullscreen programs and several monitors.
+- **off** removes it for good.
 
 ### Style
 
 The look is a preset (`amber`, `islands`, `glass`, `mono`, `rail`) in `[shell.tokens]`, with any token written beside it overriding the preset.
 A widget may override some tokens for itself (`look = { ... }`); which ones is listed on the [Shell](./Configuration-Shell.md#overrides-look) page.
 
-Turning the bar off also turns off the help NiriWin gives a content drag, which starts when the dragged item enters the bar.
+Turning the bar off (not hiding it) also turns off the help NiriWin gives a content drag, which starts when the dragged item enters the bar.
 Colours come from the [palette](./Configuration-Appearance.md).

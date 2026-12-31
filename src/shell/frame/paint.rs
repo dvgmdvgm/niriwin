@@ -143,11 +143,11 @@ fn edge_of(side: Side) -> Edge {
 
 /// The hole inside the edges that are on: the bar's band on top, the others as the shell's
 /// layout puts them (just the band while the shell's settings are not there).
-fn hole_of(st: &State, idx: usize, band: f32) -> Box2 {
+pub(super) fn hole_of(st: &State, idx: usize, band: f32) -> Box2 {
     let (mw, mh, s) = (st.mons[idx].w as f32, st.mons[idx].h as f32, st.mons[idx].scale);
     let ui = st.settings.ui_scale;
     let mon = Monitor { ui_scale: ui, ..Monitor::new(mw, mh, s / ui) };
-    let l = shell_layout::layout(&st.settings.shell, &mon);
+    let l = shell_layout::layout_out(&st.settings.shell, &mon, st.mons[idx].out);
     // The top is the painted band's own bottom: in the Bar layout the band is in the monitor's
     // pixels while `s / ui` would grow the layout's top band by `[shell] scale`, leaving a strip.
     Box2::new(l.hole.l, if band > 0.0 { band } else { l.hole.t }, l.hole.r, l.hole.b)
@@ -190,8 +190,12 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
             p.now = p.rest;
         }
     };
-    m.zones.dashboard = placed[0].rest;
-    m.zones.osd = placed[3].rest;
+    // (Those a skin has a form for rest where that was painted.)
+    let skin = st.settings.skin;
+    if !skin.forms(Kind::Dashboard) {
+        m.zones.dashboard = placed[0].rest;
+        m.zones.osd = placed[3].rest;
+    }
     m.zones.utilities = placed[4].rest;
     m.zones.slack = 20.0 * s;
     if let Some(w) = m.widget.clone() {
@@ -201,8 +205,7 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
         placed.push(Placed { kind: w.kind, rest, edge, shown, now: fr::slid(&rest, edge, shown, s) });
     }
     placed.extend(notif_placed(m, &sizes, &hole));
-    let own = |k: Kind| crate::model::shell_config::DRAWERS_KINDS.iter().zip(&st.settings.shell.drawers).any(|(d, x)| *d == k && x.own);
-    placed.retain(|p| p.shown > 0.001 && !own(p.kind));
+    placed.retain(|p| p.shown > 0.001 && !skin.forms(p.kind));
     placed.iter_mut().for_each(stand);
     // The preset's drawer: an 8 px fillet and corner, as the canvas draws it; the shell's corners
     // where two edges meet are `[shell] rounding`.

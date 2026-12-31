@@ -9,7 +9,7 @@
 use crate::model::ease::{Anim, Motion, M_DEFAULT_SPATIAL, M_EMPHASIZED};
 use crate::model::bar_widgets::Zone;
 use crate::model::frame::Box2;
-use crate::model::shell_config::{Side, Trigger};
+use crate::model::shell_config::{Side, Trigger, SIDES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -100,6 +100,19 @@ impl Drawer {
 /// The OSD stays this long after the last change (caelestia's `osd.hideDelay`).
 pub const OSD_HIDE_MS: f64 = 2000.0;
 
+/// **A band that hides itself** (ADR 0023): how far out it is, and since when the pointer waits at its edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Band {
+    hides: bool,
+    shown: Anim,
+    wait: Option<f64>,
+}
+
+/// How deep into the screen the pointer still is at its edge, and how much of each end of an edge is left
+/// to the hot corner, logical px.
+const EDGE_DEEP: f32 = 2.0;
+const EDGE_ENDS: f32 = 8.0;
+
 /// Where the pointer must be for each hover rule, in device pixels. The painter fills it
 /// from the drawers' real sizes every frame they change.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -152,10 +165,8 @@ pub struct Drawers {
     wait: Option<Wait>,
     /// The drawers past the popout, in [`KINDS`] order.
     more: [Drawer; 10],
-    /// Nothing opens because the pointer rests on an edge: a shell of its own is asked (ADR 0020), but for a
-    /// drawer the user stood on an edge there (ADR 0022).
-    pub asked_only: bool,
-    placed: [bool; 16],
+    /// The bands, in `SIDES` order.
+    bands: [Band; 4],
     /// How drawers come out and go back, when the skin says so; `None`: the shell's curves.
     pub motions: Option<(Motion, Motion)>,
     scale: f64,
@@ -201,8 +212,7 @@ impl Drawers {
             ranges: [None; 16],
             wait: None,
             more: [d; 10],
-            asked_only: false,
-            placed: [false; 16],
+            bands: [Band { hides: false, shown: Anim::new(1.0, M_DEFAULT_SPATIAL).with_scale(anim_scale), wait: None }; 4],
             motions: None,
             scale: anim_scale,
         }
@@ -213,6 +223,81 @@ impl Drawers {
         for k in KINDS {
             self.get_mut(k).shown.set_scale(s);
         }
+        self.bands.iter_mut().for_each(|b| b.shown.set_scale(s));
+    }
+
+    /// Whether some band hides itself.
+    pub fn hides(&self) -> bool {
+        self.bands.iter().any(|b| b.hides)
+    }
+
+    /// Whether the band on `side` is out, or on its way.
+    pub fn band_out(&self, side: Side) -> bool {
+        self.bands[side as usize].shown.target() > 0.0
+    }
+
+    /// How far out each band is at `now`, 0 away to 1 whole (a curve that passes its mark would show the
+    /// desktop between the band and its edge).
+    pub fn bands(&self, now: f64) -> [f32; 4] {
+        self.bands.map(|b| (b.shown.at(now) as f32).clamp(0.0, 1.0))
+    }
+
+    /// Whether the pointer must be looked at again though it says nothing: it waits at an edge, or a band
+    /// that hides itself is out and has to see it leave.
+    pub fn watching_bands(&self) -> bool {
+        self.bands.iter().any(|b| b.hides && (b.wait.is_some() || b.shown.target() > 0.0))
+    }
+
+    /// **The pointer and the bands that hide themselves**: `at` on a monitor of `screen` (`None`: elsewhere,
+    /// or something fullscreen is in front), `px` device pixels to a logical one, `thick` each band's
+    /// thickness. One comes out when the pointer has rested at its edge for the hover delay, and goes when
+    /// the pointer is off it, no drawer asked for hangs from it and nothing is `held`. Whether one started to move.
+    pub fn hover_bands(&mut self, at: Option<(f32, f32)>, screen: (f32, f32), px: f32, thick: [f32; 4], held: bool, now: f64) -> bool {
+        let mut moved = false;
+        for side in SIDES {
+            let i = side as usize;
+            if !self.bands[i].hides {
+                continue;
+            }
+            // How far in from the edge the pointer is, and how far from the nearer end of it.
+            let from = at.map(|(x, y)| {
+                let ends = |v: f32, len: f32| v.min(len - 1.0 - v);
+                match side {
+                    Side::Top => (y, ends(x, screen.0)),
+                    Side::Bottom => (screen.1 - 1.0 - y, ends(x, screen.0)),
+                    Side::Left => (x, ends(y, screen.1)),
+                    Side::Right => (screen.0 - 1.0 - x, ends(y, screen.1)),
+                }
+            });
+            let shown = self.bands[i].shown.at(now).clamp(0.0, 1.0) as f32;
+            let on = from.is_some_and(|(deep, _)| deep < thick[i] * shown);
+            let to = if self.bands[i].shown.target() > 0.0 {
+                on || held || self.hangs(side)
+            } else if on {
+                true
+            } else if from.is_some_and(|(deep, end)| deep < EDGE_DEEP * px && end >= EDGE_ENDS * px) {
+                now - *self.bands[i].wait.get_or_insert(now) >= self.hover_delay
+            } else {
+                self.bands[i].wait = None;
+                false
+            };
+            if to != (self.bands[i].shown.target() > 0.0) {
+                self.move_band(i, to, now);
+                moved = true;
+            }
+        }
+        moved
+    }
+
+    fn move_band(&mut self, i: usize, out: bool, now: f64) {
+        let motion = self.motions.map_or(M_DEFAULT_SPATIAL, |m| if out { m.0 } else { m.1 });
+        self.bands[i].wait = None;
+        self.bands[i].shown.go_with(out as u8 as f64, motion, now);
+    }
+
+    /// Whether a drawer someone opened comes out of the band on `side`. One that came by itself holds no band.
+    fn hangs(&self, side: Side) -> bool {
+        KINDS.into_iter().any(|k| self.edges[index(k)] == side && matches!(self.get(k).why, Some(Why::Hover | Why::Asked { .. })))
     }
 
     pub fn get(&self, k: Kind) -> &Drawer {
@@ -288,7 +373,7 @@ impl Drawers {
     fn hover_edge_if(&mut self, over: Option<Side>, on_widget: bool, now: f64, moved_only: bool) {
         let side = over.filter(|_| !on_widget);
         let hover = [Kind::Dashboard, Kind::Osd, Kind::Utilities].into_iter();
-        let by = |k: &Kind| Some(self.edges[index(*k)]) == side && (!moved_only || self.hovers_by_edge(*k)) && self.in_trigger(*k) && self.hovers(*k);
+        let by = |k: &Kind| Some(self.edges[index(*k)]) == side && (!moved_only || self.hovers_by_edge(*k)) && self.in_trigger(*k);
         match hover.filter(by).find(|k| !self.get(*k).is_open()) {
             Some(k) => {
                 if self.held(Waiter::Drawer(k), self.delays[index(k)].unwrap_or(self.hover_delay), now) {
@@ -384,7 +469,6 @@ impl Drawers {
         for (k, d) in crate::model::shell_config::DRAWERS_KINDS.iter().zip(&s.drawers) {
             self.set_edge(*k, d.edge);
             self.zones[index(*k)] = d.zone;
-            self.placed[index(*k)] = d.on && !d.own;
             self.triggers[index(*k)] = d.trigger;
             self.areas[index(*k)] = (d.trigger_area.0 as f32, d.trigger_area.1 as f32);
             self.delays[index(*k)] = d.hover_delay;
@@ -394,11 +478,14 @@ impl Drawers {
         }
         self.hover_delay = s.hover_delay;
         self.by_edge = true;
-    }
-
-    /// Whether resting on its edge opens `k` at all.
-    fn hovers(&self, k: Kind) -> bool {
-        !self.asked_only || self.placed[index(k)]
+        for (b, e) in self.bands.iter_mut().zip(&s.edges) {
+            if b.hides != e.hides() {
+                b.hides = e.hides();
+                b.wait = None;
+                // Live, the pointer is at the settings window: it is simply so.
+                b.shown.snap(!b.hides as u8 as f64);
+            }
+        }
     }
 
     /// The zone of its edge `k` comes out of.
@@ -488,7 +575,7 @@ impl Drawers {
         let over_util = over_util_edge || (self.utilities.shown.target() > 0.0 && inside(&z.utilities, z.slack)) || self.on_edge(Kind::Utilities);
         self.hover_rule(Kind::Utilities, over_util_edge, over_util, now);
         // A key-opened drawer the pointer has visited closes when the pointer leaves it.
-        if let Some(Why::Asked { visited }) = self.dashboard.why.filter(|_| self.hovers(Kind::Dashboard)) {
+        if let Some(Why::Asked { visited }) = self.dashboard.why {
             if over_dash && !visited {
                 self.dashboard.why = Some(Why::Asked { visited: true });
             } else if !over_dash && visited {
@@ -498,9 +585,6 @@ impl Drawers {
     }
 
     fn hover_rule(&mut self, k: Kind, edge: bool, over: bool, now: f64) {
-        if !self.hovers(k) {
-            return;
-        }
         match self.get(k).why {
             None if edge => self.open(k, Why::Hover, now),
             Some(Why::Hover) if !over => self.close(k, now),
@@ -529,7 +613,7 @@ impl Drawers {
 
     /// Whether any reveal still moves.
     pub fn moving(&self, now: f64) -> bool {
-        KINDS.iter().any(|k| self.get(*k).shown.running(now))
+        KINDS.iter().any(|k| self.get(*k).shown.running(now)) || self.bands.iter().any(|b| b.shown.running(now))
     }
 
     /// The soonest moment something will change without input (an event timeout), if any.

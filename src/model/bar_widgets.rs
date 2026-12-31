@@ -78,9 +78,15 @@ pub enum Kind {
     Status,
     /// The programs running on the desktop, in the shell's look; a click lands on one.
     Tasks,
+    /// The sky outside and its temperature; a click opens the dashboard.
+    Weather,
+    /// A button that opens the dashboard.
+    Dashboard,
+    /// The bell and how many messages wait; a click opens the dashboard.
+    Notifications,
 }
 
-pub const KINDS: [Kind; 18] = [
+pub const KINDS: [Kind; 21] = [
     Kind::Workspaces,
     Kind::Floats,
     Kind::Layer,
@@ -99,11 +105,14 @@ pub const KINDS: [Kind; 18] = [
     Kind::Tray,
     Kind::Status,
     Kind::Tasks,
+    Kind::Weather,
+    Kind::Dashboard,
+    Kind::Notifications,
 ];
 
-pub const KIND_WORDS: [&str; 18] = [
+pub const KIND_WORDS: [&str; 21] = [
     "workspaces", "floats", "layer", "deaf", "shelf", "clock", "media", "sysmon", "keyboard", "quick-settings", "actions",
-    "power", "custom", "logo", "title", "tray", "status", "tasks",
+    "power", "custom", "logo", "title", "tray", "status", "tasks", "weather", "dashboard", "notifications",
 ];
 
 impl Kind {
@@ -135,6 +144,57 @@ impl Kind {
             Kind::Tray => "Tray",
             Kind::Status => "Status",
             Kind::Tasks => "Tasks",
+            Kind::Weather => "Weather",
+            Kind::Dashboard => "Dashboard button",
+            Kind::Notifications => "Notifications",
+        }
+    }
+    /// What it is, in a line for the builder's library.
+    pub fn about(self) -> &'static str {
+        match self {
+            Kind::Workspaces => "The workspaces of this monitor and the programs on each.",
+            Kind::Floats => "The floating windows of the workspace on screen.",
+            Kind::Layer => "Whether floating windows stand over the strip or under it.",
+            Kind::Deaf => "A warning that the program in front keeps the keyboard to itself.",
+            Kind::Shelf => "The shelf's button and how much lies on it.",
+            Kind::Clock => "The time; its panel is the calendar.",
+            Kind::Media => "What is playing, with play and pause.",
+            Kind::Sysmon => "Processor, memory and network.",
+            Kind::Keyboard => "The keyboard layout in use.",
+            Kind::QuickSettings => "Volume, network, Bluetooth and battery with their switches.",
+            Kind::Actions => "NiriWin's own actions in a panel.",
+            Kind::Power => "Lock, sleep, restart, sign out.",
+            Kind::Custom => "A button that starts a program or a command.",
+            Kind::Logo => "Opens the launcher.",
+            Kind::FocusedTitle => "The title of the window in front.",
+            Kind::Tray => "The notification area's icons.",
+            Kind::Status => "Network, Bluetooth and battery, each with a panel of its own.",
+            Kind::Tasks => "Running programs and pinned ones, as a taskbar or a dock.",
+            Kind::Weather => "The sky outside and its temperature.",
+            Kind::Dashboard => "Opens the dashboard.",
+            Kind::Notifications => "The messages that wait.",
+        }
+    }
+    /// When it shows nothing on the desktop though it is placed; empty: never. The builder says it on the
+    /// widget's card, so what is not to be seen can still be found and taken away.
+    pub fn hidden_when(self) -> &'static str {
+        match self {
+            Kind::Tasks => "Empty until a window opens or is pinned.",
+            Kind::Floats => "Empty until a window floats.",
+            Kind::Deaf => "Shows only while the keyboard is taken.",
+            Kind::Shelf => "Shows only while the shelf is on.",
+            Kind::Media => "Hides while nothing plays.",
+            Kind::Tray => "As many icons as programs in the tray.",
+            _ => "",
+        }
+    }
+    /// The library's shelf it lies on, an index into [`SHELVES`].
+    pub fn shelf(self) -> usize {
+        match self {
+            Kind::Workspaces | Kind::Tasks | Kind::Floats | Kind::Layer | Kind::FocusedTitle | Kind::Shelf => 0,
+            Kind::Clock | Kind::Weather | Kind::Media | Kind::Sysmon | Kind::Notifications | Kind::Deaf => 1,
+            Kind::Tray | Kind::Status | Kind::QuickSettings | Kind::Keyboard => 2,
+            Kind::Logo | Kind::Dashboard | Kind::Actions | Kind::Power | Kind::Custom => 3,
         }
     }
     /// The panel a plain left click opens, if this kind has one.
@@ -156,6 +216,9 @@ impl Kind {
         }
     }
 }
+
+/// The shelves of the builder's library, in the order they stand there.
+pub const SHELVES: [&str; 4] = ["Windows", "Information", "System", "Buttons"];
 
 /// The panels that grow out of the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +353,63 @@ pub struct Widget {
     pub progress: Option<crate::model::tasks::ProgressStyle>,
     /// Tasks only: the pinned programs (executable paths), in order.
     pub pinned: Vec<String>,
+    /// The options of its kind ([`OPTIONS`]) that have no field above, where they differ from the kind's own.
+    pub set: BTreeMap<&'static str, String>,
+}
+
+/// How an option of a widget is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Choice(&'static [&'static str]),
+    Switch,
+    /// From, to, the unit.
+    Number(u32, u32, &'static str),
+}
+
+/// **One option of one kind of widget**: its key in the file, what the inspector says of it, how it is asked
+/// for and what it is unless said. A new option of a kind is one row here (and what draws it).
+#[derive(Clone, Copy, Debug)]
+pub struct Opt {
+    pub kind: Kind,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub note: &'static str,
+    pub ask: Ask,
+    pub default: &'static str,
+}
+
+/// On which workspaces something shows.
+pub const WHERE: [&str; 3] = ["all", "active", "none"];
+
+const fn opt(kind: Kind, key: &'static str, label: &'static str, note: &'static str, ask: Ask, default: &'static str) -> Opt {
+    Opt { kind, key, label, note, ask, default }
+}
+
+pub const OPTIONS: &[Opt] = &[
+    opt(Kind::Workspaces, "names", "Names", "On which workspaces the name stands beside the number.", Ask::Choice(&WHERE), "all"),
+    opt(Kind::Workspaces, "icons", "Program icons", "On which workspaces the icons of their programs stand.", Ask::Choice(&WHERE), "all"),
+    opt(Kind::Workspaces, "workspaces", "Workspaces shown", "How many at once; the page with the active one is shown.", Ask::Number(1, 10, ""), "5"),
+    opt(Kind::Clock, "date", "Date", "The day of the week and the date before the time.", Ask::Switch, "false"),
+    opt(Kind::Media, "cover", "Cover", "The picture of what is playing.", Ask::Switch, "false"),
+    opt(Kind::Media, "text", "Text", "The artist and the title, the title alone, or neither.", Ask::Choice(&["all", "title", "none"]), "all"),
+    opt(Kind::Sysmon, "cpu", "Processor", "The processor's load.", Ask::Switch, "true"),
+    opt(Kind::Sysmon, "ram", "Memory", "How full the memory is.", Ask::Switch, "true"),
+    opt(Kind::Sysmon, "net", "Network", "How fast something comes in.", Ask::Switch, "true"),
+    opt(Kind::Weather, "text", "Description", "The weather in words after the temperature.", Ask::Switch, "false"),
+    opt(Kind::Logo, "text", "Name", "The word Programs beside the icon.", Ask::Switch, "false"),
+    opt(Kind::Dashboard, "text", "Name", "The word Dashboard beside the icon.", Ask::Switch, "false"),
+    opt(Kind::Tray, "tray-mode", "Tray icons", "Which icons this tray shows.", Ask::Choice(&crate::model::tray_place::MODES), "all"),
+    opt(Kind::Tasks, "label", "Label", "The program's icon alone, or the window's title with it.", Ask::Choice(&crate::model::tasks::Label::WORDS), "icon"),
+    opt(Kind::Tasks, "group", "One task per", "The windows of a program together, or each by itself.", Ask::Choice(&crate::model::tasks::Group::WORDS), "program"),
+    opt(Kind::Tasks, "scope", "Windows of", "This workspace, this monitor, or all of them.", Ask::Choice(&crate::model::tasks::Scope::WORDS), "monitor"),
+    opt(Kind::Tasks, "count", "Count", "How many windows a task holds.", Ask::Switch, "true"),
+    opt(Kind::Tasks, "progress", "Progress", "A bar at the foot or a ring round the icon.", Ask::Choice(&crate::model::tasks::ProgressStyle::WORDS), "bar"),
+    opt(Kind::Tasks, "item-width", "Task width", "How wide a task with a title is.", Ask::Number(60, 400, "px"), "160"),
+];
+
+/// The options `kind` has, in the inspector's order.
+pub fn options(kind: Kind) -> impl Iterator<Item = &'static Opt> {
+    OPTIONS.iter().filter(move |o| o.kind == kind)
 }
 
 /// **When a widget's panel opens**: while the pointer rests on the widget, or on a click.
@@ -323,6 +443,11 @@ pub const DEFAULT_WORKSPACES: u32 = 5;
 /// The tokens a widget may override: what it draws, never its band's form or background.
 pub const OVERRIDABLE: [&str; 10] =
     ["active", "inactive-fill", "pill-radius", "font", "font-size", "icons", "lowercase", "foreground", "accent", "muted"];
+
+/// Whether the token `name` says anything of a widget of `kind`: two of them are about workspaces alone.
+pub fn takes(kind: Kind, name: &str) -> bool {
+    kind == Kind::Workspaces || !matches!(name, "active" | "inactive-fill")
+}
 
 /// **A widget's resolved look**: the shell's tokens (preset already folded in) with the widget's
 /// overrides on top. Every painter draws a widget from this and nothing else.
@@ -371,8 +496,80 @@ impl Widget {
             count: None,
             progress: None,
             pinned: Vec::new(),
+            set: BTreeMap::new(),
         }
     }
+
+    /// What option `key` of this widget is now, as its control has it; empty: it has no such option.
+    pub fn option(&self, key: &str) -> String {
+        let Some(o) = options(self.kind).find(|o| o.key == key) else { return String::new() };
+        let own = match key {
+            "workspaces" => self.workspaces.map(|n| n.to_string()),
+            "tray-mode" => self.tray_mode.map(|m| m.word().to_string()),
+            "label" => Some(self.label.clone()).filter(|l| !l.is_empty()),
+            "group" => self.group.map(|g| g.word().to_string()),
+            "scope" => self.scope.map(|g| g.word().to_string()),
+            "count" => self.count.map(|b| b.to_string()),
+            "progress" => self.progress.map(|g| g.word().to_string()),
+            "item-width" => self.item_width.map(|n| n.to_string()),
+            k => self.set.get(k).cloned(),
+        };
+        own.unwrap_or_else(|| o.default.to_string())
+    }
+
+    /// Sets option `key` from what its control sent; `false`, and nothing changed: not an option of this kind,
+    /// or not a value it takes.
+    pub fn set_option(&mut self, key: &str, value: &str) -> bool {
+        use crate::model::tasks as t;
+        let Some(o) = options(self.kind).find(|o| o.key == key) else { return false };
+        let v = value.trim();
+        let v = match o.ask {
+            Ask::Choice(words) => match words.iter().find(|w| w.eq_ignore_ascii_case(v)) {
+                Some(w) => w.to_string(),
+                None => return false,
+            },
+            Ask::Switch => match v.parse::<bool>() {
+                Ok(b) => b.to_string(),
+                Err(_) => return false,
+            },
+            Ask::Number(lo, hi, _) => match v.parse::<f64>() {
+                Ok(n) if n >= f64::from(lo) && n <= f64::from(hi) => (n.round() as u32).to_string(),
+                _ => return false,
+            },
+        };
+        match key {
+            "workspaces" => self.workspaces = v.parse().ok(),
+            "tray-mode" => self.tray_mode = crate::model::tray_place::Mode::parse(&v),
+            "label" => self.label = v,
+            "group" => self.group = t::Group::parse(&v),
+            "scope" => self.scope = t::Scope::parse(&v),
+            "count" => self.count = v.parse().ok(),
+            "progress" => self.progress = t::ProgressStyle::parse(&v),
+            "item-width" => self.item_width = v.parse().ok(),
+            _ if v == o.default => {
+                self.set.remove(o.key);
+            }
+            _ => {
+                self.set.insert(o.key, v);
+            }
+        }
+        true
+    }
+
+    /// Whether the switch `key` is on.
+    pub fn on_off(&self, key: &str) -> bool {
+        self.option(key) == "true"
+    }
+
+    /// Whether what option `key` asks about ([`WHERE`]) shows on a workspace that is active or not.
+    pub fn shows_on(&self, key: &str, active: bool) -> bool {
+        match self.option(key).as_str() {
+            "none" => false,
+            "active" => active,
+            _ => true,
+        }
+    }
+
     pub fn open_mode(&self) -> Open {
         self.open.unwrap_or_else(|| self.kind.default_open())
     }
@@ -461,6 +658,10 @@ impl Widget {
             if let Some(a) = self.on[b as usize] {
                 parts.push(format!("{} = {}", b.word(), crate::model::config::spell_string(&spell_action(a))));
             }
+        }
+        for (k, v) in &self.set {
+            let words = options(self.kind).any(|o| o.key == *k && matches!(o.ask, Ask::Choice(_)));
+            parts.push(format!("{k} = {}", if words { crate::model::config::spell_string(v) } else { v.clone() }));
         }
         for (k, v) in [("label", &self.label), ("icon", &self.icon), ("command", &self.command)] {
             if !v.is_empty() {
@@ -577,6 +778,13 @@ pub fn read_widget(t: &dyn toml_edit::TableLike, bad: &mut Vec<String>) -> Optio
                     true
                 }
                 None => false,
+            },
+            // An option with no field of its own, spelled as its kind of value is.
+            other if options(kind).any(|o| o.key == other) => match (s, item.as_bool(), item.as_integer()) {
+                (Some(s), ..) => w.set_option(other, s),
+                (_, Some(b), _) => w.set_option(other, &b.to_string()),
+                (_, _, Some(n)) => w.set_option(other, &n.to_string()),
+                _ => false,
             },
             other => match BUTTON_WORDS.iter().position(|b| *b == other) {
                 Some(i) => match s.map(str::trim) {
@@ -698,7 +906,10 @@ pub fn edit_field(list: &[Widget], index: usize, field: &str, value: &str) -> Op
     let mut v = list.to_vec();
     let w = v.get_mut(index)?;
     match field {
-        "kind" => w.kind = Kind::parse(value)?,
+        "kind" => {
+            w.kind = Kind::parse(value)?;
+            w.set.clear();
+        }
         "zone" => w.zone = Zone::parse(value)?,
         "edge" => w.edge = crate::model::shell_config::Side::parse(value)?,
         "open" => w.open = Some(Open::parse(value)?),

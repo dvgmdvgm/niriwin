@@ -51,9 +51,9 @@ pub fn open(owner: isize, monitor: MonitorId, w: &crate::model::bar_widgets::Wid
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let _ = SetForegroundWindow(HWND(owner as _));
-        let cmd = TrackPopupMenu(root, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, HWND(owner as _), None);
+        let cmd = track(root, p, owner);
         let _ = DestroyMenu(root);
-        ptrs.get((cmd.0 as usize).wrapping_sub(1)).map(|p| (**p).choice.clone())
+        ptrs.get(cmd.wrapping_sub(1)).map(|p| (**p).choice.clone())
     };
     let Some(choice) = chosen else { return };
     match choice {
@@ -75,6 +75,21 @@ fn pin(flat: usize, pins: &[String], exe: &str, on: bool) {
     let op = WidgetEdit::SetPins { index: flat, pins: with_pin(pins, exe, on) };
     crate::shell::config_ui::post(Intent::Edit(WIDGETS, crate::model::settings::Value::Widget(op)));
     crate::shell::config_ui::post(Intent::Apply);
+}
+
+static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a menu of the Tasks widget is up: the band it hangs from stays.
+pub fn is_open() -> bool {
+    OPEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The native menu at `p`; blocks until it closes.
+unsafe fn track(menu: HMENU, p: POINT, owner: isize) -> usize {
+    OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    let cmd = unsafe { TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, HWND(owner as _), None) };
+    OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+    cmd.0 as usize
 }
 
 /// The tasks of widget `w` past its first `shown` (the "+N" cell), as a native list; the one chosen is
@@ -99,9 +114,9 @@ pub fn open_hidden(owner: isize, monitor: MonitorId, w: &crate::model::bar_widge
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let _ = SetForegroundWindow(HWND(owner as _));
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, HWND(owner as _), None);
+        let cmd = track(menu, p, owner);
         let _ = DestroyMenu(menu);
-        cmd.0 as usize
+        cmd
     };
     if let Some(t) = cmd.checked_sub(1).and_then(|n| rest.get(n)) {
         crate::shell::frame::run_task(monitor, crate::model::tasks::click(t));

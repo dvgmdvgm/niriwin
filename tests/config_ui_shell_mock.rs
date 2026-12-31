@@ -33,6 +33,7 @@ fn window_at(width: f32) -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(6);
+    ui.set_studio(true);
     (ui, said)
 }
 
@@ -50,9 +51,11 @@ fn showing(ui: &ConfigWindow, cfg: &Config) {
 fn a_tab_sets_its_edges_state() {
     let (ui, said) = window();
     showing(&ui, &Config::default());
-    find(&ui, "Bottom edge state band", AccessibleRole::RadioButton).invoke_accessible_default_action();
+    ui.set_rail_edge(3);
+    find(&ui, "Bottom edge state", AccessibleRole::RadioGroup).set_accessible_value("band");
     assert_eq!(said.borrow().last(), Some(&Intent::Edit("shell.bottom.state", Value::Chosen("band"))));
-    find(&ui, "Top edge state off", AccessibleRole::RadioButton).invoke_accessible_default_action();
+    ui.set_rail_edge(0);
+    find(&ui, "Top edge state", AccessibleRole::RadioGroup).set_accessible_value("off");
     assert_eq!(said.borrow().last(), Some(&Intent::Edit("shell.top.state", Value::Chosen("off"))));
 }
 
@@ -219,15 +222,18 @@ fn blank() {
 }
 
 fn shown_size(ui: &ConfigWindow) -> (f32, f32) {
-    // The size is laid out on a look; the `changed` handlers that draw it again run on the event loop's turn.
-    find(ui, "Monitor mock", AccessibleRole::Image).size();
-    slint::platform::update_timers_and_animations();
+    // The size is laid out on a look; the `changed` handlers that draw it again run on the event loop's turn,
+    // and the picture's own proportions may change the room it has once more.
+    for _ in 0..3 {
+        find(ui, "Monitor mock", AccessibleRole::Image).size();
+        slint::platform::update_timers_and_animations();
+    }
     let s = find(ui, "Monitor mock", AccessibleRole::Image).size();
     (s.width, s.height)
 }
 
 #[test]
-fn the_preview_fills_the_page_column_in_the_monitors_aspect_and_is_drawn_at_its_shown_size() {
+fn the_picture_takes_the_room_there_is_in_the_monitors_aspect_and_is_drawn_at_its_shown_size() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (ui, _) = window();
     blank();
@@ -236,8 +242,7 @@ fn the_preview_fills_the_page_column_in_the_monitors_aspect_and_is_drawn_at_its_
     ui.window().set_size(slint::LogicalSize::new(1500.0, 9000.0));
     showing(&ui, &Config::default());
     let wide = shown_size(&ui);
-    // The Shell page keeps every tab's column width: the preview grows up to it, no further.
-    assert!(wide.0 >= narrow.0 && wide.0 > 500.0, "{narrow:?} {wide:?}");
+    assert!(wide.0 >= narrow.0 + 200.0, "a wider window is a larger monitor: {narrow:?} {wide:?}");
     assert!((wide.0 / wide.1 - 16.0 / 9.0).abs() < 0.02, "{wide:?}");
     // No stretching: the picture is the displayed size (scale factor 1 here).
     let image = ui.get_shell_mock().size();
@@ -276,6 +281,7 @@ fn px_field(px: f64) -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>, Config) {
     cfg.shell_file.state[Side::Left as usize] = Some(EdgeState::Band);
     cfg.shell_file.thickness[Side::Left as usize] = Some(px);
     showing(&ui, &cfg);
+    ui.set_rail_edge(1);
     (ui, said, cfg)
 }
 
@@ -346,4 +352,52 @@ fn typing_something_that_is_not_a_number_keeps_the_thickness() {
     let before = said.borrow().len();
     left_px(&ui).set_accessible_value("abc");
     assert_eq!(said.borrow().len(), before, "no edit was sent: {:?}", said.borrow());
+}
+
+/// Auto-hide stands beside each edge's off / rim / band, speaks through the edit door, and rests while the
+/// edge is off; the picture marks the edge (ADR 0023).
+#[test]
+fn an_edges_auto_hide_is_switched_beside_its_state_and_the_picture_shows_it() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (ui, said) = window();
+    let mut cfg = Config::default();
+    showing(&ui, &cfg);
+    let switch = |ui: &ConfigWindow, side: &str| {
+        ui.set_rail_edge(["Top", "Left", "Right", "Bottom"].iter().position(|s| *s == side).unwrap() as i32);
+        find(ui, &format!("{side} edge auto-hide"), AccessibleRole::Switch)
+    };
+    assert_eq!(switch(&ui, "Top").accessible_checked(), Some(false));
+    for side in ["Left", "Right", "Bottom"] {
+        assert_eq!(switch(&ui, side).accessible_enabled(), Some(false), "{side} is off: nothing to hide");
+    }
+    switch(&ui, "Top").invoke_accessible_default_action();
+    assert_eq!(said.borrow().last(), Some(&Intent::Edit("shell.top.auto-hide", Value::Flag(true))));
+    let tab = find(&ui, "Top edge state", AccessibleRole::RadioGroup);
+    let (a, b) = (tab.absolute_position(), switch(&ui, "Top").absolute_position());
+    assert!((a.y - b.y).abs() < 30.0 && b.x > a.x, "on the same line");
+
+    niriwin::shell::icon_font::resolve().expect("an icon font");
+    niriwin::shell::widgets::preset::fix_clock("14:32");
+    let gpu = niriwin::shell::gpu::Gpu::create(&std::env::temp_dir()).expect("this needs a hardware Direct3D device");
+    set_mock_painter(Box::new(move |ui, request| {
+        let px = niriwin::shell::mock::paint(&gpu.kit, &request).expect("a picture");
+        set_preview_image(ui, request.target, request.w, request.h, &px);
+    }));
+    let picture = |ui: &ConfigWindow, cfg: &Config| {
+        showing(ui, cfg);
+        shown_size(ui);
+        ui.get_shell_mock().to_rgba8_premultiplied().expect("the painter's picture")
+    };
+    for skin in niriwin::model::skin::SKINS {
+        cfg.frame.skin = skin;
+        let id = "shell.top.auto-hide";
+        niriwin::model::settings::edit(&mut cfg, id, &Value::Flag(false));
+        let plain = picture(&ui, &cfg);
+        assert!(niriwin::model::settings::edit(&mut cfg, id, &Value::Flag(true)));
+        let marked = picture(&ui, &cfg);
+        assert_eq!(switch(&ui, "Top").accessible_checked(), Some(true));
+        let apart = plain.as_bytes().iter().zip(marked.as_bytes()).filter(|(a, b)| a != b).count() / 3;
+        let all = plain.width() as usize * plain.height() as usize;
+        assert!(apart > 100 && apart < all / 20, "{skin:?}: a mark, and the band still there to edit ({apart} of {all})");
+    }
 }

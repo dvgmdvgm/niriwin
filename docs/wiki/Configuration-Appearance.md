@@ -39,7 +39,7 @@ Two more colours ring floating windows:
 | `floating-ring` | The focus ring around a floating window |
 | `sticky-ring` | The focus ring around a sticky window |
 
-The colours above are worn by the skins `amber` and `glass`; a [shell of its own](./Configuration-Shell.md#skins) has its own.
+The colours above are worn by the skins `amber` and `glass`; the [other five](./Configuration-Shell.md#skins) have their own.
 
 ### `follow-wallpaper`
 

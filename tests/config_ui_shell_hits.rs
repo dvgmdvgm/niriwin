@@ -39,6 +39,7 @@ fn window() -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(6);
+    ui.set_studio(true);
     (ui, said)
 }
 
@@ -106,7 +107,7 @@ fn a_click_at_a_widgets_drawn_centre_selects_it_whatever_the_widths_in_its_zone(
 #[test]
 fn a_rim_at_the_smallest_window_size_is_hittable() {
     let (ui, said) = window();
-    ui.window().set_size(slint::LogicalSize::new(720.0, 9000.0));
+    ui.window().set_size(slint::LogicalSize::new(820.0, 9000.0));
     let mut cfg = Config::default();
     cfg.shell_file.state[Side::Top as usize] = Some(EdgeState::Rim);
     cfg.shell_file.thickness[Side::Top as usize] = Some(10.0);

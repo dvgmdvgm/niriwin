@@ -1,233 +1,80 @@
-//! **Notch**: one cut in the top edge that turns into whatever is asked for (ADR 0020).
+//! **Notch**: the edge itself is cut, and the cut turns into whatever is asked for (ADR 0020), on whichever edge
+//! the user stood it.
 
 use super::*;
 
 const F: Face = Face::Sans;
-
-/// The cut: `w` by `h` under the edge round `cx`, its shoulders of radius `e` running into the edge.
-fn cut(cx: f32, w: f32, h: f32, e: f32, r: f32) -> Outline {
-    let (l, k) = (cx - w / 2.0, cx + w / 2.0);
-    let r = r.min(h / 2.0);
-    let e = e.min(h - r).max(0.0);
-    vec![
-        Cmd::Move(l - e, 0.0),
-        Cmd::Arc { x: l, y: e, r: e, cw: true },
-        Cmd::Line(l, h - r),
-        Cmd::Arc { x: l + r, y: h, r, cw: false },
-        Cmd::Line(k - r, h),
-        Cmd::Arc { x: k, y: h - r, r, cw: false },
-        Cmd::Line(k, e),
-        Cmd::Arc { x: k + e, y: 0.0, r: e, cw: true },
-        Cmd::Close,
-    ]
-}
-
-/// A capsule of glass over the wallpaper.
-fn capsule(p: &mut P, x: Box2) {
-    let mut o = Outline::new();
-    crate::model::frame::rounded(&mut o, &x, x.h() / 2.0);
-    if let (Some(w), Some(g)) = (p.wall(), p.shape(&o)) {
-        p.glass(&w, &g, 1.0);
-        gfx::fill_geometry(p.kit, &g, p.c.ground, 0.62);
-    }
-    p.stroke(x, 99.0, 1.0, 0xFF_FF_FF, 0.10);
-    p.solid(x);
-}
 
 fn card(p: &P, x: Box2) {
     p.rr(x, 18.0, 0xFF_FF_FF, 0.07);
 }
 
 pub fn paint(p: &mut P) {
-    let c = p.c;
-    let home = p.home(Side::Top);
-    if home {
-        let l = left(p);
-        let r = right(p);
-        p.take(Side::Top, 0.0, l);
-        p.take(Side::Top, r, p.w);
-    }
-    if p.home(Side::Bottom) {
-        dock(p);
-    }
-
-    let main = p.open(Kind::Dashboard) || p.open(Kind::Launcher);
-    let power = p.open(Kind::Session);
-    let note = p.note();
-    let osd = p.open(Kind::Osd);
-    // One thing at a time, the most asked for first.
-    let which = if main { 0 } else if power { 1 } else if osd { 2 } else if note.is_some() { 3 } else { 4 };
-    let wide = (p.w - 80.0).min(1000.0);
-    let idle = if p.media().is_some() { 316.0 } else { 236.0 };
-    let (tw, th) = [(wide, 414.0), (388.0, 104.0), (330.0, 52.0), (424.0, 92.0), (idle, if home { 44.0 } else { -4.0 })][which];
-    let feel = if which == 4 { SOFT } else { BOUNCE };
-    let w = p.to("w", 0, tw, feel);
-    let h = p.to("h", 0, th, feel).max(if home { 30.0 } else { 0.0 });
-    let big = p.yes("big", 0, main, SOFT);
-    let cx = p.w / 2.0;
-    if home {
-        p.take(Side::Top, cx - idle / 2.0 - 16.0, cx + idle / 2.0 + 16.0);
-    } else if h < 2.0 {
-        // Put away, it comes out of the edge when it is asked for.
-        p.behind(false, true, Box2::default());
-        return;
-    }
-    let r = lerp(20.0, 30.0, big);
-    let e = lerp(16.0, 26.0, big);
-    let body = b(cx - w / 2.0 - e, 0.0, w + 2.0 * e, h);
-
-    // What is behind it: the desktop as it was when it opened, else the wallpaper.
-    let area = b(cx - wide / 2.0 - 40.0, 0.0, wide + 80.0, 460.0);
-    let shot = p.behind(which != 4, h < 46.0, area);
-    if big > 0.01 {
-        p.shade(b(cx - w / 2.0, -20.0, w, h + 20.0), r, 16.0, 6.0, 0.45 * big);
-    }
-    if let Some(g) = p.shape(&cut(cx, w, h, e, r)) {
-        if let Some(s) = shot.or_else(|| p.wall()) {
-            p.glass(&s, &g, 1.0);
-        }
-        gfx::fill_geometry(p.kit, &g, c.ground, 0.80);
-    }
-    p.solid(b(cx - w / 2.0, 0.0, w, h));
-    p.mark(body.grow(3.0));
-
-    // Each content comes up as the body reaches it, and is gone before the next one shows.
-    let kit = p.kit;
-    let clip = p.px(&b(cx - w / 2.0, 0.0, w, h));
-    let shown: [f32; 5] = std::array::from_fn(|i| p.yes("in", i, which == i, if which == i { (150.0, 1.0) } else { (900.0, 1.0) }));
-    gfx::clip(kit, clip, || {
-        for (i, a) in shown.into_iter().enumerate() {
-            p.scene(a * a, 0.94 + 0.06 * a, cx, 0.0, |p| match i {
-                0 => panel(p, b(cx - wide / 2.0 + 14.0, 14.0, wide - 28.0, 386.0)),
-                1 => verbs(p, b(cx - 180.0, 12.0, 360.0, 80.0)),
-                2 => volume(p, b(cx - 150.0, 0.0, 300.0, 50.0)),
-                3 => {
-                    if let Some(n) = &note {
-                        letter(p, n, b(cx - 196.0, 8.0, 392.0, 76.0));
-                    }
-                }
-                _ => rest(p, b(cx - idle / 2.0 + 8.0, 0.0, idle - 16.0, 44.0)),
-            });
+    let (main, find, power, osd) = (p.open(Kind::Dashboard), p.open(Kind::Launcher), p.open(Kind::Session), p.open(Kind::Osd));
+    let note = if main { None } else { p.note() };
+    // The desktop as it was when the first of them opened, for all that is out.
+    let any = main || find || power || osd || note.is_some();
+    let gone = p.look.springs.iter().filter(|(k, _)| k.0 == "cut").all(|(_, s)| s.0.pos()[0] < 2.0);
+    let shot = p.behind(any, gone, b(0.0, 0.0, p.w, p.h));
+    let wide = (p.free().w() - 80.0).min(748.0);
+    grow(p, Kind::Dashboard, 0, (wide, 414.0), main, &shot, |p, x| panel(p, x.grow(-14.0)));
+    grow(p, Kind::Launcher, 1, (320.0, 402.0), find, &shot, |p, x| programs(p, x.grow(-14.0)));
+    grow(p, Kind::Session, 2, (388.0, 104.0), power, &shot, |p, x| verbs(p, x.grow(-12.0)));
+    grow(p, Kind::Osd, 3, (330.0, 52.0), osd, &shot, |p, x| volume(p, b(x.l + 15.0, x.t, 300.0, 50.0)));
+    grow(p, Kind::Notifications, 4, (424.0, 92.0), note.is_some(), &shot, |p, x| {
+        if let Some(n) = &note {
+            letter(p, n, x.grow(-8.0));
         }
     });
 }
 
-/// The left end; where it ends.
-fn left(p: &mut P) -> f32 {
+/// **A cut that grows**: out of the edge under what stands in its zone, as deep as the band and then its own
+/// depth, `w` by `h` of it free for `draw`.
+#[allow(clippy::too_many_arguments)]
+fn grow(p: &mut P, k: Kind, n: usize, (w, h): (f32, f32), on: bool, shot: &Option<Small>, draw: impl FnOnce(&mut P, Box2)) {
     let c = p.c;
-    let x = b(8.0, 8.0, 32.0, 32.0);
-    capsule(p, x);
-    let over = p.hit(x, Hit::Logo);
-    let k = p.yes("logo", 0, over, QUICK);
-    p.ico("apps", 24.0, 24.0, 17.0 + 2.0 * k, c.ink, false);
-    let desks = p.desks();
-    let mut at = 48.0 + 4.0;
-    let ws: Vec<f32> = desks.iter().enumerate().map(|(i, d)| p.to("ws", i, if d.active { 56.0 } else { 24.0 }, BOUNCE)).collect();
-    let all: f32 = ws.iter().sum::<f32>() + 8.0;
-    let row = b(48.0, 8.0, all, 32.0);
-    capsule(p, row);
-    p.hit(row, Hit::Pill);
-    for (i, d) in desks.iter().enumerate() {
-        let cell = b(at, 8.0, ws[i], 32.0);
-        let over = p.hit(cell, Hit::Workspace(i));
-        let t = p.yes("ws.on", i, d.active, SOFT);
-        let small = if d.apps.is_empty() { 2.6 } else { 4.2 } + if over { 1.2 } else { 0.0 };
-        let (cw, ch) = (lerp(small * 2.0, ws[i] - 8.0, t), lerp(small * 2.0, 18.0, t));
-        let rgb = gfx::mix(if d.apps.is_empty() { c.dim } else { c.ink }, c.accent, t);
-        p.rr(b(cell.l + (ws[i] - cw) / 2.0, 24.0 - ch / 2.0, cw, ch), 99.0, rgb, 1.0);
-        if d.active {
-            p.text(d.number(), cell, (F, 12.0, 700), Align::Center, c.on, t);
-        }
-        at += ws[i];
-    }
-    row.r
-}
-
-/// The right end; where it begins.
-fn right(p: &mut P) -> f32 {
-    let c = p.c;
-    let mut x = p.w - 8.0;
-    // The time and the sky.
-    let clock = p.clock();
-    let sky = p.weather();
-    let f = (F, 14.5, 650);
-    let cw = p.wide(&clock, f) + 22.0;
-    let ww = sky.as_ref().map_or(0.0, |s| p.wide(&format!("{:.0}°", s.temp), (F, 13.5, 500)) + 26.0);
-    let a = b(x - cw - ww, 8.0, cw + ww, 32.0);
-    capsule(p, a);
-    p.hit(a, Hit::Clock);
-    if let Some(s) = &sky {
-        p.ico(&s.icon, a.l + 18.0, 24.0, 17.0, c.second, true);
-        p.text(&format!("{:.0}°", s.temp), b(a.l + 30.0, 8.0, ww, 32.0), (F, 13.5, 500), Align::Start, c.dim, 1.0);
-    }
-    p.text(&clock, b(a.r - cw, 8.0, cw, 32.0), f, Align::Center, c.ink, 1.0);
-    x = a.l - 8.0;
-    let st = p.status();
-    let sw = st.iter().map(|s| 24.0 + s.1.as_ref().map_or(0.0, |t| p.wide(t, (F, 12.5, 600)) + 4.0)).sum::<f32>() + 10.0;
-    let a = b(x - sw, 8.0, sw, 32.0);
-    capsule(p, a);
-    p.hit(a, Hit::Clock);
-    let mut at = a.l + 5.0;
-    for (g, t) in &st {
-        p.ico(g, at + 12.0, 24.0, 16.5, c.ink, false);
-        at += 24.0;
-        if let Some(t) = t {
-            let w = p.wide(t, (F, 12.5, 600));
-            p.text(t, b(at - 1.0, 8.0, w + 2.0, 32.0), (F, 12.5, 600), Align::Start, c.ink, 1.0);
-            at += w + 4.0;
-        }
-    }
-    x = a.l - 8.0;
-    let n = p.tray_count();
-    if n > 0 {
-        let a = b(x - n as f32 * 26.0 - 10.0, 8.0, n as f32 * 26.0 + 10.0, 32.0);
-        capsule(p, a);
-        p.tray(x - 5.0, 24.0, 16.0, 26.0);
-        x = a.l - 8.0;
-    }
-    x + 8.0
-}
-
-/// The programs used most, as the launcher ranks them with nothing typed.
-fn dock(p: &mut P) {
-    let c = p.c;
-    if !p.st.launcher.query.is_empty() {
-        return;
-    }
-    let rows = p.rows();
-    let n = rows.len().min(7) as f32;
-    if n < 1.0 {
-        return;
-    }
-    let y = p.h - 55.0;
-    let body = b(p.w / 2.0 - (n * 46.0 + 10.0) / 2.0, y, n * 46.0 + 10.0, 48.0);
-    capsule(p, body);
-    p.take(Side::Bottom, body.l, body.r);
-    // An icon under the pointer stands up out of the dock.
-    p.mark(b(body.l - 6.0, y - 18.0, body.w() + 12.0, 70.0));
-    for (i, r) in rows.iter().take(7).enumerate() {
-        let cell = b(body.l + 5.0 + i as f32 * 46.0, y, 46.0, 48.0);
-        let over = p.hit(cell, Hit::LauncherItem(i)) && !p.open(Kind::Launcher);
-        let k = p.yes("dock", i, over, BOUNCE);
-        let s = 32.0 + 5.0 * k;
-        p.row_icon(r, b(cell.l + 23.0 - s / 2.0, y + 24.0 - s / 2.0 - 7.0 * k, s, s), c.ink);
-    }
-}
-
-fn rest(p: &mut P, x: Box2) {
-    let c = p.c;
-    p.hit(x, Hit::Clock);
-    let y = x.t + 22.0;
-    let Some(m) = p.media() else {
-        let d = p.date();
-        p.text(&d, x, (F, 14.0, 600), Align::Center, c.ink, 1.0);
-        return;
+    let rest = p.place(k, w, h, 0.0);
+    let side = p.side(k);
+    let flat = matches!(side, Side::Top | Side::Bottom);
+    let free = p.free();
+    let (edge, band, own) = match side {
+        Side::Top => (0.0, free.t, h),
+        Side::Bottom => (p.h, p.h - free.b, h),
+        Side::Left => (0.0, free.l, w),
+        Side::Right => (p.w, p.w - free.r, w),
     };
-    p.cover(b(x.l, 8.0, 28.0, 28.0), 9.0);
-    let r = b(x.l + 38.0, 8.0, x.w() - 74.0, 28.0);
-    p.wave(r.l, r.r, y, 4.0, c.accent, gfx::mix(c.ground, c.ink, 0.30), false);
-    p.ico(if m.playing { "pause" } else { "play_arrow" }, x.r - 14.0, y, 19.0, c.ink, true);
-    p.hit(b(x.r - 30.0, 6.0, 32.0, 32.0), Hit::Panel(Ctl::PlayPause));
+    let (ra, rz) = if flat { (rest.l, rest.r) } else { (rest.t, rest.b) };
+    let mid = (ra + rz) / 2.0;
+    let (fa, fz) = p.seat(k).map_or((mid - 40.0, mid + 40.0), |s| if flat { (s.l - 12.0, s.r + 12.0) } else { (s.t - 12.0, s.b + 12.0) });
+    let feel = if on { BOUNCE } else { SOFT };
+    let id = 3 * n;
+    let a = p.to("cut.a", id, if on { ra } else { fa.max(ra) }, feel);
+    let z = p.to("cut.a", id + 1, if on { rz } else { fz.min(rz) }, feel);
+    let deep = p.to("cut", n, if on { own } else { 0.0 }, feel).max(0.0);
+    if deep < 1.0 {
+        return;
+    }
+    let big = (deep / 200.0).clamp(0.0, 1.0);
+    let o = crate::shell::dress::cut(side, edge, a, z, band + deep, lerp(14.0, 24.0, big), lerp(18.0, 28.0, big));
+    let body = if flat { Box2::new(a, edge.min(edge + (band + deep) * if side == Side::Top { 1.0 } else { -1.0 }), z, edge.max(edge + (band + deep) * if side == Side::Top { 1.0 } else { -1.0 })) } else { Box2::new(edge.min(edge + (band + deep) * if side == Side::Left { 1.0 } else { -1.0 }), a, edge.max(edge + (band + deep) * if side == Side::Left { 1.0 } else { -1.0 }), z) };
+    if big > 0.2 {
+        p.shade(body, 28.0, 16.0, 6.0, 0.45 * big);
+    }
+    if let Some(g) = p.shape(&o) {
+        if let Some(s) = shot.clone().or_else(|| p.wall()) {
+            p.glass(&s, &g, 1.0);
+        }
+        gfx::fill_geometry(p.kit, &g, c.ground, 0.82);
+    }
+    p.mark(body.grow(28.0));
+    // What of it is off the band takes the mouse; the band's own widgets keep theirs.
+    let open = body.intersect(&free);
+    if on {
+        p.solid(open);
+    }
+    let t = p.yes("in", n, on, if on { (150.0, 1.0) } else { (900.0, 1.0) });
+    let (kit, clip) = (p.kit, p.px(&open));
+    gfx::clip(kit, clip, || p.scene(t * t, 0.94 + 0.06 * t, (rest.l + rest.r) / 2.0, (rest.t + rest.b) / 2.0, |p| draw(p, rest)));
 }
 
 fn volume(p: &mut P, x: Box2) {
@@ -324,23 +171,17 @@ fn slider(p: &mut P, x: Box2, s: super::super::Slider, glyph: &str) {
     p.hit(x, Hit::Slider(s, p.px(&x)));
 }
 
-fn home(p: &mut P, x: Box2) {
+/// Search, and the programs.
+fn programs(p: &mut P, x: Box2) {
     let c = p.c;
-    let (a, m) = (268.0, 252.0);
-    // Search and the programs.
+    let a = x.w();
     let f = b(x.l, x.t, a, 44.0);
     p.rr(f, 15.0, 0xFF_FF_FF, 0.08);
     p.ico("search", f.l + 22.0, f.t + 22.0, 19.0, c.dim, false);
-    let t = b(f.l + 42.0, f.t, a - 54.0, 44.0);
-    if p.open(Kind::Launcher) {
-        p.field(t, (F, 15.0, 500), c.ink, c.dim);
-    } else {
-        p.text("Search programs", t, (F, 15.0, 500), Align::Start, c.dim, 1.0);
-        p.hit(f, Hit::Logo);
-    }
+    p.field(b(f.l + 42.0, f.t, a - 54.0, 44.0), (F, 15.0, 500), c.ink, c.dim);
     let rows = p.rows();
     let sel = p.st.launcher.selected.min(rows.len().saturating_sub(1));
-    if p.open(Kind::Launcher) && !rows.is_empty() {
+    if !rows.is_empty() {
         let y = p.to("row", 0, sel as f32 * 47.0, BOUNCE);
         p.rr(b(x.l, x.t + 54.0 + y, a, 46.0), 15.0, 0xFF_FF_FF, 0.12);
     }
@@ -356,8 +197,13 @@ fn home(p: &mut P, x: Box2) {
     if rows.is_empty() {
         p.text("Nothing found", b(x.l, x.t + 54.0, a, 46.0), (F, 15.0, 500), Align::Center, c.dim, 1.0);
     }
+}
+
+fn home(p: &mut P, x: Box2) {
+    let c = p.c;
+    let m = 252.0;
     // Switches, music, the month.
-    let l = x.l + a + 12.0;
+    let l = x.l;
     let sw = p.switches();
     let n = sw.len().clamp(1, 5) as f32;
     let cw = (m - (n - 1.0) * 7.0) / n;

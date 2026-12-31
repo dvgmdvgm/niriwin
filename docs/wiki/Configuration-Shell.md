@@ -1,6 +1,6 @@
 # Configuration: Shell
 
-The shell is everything NiriWin draws along the screen edges: the bands, the rims, and the drawers that grow out of them. There is one shell, there are no layouts, and it can wear one of seven [skins](#skins).
+The shell is everything NiriWin draws along the screen edges: the bands, the rims, and the drawers that grow out of them. What stands where is yours; one of seven [skins](#skins) says how it looks. The easiest way to arrange it is the [builder](#the-builder) in the settings window.
 One section, `[shell]`, holds all of it. A file is written in this form; the old `[bar]` and `[frame]` sections are only read (see [Old files](#old-files)).
 
 ```toml
@@ -13,7 +13,8 @@ dashboard-zone = "center"  # and where on that edge: left | center | right
 
 [shell.top]
 state = "band"             # off | rim | band
-thickness = 32             # logical pixels, 0 to 120; absent: the style's own
+thickness = 32             # logical pixels, 0 to 120; absent: as the skin is made
+auto-hide = false          # true: off the screen until the pointer reaches the edge
 widgets = [
   { kind = "workspaces", zone = "left", workspaces = 5 },
   { kind = "clock", zone = "right", look = { active = "fill" } },
@@ -25,52 +26,32 @@ preset = "amber"
 
 ## Default and Reset
 
-The default shell is the top edge as a band with the default widgets, the other edges off, no fixed drawers. **Reset** in the settings window returns the shell to it.
+The default shell is the top edge as a band with the default widgets, the other edges off, no fixed drawers. **Reset arrangement** in the [builder](#the-builder) returns the shell to it.
 There are no layouts. An old file's `kind` (`bar`, `frame`, `custom`), `style` and `[shell.layouts.*]` are read once into the one form and never written back (see [Old files](#old-files)).
 
 ## Skins
 
-`skin` chooses the shell. The first two stand on your edges and draw your widgets; the other five are shells of their own.
+`skin` says how the shell looks, and nothing else: your edges, widgets, drawers and their settings stay the same under every one of them.
 
 | `skin` | What it is |
 |---|---|
 | `amber` | The plain shell (the default). |
 | `glass` | Your edges as floating capsules and panels of liquid glass: soft in the middle, a lens along the rim that bends the desktop under it, with one light running round. What moves behind a panel moves in it. On an empty workspace, a clock of glass over the wallpaper, with the weather, the music, the week and the load on drops below it. |
-| `notch` | One cut in the top edge that turns into the panel, the search, the volume, a message or the power verbs; capsules beside it, a dock of your most used programs below. |
-| `drops` | Tabs hang from the top edge. The volume, a message and the search come away from the middle one as a drop; rest the pointer on the left tab for the workspaces, on the middle one for the song. |
-| `showcase` | A bar below. On an empty workspace the desktop is seen through a cut shape among widgets, a shape to each workspace; the cut turns into the panel and the search field, and the volume runs round it. |
-| `stickers` | Loose stickers with an ink outline and a hard shadow; the panel is stuck on card by card. The moon turns the page to night, until the next start; before that it goes by the clock. |
-| `shade` | No bar: words over the wallpaper and a black island with the workspaces. A click at the top brings down a shade with the switches, a click on the line at the foot brings up the programs. |
+| `notch` | Black capsules, and in the middle of an edge a notch cut into it. What you ask for grows out of the edge as the same cut. |
+| `drops` | Tabs hang from the edges, one to a zone. What you ask for comes away from the tab it stands under as a drop. |
+| `showcase` | A round card to each widget. On an empty workspace the desktop is seen through a cut shape among widgets, a shape to each workspace; the cut turns into the panel and the search field, and the volume runs round the screen. |
+| `stickers` | Buttons on stickers with an ink outline and a hard shadow; the dashboard is stuck on card by card. By night the paper is dark; the moon in the dashboard turns the page by hand until the next start. |
+| `shade` | Words over the wallpaper and black pills. The dashboard and the launcher come with the whole desktop out of focus behind them. |
 
 What `glass`, `showcase` and `shade` show on an empty workspace lies under every window: a floating, sticky or unmanaged window stands over it and is moved as usual. A workspace is empty when no column stands on it.
 
-**A shell of its own** (`notch` to `shade`) has its own bands, colours and arrangement: `[shell.tokens]` and the accent do nothing on it. What it shows is what the plain shell shows: the workspaces, the tray, the media session, the levels, the switches, the notifications, the weather. A tray icon's popout and the shelf open as drawers on its own bodies. The wheel over its own things goes through the workspaces.
+Set `desk = false` in `[shell]` (**Dressed empty desk** in the builder) to leave an empty workspace bare.
 
-### Your edges in a shell of its own
-
-Each of the five keeps its own edges, widgets, zone bindings and drawers, in a table of its name with the same keys as `[shell]`. Amber and Glass share `[shell.top]` to `[shell.bottom]`.
-
-```toml
-[shell.notch.left]          # an edge Notch does not use itself
-state = "band"
-thickness = 60
-widgets = [ { kind = "tasks", zone = "center" } ]
-
-[shell.notch.top]           # its own band: your widgets stand between its things
-widgets = [ { kind = "sysmon", zone = "right" } ]
-
-[shell.notch]
-dashboard-edge = "left"     # out of an edge, instead of the shell's own form
-inactive-opacity = 90       # this shell's; any skin but amber takes it, glass too
-```
-
-- The settings window edits the shell that is on, and its preview shows that shell. **Reset** puts back that shell alone.
-- On the shell's own band the `left` zone is the first free stretch, `center` and `right` the last one. What does not fit goes into **+N** as everywhere. The band is never thinner than what is on it; `state = "off"` puts the shell's own things there away.
-- Drawers open in the shell's own form until you put one on an edge. Remove it from the edge and it goes back to that form; remove it again and it is off. Hover triggers work for a drawer on an edge.
+`notch` to `shade` have shapes and colours of their own: of `[shell.tokens]` they take the sizes, `gap`, `icons` and `lowercase`, and a widget's own `look`. An edge without a `thickness` is as thick as the skin is made for; with one, everything on it grows or shrinks to that.
 
 ### What else follows the skin
 
-The focus ring, the insertion hint, the tab strips, the overview, the chord sheet, the key tips and the settings window are drawn in the look of the shell that is on, and each shell has its own [window opacity](./Configuration-Layout.md). The ring's thickness stays yours (Glass draws it as a tube of coloured glass, half as wide again: a thicker `ring` shows more of the glass). A shell of its own has its own colours for a floating and a sticky window's ring; Amber and Glass use yours.
+The focus ring, the insertion hint, the tab strips, the overview, the chord sheet, the key tips and the settings window are drawn in the look of the skin that is on, and each skin has its own [window opacity](./Configuration-Layout.md): `inactive-opacity = 90` under `[shell.notch]`. The ring's thickness stays yours (Glass draws it as a tube of coloured glass, half as wide again: a thicker `ring` shows more of the glass). `notch` to `shade` have their own colours for a floating and a sticky window's ring; Amber and Glass use yours.
 
 On `glass`, `shape`, `hairline`, `active`, `pill-radius`, `inactive-fill` and the ground colours of `[shell.tokens]` do nothing; your accent and sizes stay.
 
@@ -85,11 +66,34 @@ Four tables, `[shell.top]`, `[shell.left]`, `[shell.right]`, `[shell.bottom]` (l
 |---|---|---|
 | `state` | `off`, `rim`, `band` | `off`: nothing there. `rim`: a thin strip, no widgets, 10 px unless `thickness` says. `band`: a strip with widgets. |
 | `thickness` | 0 to 120 | The edge's thickness in logical pixels. Absent: a rim is 10, the top band is the style's bar height. |
+| `auto-hide` | `true`, `false` (default) | The edge stays off the screen until the pointer rests on it. See [Auto-hide](#auto-hide). |
 | `widgets` | a list | The widgets on this edge, in order. Absent: the default widgets for that edge. |
 
 "No top bar" is `[shell.top] state = "off"`.
 Widgets are laid out horizontally on the top and bottom, vertically on the left and right.
 Widgets that do not fit their zone are dropped from the end of the zone into a **+N** pill, which opens a drawer with the hidden ones.
+
+### Auto-hide
+
+For a monitor that can burn in, or for the space:
+
+```toml
+[shell.top]
+auto-hide = true
+```
+
+Or switch on **Auto-hide** beside the edge's off / rim / band in the [builder](#the-builder). It works for a rim and a band, on any edge, in every skin.
+
+- While hidden, nothing of the edge is on the screen: no line, no rim, and clicks at the screen's edge go to your window.
+- Rest the pointer on the edge of the screen for the [hover delay](#drawer-triggers-and-the-hover-delay) and it slides out over your windows. It goes when the pointer leaves it, or when the panel you opened from it closes.
+- It takes no space: columns use the whole monitor, and nothing moves when it comes and goes.
+- The corners of the screen belong to the [hot corner](./Overview.md): 8 pixels at each end of an edge do not bring it out.
+- The volume, a message or a panel opened by a chord comes without it.
+- A fullscreen program keeps it away. With `[animations] scale = 0` it appears and disappears at once.
+- Between two monitors the pointer does not stop at the seam: rest it on the last two pixels of the edge.
+- To drop something on the bar or the shelf, hold it at the edge until the bar comes out.
+- If you keep Explorer's taskbar and it hides itself too, put NiriWin's edge on another side: on the same one both come out.
+- What `glass`, `showcase` and `shade` show on an empty workspace is not a bar and stays. If your screen burns in, take another skin, or keep a window open.
 
 ## Widgets
 
@@ -97,17 +101,34 @@ A widget is one entry of an edge's list: an instance, so two Workspaces widgets 
 
 | Key | Meaning |
 |---|---|
-| `kind` | Required. `workspaces`, `floats`, `layer`, `deaf`, `shelf`, `clock`, `media`, `sysmon`, `keyboard`, `quick-settings`, `actions`, `power`, `custom`, `logo`, `title`, `tray`, `status`, `tasks` |
+| `kind` | Required. `workspaces`, `floats`, `layer`, `deaf`, `shelf`, `clock`, `media`, `sysmon`, `keyboard`, `quick-settings`, `actions`, `power`, `custom`, `logo`, `title`, `tray`, `status`, `tasks`, `weather`, `dashboard`, `notifications` |
 | `zone` | `left`, `center`, `right` (default `right`) |
 | `enabled` | `false` keeps the entry but does not draw it |
 | `monitors` | `all`, `primary`, or monitor names |
 | `open` | `hover` or `click`: when the widget's panel opens. Absent: the kind's own (the tray and Tasks on hover, the others on click). A hover panel opens after the [hover delay](#drawer-triggers-and-the-hover-delay). |
 | `look` | The widget's own style tokens, see below |
-| `workspaces` | `workspaces` kind only: how many workspaces its pill shows, 1 to 10 (default 5) |
-| `tray-mode` | `tray` kind only: `all`, `pinned` or `chosen` |
 | `left`, `right`, `middle`, `wheel-up`, `wheel-down` | An action bound to that input; `""` unbinds it |
 | `label`, `icon`, `command` | `custom` kind: the button's text, glyph and command line |
 | `label`, `group`, `scope`, `item-width`, `count`, `progress`, `pinned` | `tasks` kind, see [Tasks](#tasks) |
+
+### What a widget shows
+
+Each kind has options of its own. They hold under every skin.
+
+| Kind | Key | Values | Meaning |
+|---|---|---|---|
+| `workspaces` | `names` | `all` (default), `active`, `none` | On which workspaces the name stands beside the number |
+| | `icons` | `all` (default), `active`, `none` | On which workspaces the icons of their programs stand |
+| | `workspaces` | 1 to 10 | How many are shown at once |
+| `clock` | `date` | `true` / `false` (default) | The day of the week and the date before the time |
+| `media` | `cover` | `true` / `false` (default) | The picture of what is playing |
+| | `text` | `all` (default), `title`, `none` | The artist and the title, the title alone, or neither |
+| `sysmon` | `cpu`, `ram`, `net` | `true` (default) / `false` | Which readings are shown |
+| `weather` | `text` | `true` / `false` (default) | The weather in words after the temperature |
+| `logo`, `dashboard` | `text` | `true` / `false` (default) | The name beside the icon |
+| `tray` | `tray-mode` | `all` (default), `pinned`, `chosen` | Which icons |
+
+`weather`, `dashboard` and `notifications` open the dashboard on a click, `logo` the launcher. For a dock, use `tasks` with pinned programs in the centre of an edge.
 
 A kind's own setting on a widget of another kind is reported in the log, never silently kept.
 
@@ -183,7 +204,7 @@ right-middle = "toggle-mute"
 
 Defaults, which keep the wheel as it always was: the wheel up / down over any zone of the top and left edges is `volume-up` / `volume-down`, over the bottom and right edges `brightness-up` / `brightness-down`. No other button has a default. On a corner the edge the pointer is on decides.
 A widget's own binding wins; a widget without a binding for that button does its own thing, and failing that the zone's binding applies. Over empty space the zone's binding applies.
-Select an empty zone in the settings window's preview to edit its bindings.
+Choose an empty zone in the [builder](#the-builder) to edit its bindings.
 
 ## Drawer triggers and the hover delay
 
@@ -206,11 +227,17 @@ dashboard-hover-delay = 0
 
 An old file without trigger keys reads as `span`; nothing is written until you change it.
 
-## The settings window's preview
+## The builder
 
-The preview of the shell is a picture to edit, not the shell: hovering it outlines what a click would select (an edge, a zone, a widget, a drawer) and opens no drawer, panel, menu or tray. A selected drawer, or the selected widget's panel, is drawn open and still.
-It fills its card, grows with the window, is drawn at the real resolution, and has the aspect of a real monitor (a chooser when there are several). Every target can be hit at 12 screen px at least, even a 3 px rim.
-Each edge has a pixel field next to off / rim / band, 0 to 120 like the file (arrows ±1, Shift+arrows ±10; the drag handle takes the same range). A selected drawer shows its trigger outlined, with handles and pixel fields for it.
+**Settings > Shell > Open the builder.** The window grows to nine tenths of the monitor and gives all of it to the arrangement; **Done** or `Esc` brings it back.
+
+- **On top**, the skin. It dresses everything and moves nothing.
+- **In the middle**, the monitor as it will look. Every widget is drawn with something in it, also one that is empty on your desktop now. Click a thing to choose it, drag it to another edge or zone, pull an edge's inner border to set its thickness. The chosen drawer, or the chosen widget's panel, is drawn open.
+- **Under it**, the *rail*: the chosen edge with a card for each widget and drawer in its three zones. A widget that shows nothing at the moment (Tasks with no windows, the shelf, the deafness warning) has its card like any other, with a word on when it shows. Drag a card to reorder it or into another zone; the cross takes it away. With the keyboard: `Enter` chooses, `Delete` takes away, `Ctrl` and an arrow moves.
+- **On the left**, the library of widgets and drawers. Drag one to the picture or the rail, or click it to add it to the chosen place. A placed thing dropped on the library is taken away.
+- **On the right**, the settings of what is chosen. A widget has three parts: **Display** (its options and its own look), **Behaviour** (when its panel opens, what each mouse button does) and **Place**. A drawer has its edge, zone and trigger; an empty zone its mouse bindings.
+
+Nothing is saved until **Apply** or **Save & Close**; **Cancel** puts everything back.
 
 ## Style tokens: `[shell.tokens]`
 

@@ -1,19 +1,19 @@
 //! **The shell's skins** (ADR 0019): what the same shell is made of. Amber is the plain shell as it
 //! always was; Glass is the same shell as floating capsules that blur and bend whatever is under
 //! them, on one grid, with one set of radii and a panel that grows out of the thing that opened it.
-//! The five after them are shells with an anatomy of their own (ADR 0020, [`Skin::own`]): each draws all
-//! of itself (`crate::shell::frame::look`), on bands of its own ([`Skin::wear`]).
+//! The five after them have an anatomy of their own (ADR 0020, [`Skin::own`]): each has its own bodies for
+//! widgets and its own forms for drawers (`crate::shell::frame::look`). What stands where is the user's under
+//! every one of them (ADR 0024): a skin never moves, adds or takes away a thing.
 //!
 //! Pure: which skin, what it does to the style tokens and the palette, how its drawers move, and
 //! [`Life`] - what is still moving, so a skin at rest costs no frame. `crate::shell::skin` draws.
 
 use crate::model::bar_style::{ActiveMark, BarStyle, Icons, Shape};
-use crate::model::bar_widgets::Kind as WKind;
 use crate::model::config::{mix, Palette};
 use crate::model::drawers::Kind;
 use crate::model::ease::{spring, Motion};
 use crate::model::settings::contrast_ratio;
-use crate::model::shell_config::{EdgeState, ShellSettings, Side, DRAWERS_KINDS, SIDES};
+use crate::model::shell_config::{EdgeState, ShellSettings, Side, SIDES};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Skin {
@@ -52,7 +52,7 @@ impl Skin {
         SKINS[(self as usize + 1) % SKINS.len()]
     }
 
-    /// Whether it is a shell with an anatomy of its own: it draws itself, on its own bands.
+    /// Whether it has an anatomy of its own: bodies for widgets and forms for drawers.
     pub fn own(self) -> bool {
         self as usize >= Skin::Notch as usize
     }
@@ -62,16 +62,40 @@ impl Skin {
         matches!(self, Skin::Glass | Skin::Showcase | Skin::Shade)
     }
 
-    /// Its bands, logical px, top and bottom: the space its windows are kept out of.
-    pub fn bands(self) -> (f64, f64) {
-        match self {
-            Skin::Notch => (48.0, 60.0),
-            Skin::Drops => (38.0, 0.0),
-            Skin::Showcase => (0.0, 52.0),
-            Skin::Stickers => (74.0, 0.0),
-            Skin::Shade => (44.0, 24.0),
+    /// How thick a band on `side` is while the user has not said, logical px; `None`: the bar preset's.
+    pub fn band(self, side: Side) -> Option<f64> {
+        let (flat, tall) = match self {
+            Skin::Notch => (48.0, 56.0),
+            Skin::Drops => (38.0, 52.0),
+            Skin::Showcase => (52.0, 60.0),
+            Skin::Stickers => (68.0, 72.0),
+            Skin::Shade => (44.0, 52.0),
+            Skin::Amber | Skin::Glass => return None,
+        };
+        Some(if matches!(side, Side::Top | Side::Bottom) { flat } else { tall })
+    }
+
+    /// **Where on a band `deep` logical px thick its bodies stand**: how far from the screen's edge, and how
+    /// deep they are. They follow the thickness the user gave, down to a line of text and up to a quarter
+    /// more than they are made for; past that they keep to the middle.
+    pub fn lane(self, side: Side, deep: f64) -> (f64, f64) {
+        let made = self.band(side).unwrap_or(deep);
+        // Off the screen's edge, off the desktop, at the thickness it is made for.
+        let (off, foot) = match self {
+            Skin::Notch => (8.0, 8.0),
+            Skin::Drops => (0.0, 4.0),
+            Skin::Showcase => (8.0, 8.0),
+            // With the hard shadow under them.
+            Skin::Stickers => (8.0, 12.0),
+            Skin::Shade => (7.0, 7.0),
             Skin::Amber | Skin::Glass => (0.0, 0.0),
-        }
+        };
+        let k = (deep / made).clamp(0.0, 1.0);
+        let k = k * k;
+        let high = (deep - (off + foot) * k).min((made - off - foot) * 1.25).max(0.0);
+        // Drops hang from the edge whatever its thickness.
+        let off = if self == Skin::Drops { 0.0 } else { off * k + (deep - (off + foot) * k - high) / 2.0 };
+        (off, high)
     }
 
     /// How many programs its launcher shows at once, and in how many columns.
@@ -86,32 +110,6 @@ impl Skin {
         }
     }
 
-    /// The thickness of its own band on `side`, if it has one there.
-    pub fn home(self, side: Side) -> Option<f64> {
-        let (top, bottom) = self.bands();
-        Some(match side {
-            Side::Top => top,
-            Side::Bottom => bottom,
-            _ => 0.0,
-        })
-        .filter(|n| *n > 0.0)
-    }
-
-    /// Where on its own band its things stand, logical px: how far from the screen's edge, and how high. What
-    /// the user adds there stands in the same line (ADR 0022).
-    pub fn lane(self, side: Side) -> Option<(f64, f64)> {
-        self.home(side)?;
-        Some(match (self, side) {
-            (Skin::Notch, Side::Top) => (8.0, 32.0),
-            (Skin::Notch, _) => (7.0, 48.0),
-            (Skin::Drops, _) => (0.0, 34.0),
-            (Skin::Showcase, _) => (9.0, 36.0),
-            (Skin::Stickers, _) => (14.0, 48.0),
-            (_, Side::Top) => (8.0, 30.0),
-            _ => (1.0, 22.0),
-        })
-    }
-
     /// The windows' opacity it is made for, focused and not (whole percent): Glass is seen through, Shade
     /// keeps what is not in hand in the shade, paper and Showcase's solid tones are not seen through.
     pub fn opacity(self) -> (u8, u8) {
@@ -124,23 +122,21 @@ impl Skin {
         }
     }
 
-    /// **The settings of a shell of its own as they are lived on** (ADR 0022): what it shows itself is read
-    /// though no widget says so, a band is no thinner than what the shell has on it, and the drawers in
-    /// its own forms stand on one edge, so the one asked for sends the other away.
+    /// **The user's arrangement as this skin wears it** (ADR 0024): nothing of it moves. A band whose thickness
+    /// was left to the skin has the skin's, and an empty desk is dressed where the skin has a dress for it.
     pub fn wear(self, s: &mut ShellSettings) {
-        if !self.own() {
-            return;
-        }
-        s.shows = vec![WKind::Workspaces, WKind::Tray, WKind::QuickSettings, WKind::Media, WKind::Status, WKind::Sysmon, WKind::Clock, WKind::FocusedTitle];
+        s.desk &= self.stage();
         for side in SIDES {
             let e = &mut s.edges[side as usize];
-            if let (Some(px), EdgeState::Band) = (self.home(side), e.state) {
-                e.thickness = Some(e.thickness.unwrap_or(px).max(px));
+            if e.state == EdgeState::Band {
+                e.thickness = e.thickness.or(self.band(side));
             }
         }
-        for (d, k) in s.drawers.iter_mut().zip(DRAWERS_KINDS).filter(|(d, _)| d.own) {
-            d.edge = if k == Kind::Osd { Side::Right } else { Side::Top };
-        }
+    }
+
+    /// Whether it has a form of its own for the drawer `k`; the rest come out as the plain ones, on its body.
+    pub fn forms(self, k: Kind) -> bool {
+        self.own() && matches!(k, Kind::Dashboard | Kind::Launcher | Kind::Session | Kind::Osd | Kind::Notifications)
     }
 
     /// How its drawers come out and go back; `None`: the shell's own curves. Out on a spring that
@@ -197,7 +193,7 @@ impl Skin {
     }
 }
 
-/// The colours a shell of its own is painted in.
+/// The colours a skin of its own is painted in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Own {
     pub ground: u32,

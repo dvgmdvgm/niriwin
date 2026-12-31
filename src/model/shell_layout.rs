@@ -82,20 +82,34 @@ fn thickness(s: &ShellSettings, side: Side, e: &Edge, m: &Monitor) -> f32 {
     }
 }
 
-/// **The layout** of `s` on `m`.
+/// **The layout** of `s` on `m`, every edge that is on out whole.
 pub fn layout(s: &ShellSettings, m: &Monitor) -> Layout {
-    let mut reserve = [0.0; 4];
-    for side in SIDES {
-        reserve[side as usize] = thickness(s, side, s.edge(side), m);
-    }
+    layout_out(s, m, [1.0; 4])
+}
+
+/// What each side takes from the work area: an edge that hides itself takes none (ADR 0023).
+pub fn reserved(s: &ShellSettings, m: &Monitor) -> [f32; 4] {
+    layout_out(s, m, SIDES.map(|side| !s.edge(side).hides() as u8 as f32)).reserve
+}
+
+/// How much of a band `full` thick is on the screen when it is `out` of the way out: whole pixels while it moves.
+pub fn seen(full: f32, out: f32) -> f32 {
+    if out >= 1.0 { full } else { (full * out.max(0.0)).round() }
+}
+
+/// [`layout`] with each edge as far out as `out` says, 0 away to 1 whole: a band slides off the screen
+/// whole, and away it is no edge at all.
+pub fn layout_out(s: &ShellSettings, m: &Monitor, out: [f32; 4]) -> Layout {
+    let full = SIDES.map(|side| thickness(s, side, s.edge(side), m));
+    let reserve: [f32; 4] = std::array::from_fn(|i| seen(full[i], out[i]));
     let [t, l, r, b] = reserve;
     let ui = m.ui_scale * m.dpi_scale;
     let rect = |side: Side| {
         let box_ = match side {
-            Side::Top => Box2::new(0.0, 0.0, m.w, t),
-            Side::Bottom => Box2::new(0.0, m.h - b, m.w, m.h),
-            Side::Left => Box2::new(0.0, t, l, m.h - b),
-            Side::Right => Box2::new(m.w - r, t, m.w, m.h - b),
+            Side::Top => Box2::new(0.0, t - full[0], m.w, t),
+            Side::Bottom => Box2::new(0.0, m.h - b, m.w, m.h - b + full[3]),
+            Side::Left => Box2::new(l - full[1], t, l, m.h - b),
+            Side::Right => Box2::new(m.w - r, t, m.w - r + full[2], m.h - b),
         };
         (reserve[side as usize] > 0.0).then_some(box_)
     };
@@ -149,15 +163,15 @@ pub struct Want {
     pub thickness: i32,
 }
 
-/// **Every edge that is on, as an application bar** on `monitors` (id, bounds, DPI): the top is
+/// **Every edge that is on and stays there, as an application bar** on `monitors` (id, bounds, DPI): the top is
 /// one like the rest.
 pub fn appbar_wants(monitors: &[(MonitorId, Rc, u32)], s: &ShellSettings, ui_scale: f32) -> Vec<Want> {
     let mut out = Vec::new();
     for &(monitor, b, dpi) in monitors {
         let m = Monitor { ui_scale, ..Monitor::new((b.2 - b.0) as f32, (b.3 - b.1) as f32, dpi as f32 / 96.0) };
-        let l = layout(s, &m);
+        let reserve = reserved(s, &m);
         for side in SIDES {
-            let t = l.reserve[side as usize].round() as i32;
+            let t = reserve[side as usize].round() as i32;
             if t <= 0 {
                 continue;
             }
@@ -172,6 +186,15 @@ pub fn appbar_wants(monitors: &[(MonitorId, Rc, u32)], s: &ShellSettings, ui_sca
     }
     out
 }
+
+/// Whether a pointer at `p`, as the mouse hook has it (unclipped), may be at the edge of one of `monitors`:
+/// a coarse sieve, the real place is read after.
+pub fn at_edge(p: (f64, f64), monitors: &[crate::model::geom::Rect]) -> bool {
+    let near = |v: f64, a: f64, b: f64| v - a < EDGE_NEAR || b - v <= EDGE_NEAR;
+    monitors.iter().find(|m| m.holds(p)).is_none_or(|m| near(p.0, m.x, m.right()) || near(p.1, m.y, m.bottom()))
+}
+
+const EDGE_NEAR: f64 = 8.0;
 
 // ---- Drawers (ticket 07) ----
 

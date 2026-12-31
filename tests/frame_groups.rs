@@ -42,5 +42,6 @@ fn an_empty_desk_has_only_its_own_readings_taken_at_full_pace() {
     assert_eq!((bars, sys), (Group::System as u32 | Group::Media as u32, 0));
     assert_eq!(readings_out(Skin::Glass, false, false), (0, 0), "windows over it: nothing is seen");
     assert_eq!(readings_out(Skin::Glass, true, false), (u32::MAX, u32::MAX), "a drawer may show any of them");
-    assert_eq!(readings_out(Skin::Notch, false, false), (u32::MAX, u32::MAX), "a shell of its own always does");
+    assert_eq!(readings_out(Skin::Notch, false, false), (0, 0), "a skin reads nothing of its own accord: the widgets do");
+    assert_eq!(readings_out(Skin::Shade, false, true), (u32::MAX, u32::MAX), "but for a desk it dresses with all of them");
 }

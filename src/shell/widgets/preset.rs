@@ -33,6 +33,7 @@ use crate::model::frame::Box2;
 use crate::model::shell_config::{Side, SIDES};
 use crate::model::shell_pointer::Part as HitPart;
 use crate::model::shell_slots::{edge_slots, shown_columns, vertical_form, words_fit, Form, Natural, Slot, TextMeasurer, WhichMonitor};
+use crate::shell::frame::gfx;
 use crate::shell::bar::{look, Look, ACCENT, ALARM, BACKGROUND, DEAF, FOREGROUND, MUTED, QUIET, SURFACE};
 use crate::shell::motion::{self, Language, Rider};
 use crate::shell::paint::{Kit, VAlign, Weight};
@@ -54,8 +55,6 @@ pub struct Preset {
     pub widgets: Vec<Widget>,
     /// Whether the zones of an open content drag stand on this edge: the one the Shelf stands on.
     pub zones: bool,
-    /// On a band a shell of its own already stands on: the free stretches of it, along the edge.
-    pub free: Option<Vec<(f32, f32)>>,
     pub band: std::cell::Cell<(i32, i32, i32)>,
 }
 
@@ -429,7 +428,7 @@ fn paint_band_in(kit: &Kit, p: &Preset, scale: f32) -> (i32, i32, i32) {
         look.widgets = p.widgets.clone();
     }
     // The system's acrylic is only known on a board that fixes the colour behind the bar.
-    if let Some(spots) = draw_bar(kit, &look, w, h, monitor, scale, p.side, snapshot.as_ref(), desk.is_some(), open, p.zones, p.free.as_deref()) {
+    if let Some(spots) = draw_bar(kit, &look, w, h, monitor, scale, p.side, snapshot.as_ref(), desk.is_some(), open, p.zones) {
         keep_spots(monitor, p.side, origin, spots, &look.widgets);
     }
     unsafe { dc.SetTransform(&before) };
@@ -454,6 +453,11 @@ pub(crate) fn hits(monitor: MonitorId) -> (Vec<Slot>, Vec<HitPart<Spot>>) {
         parts.extend(p.iter().map(|h| HitPart { slot: h.slot.map(|n| n + base), ..*h }));
     }
     (slots, parts)
+}
+
+/// Nothing of `monitor` is on its way anywhere: the next frame of it is drawn at rest.
+pub(crate) fn forget_motion(monitor: MonitorId) {
+    lock(&ANIM).retain(|((m, _), _)| *m != monitor);
 }
 
 /// The edges of `monitor` the painter draws now: the hits it kept for any other are stale.
@@ -538,7 +542,6 @@ fn draw_bar(
     open: Option<usize>,
     // Whether an open content drag puts its zones on this edge.
     zones_here: bool,
-    free: Option<&[(f32, f32)]>,
 ) -> Option<Vec<Spot>> {
     let edge = (monitor, side);
     let g = geo(&look.style, w, h, scale, side);
@@ -572,21 +575,27 @@ fn draw_bar(
         return None;
     };
     let (key, device, primary) = crate::shell::bar::facts_of(monitor);
-    let data = crate::shell::bar_data::current();
+    let mut data = crate::shell::bar_data::current();
+    if sampled(monitor) {
+        // The configurator's picture shows every widget, the ones that wait for something too.
+        data.media = data.media.filter(Option::is_some).or_else(|| Some(Some(crate::shell::bar_data::Media { title: "A song".into(), artist: "Somebody".into(), playing: true, ..Default::default() })));
+    }
     // A Workspaces widget with a count of its own shows that page of the workspaces (story 27); the
     // spots below name them by the full snapshot's index again.
-    let paged = look.widgets.iter().find(|w| w.kind == WKind::Workspaces && w.enabled && w.workspaces.is_some());
+    let paged = look.widgets.iter().find(|w| w.kind == WKind::Workspaces && w.enabled);
     let trimmed;
+    // On which workspaces a program stands, whatever of it the widget shows.
+    let busy: Vec<bool> = snap.pills.iter().map(|p| !p.columns.is_empty()).collect();
     let (first, snap) = match paged {
         Some(w) => {
             let (first, page) = super::visible(snap, w);
-            trimmed = BarSnapshot { pills: page.to_vec(), ..snap.clone() };
+            trimmed = BarSnapshot { pills: page.iter().map(|p| told(p, w)).collect(), ..snap.clone() };
             (first, &trimmed)
         }
         None => (0, snap),
     };
-    let laid = lay_out(kit, look, &g, &m, edge, snap, &data, (&key, &device, primary), free);
-    dress_band(kit, side, w, h, scale, &laid.items, free.is_some());
+    let laid = lay_out(kit, look, &g, &m, edge, snap, &data, (&key, &device, primary));
+    dress_band(kit, side, w, h, scale, &laid.items);
     // Only the top bar keeps the shapes of the old presets; every other edge is a plank.
     if side == Side::Top {
         paint_backdrop(kit, look, &g, &m, w, h, &laid.items, alpha);
@@ -611,29 +620,95 @@ fn draw_bar(
     }));
     // The pills are drawn as one set, in the first Workspaces widget's look.
     let ws = laid.items.iter().find(|(i, _)| i.kind == WKind::Workspaces).map(|(i, _)| i);
-    draw(kit, edge, snap, &laid.inner, &laid.dying, laid.step, &g, ws.map_or(&m, |i| &i.m), ws.map_or(look, |i| &i.look));
+    draw(kit, edge, snap, &laid.inner, &laid.dying, laid.step, &g, ws.map_or(&m, |i| &i.m), ws.map_or(look, |i| &i.look), busy.get(first..).unwrap_or(&[]));
     for (it, at) in &laid.items {
         paint_widget(kit, edge, &g, it, *at, snap, open == Some(it.index));
     }
     Some(spots)
 }
 
-/// **A body to each zone that holds something**, where no shader makes it: a shell of its own, and the
-/// configurator's picture of any skin ([`crate::shell::dress`]).
-fn dress_band(kit: &Kit, side: Side, w: i32, h: i32, scale: f32, items: &[(Item, RECT)], home: bool) {
+/// **The bodies the widgets stand on**, where no shader makes them: a skin with an anatomy of its own, and
+/// the configurator's picture of any skin ([`crate::shell::dress`]).
+fn dress_band(kit: &Kit, side: Side, w: i32, h: i32, scale: f32, items: &[(Item, RECT)]) {
     if crate::shell::skin::drawing().is_none() || crate::shell::skin::shaded() {
         return;
     }
     let v = matches!(side, Side::Left | Side::Right);
-    let spans: Vec<(f32, f32)> = [WZone::Left, WZone::Center, WZone::Right]
-        .into_iter()
-        .filter_map(|z| {
-            let along = |at: &RECT| if v { (at.top as f32, at.bottom as f32) } else { (at.left as f32, at.right as f32) };
-            items.iter().filter(|(it, _)| it.zone == z).map(|(_, at)| along(at)).filter(|(a, b)| b - a > 1.0).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)))
-        })
+    let seats: Vec<crate::shell::dress::Seat> = items
+        .iter()
+        .map(|(it, at)| crate::shell::dress::Seat { kind: (it.more == 0).then_some(it.kind), zone: it.zone, span: if v { (at.top as f32, at.bottom as f32) } else { (at.left as f32, at.right as f32) } })
+        .filter(|s| s.span.1 - s.span.0 > 1.0)
         .collect();
     let (bw, bh) = if v { (h, w) } else { (w, h) };
-    crate::shell::dress::band(kit, &crate::shell::dress::now(), side, Box2::new(0.0, 0.0, bw as f32, bh as f32), &spans, home, scale);
+    crate::shell::dress::band(kit, &crate::shell::dress::now(), side, Box2::new(0.0, 0.0, bw as f32, bh as f32), &seats, scale);
+}
+
+/// The skin with an anatomy of its own whose frame this is, if it is one's.
+fn own_skin() -> Option<crate::model::skin::Skin> {
+    crate::shell::skin::drawing().map(|(k, _)| k).filter(|k| k.own())
+}
+
+/// Whether what is drawn is the configurator's picture: it has things in it that the desktop may lack now.
+fn sampled(monitor: MonitorId) -> bool {
+    monitor == crate::shell::mock::MOCK_MONITOR
+}
+
+/// The number a pill is known by: its name may come and go with the option `names`.
+fn number(label: &str) -> &str {
+    label.split(" \u{b7} ").next().unwrap_or(label)
+}
+
+/// `p` with what its widget shows of it: the name and the programs, each on the workspaces it was asked for.
+fn told(p: &Pill, w: &Widget) -> Pill {
+    let mut p = p.clone();
+    if !w.shows_on("names", p.active) {
+        p.label = number(&p.label).to_string();
+    }
+    if !w.shows_on("icons", p.active) {
+        p.columns.clear();
+        p.faded = false;
+    }
+    p
+}
+
+/// The face the skin being drawn writes its bands in; `None`: the kit's own.
+fn face(weight: Weight) -> Option<(gfx::Face, u16)> {
+    use crate::model::skin::Skin;
+    let skin = own_skin().filter(|_| weight != Weight::Icon)?;
+    Some(match skin {
+        Skin::Stickers => (gfx::Face::Mono, 700),
+        Skin::Drops => (gfx::Face::Segoe, 600),
+        _ => (gfx::Face::Sans, 620),
+    })
+}
+
+/// How wide a line is as the skin being drawn writes it.
+fn text_width(kit: &Kit, s: &str, size: f32, weight: Weight) -> f32 {
+    match face(weight) {
+        Some((f, w)) if !s.is_empty() => gfx::measure(kit, s, gfx::Font::new(f, size, w)).0,
+        _ => kit.text_width(s, size, weight),
+    }
+}
+
+/// A line of a band. Shade writes straight on the wallpaper, with enough of a shadow to be read on a light one.
+#[allow(clippy::too_many_arguments)]
+fn put(kit: &Kit, x: f32, y: f32, w: f32, h: f32, s: &str, size: f32, weight: Weight, valign: VAlign, rgb: u32, alpha: f32) {
+    let line = |d: f32, rgb: u32, alpha: f32| match face(weight) {
+        Some((f, wt)) => gfx::text(kit, s, Box2::new(x, y + d, x + w, y + d + h), gfx::Font::new(f, size, wt), gfx::Align::Start, rgb, alpha),
+        None => kit.text(x, y + d, w, h, s, size, weight, valign, rgb, alpha),
+    };
+    if own_skin() == Some(crate::model::skin::Skin::Shade) {
+        line((size * 0.07).max(1.0), 0x05_1A_2A, 0.5 * alpha);
+    }
+    line(0.0, rgb, alpha);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_moving(kit: &Kit, x: f32, y: f32, w: f32, h: f32, s: &str, size: f32, weight: Weight, valign: VAlign, rgb: u32, alpha: f32) {
+    match face(weight) {
+        Some(_) => put(kit, x, y, w, h, s, size, weight, valign, rgb, alpha),
+        None => kit.text_moving(x, y, w, h, s, size, weight, valign, rgb, alpha),
+    }
 }
 
 /// The clock. Returns the leftmost pixel it claimed - the wall the pills stop at.
@@ -646,9 +721,8 @@ fn paint_clock(kit: &Kit, w: i32, h: i32) -> i32 {
         return right;
     }
     let size = font_size(h);
-    let width = kit.text_width(&text, size, Weight::Normal);
-    kit.text(
-        right as f32 - width,
+    let width = text_width(kit, &text, size, Weight::Normal);
+    put(kit, right as f32 - width,
         0.0,
         width,
         h as f32,
@@ -677,7 +751,7 @@ fn pill_width_n(kit: &Kit, pill: &Pill, shown: usize, m: &Metrics, look: &Look, 
     let columns: i32 = pill.columns.iter().take(shown).map(|p| pip_width(p, m)).sum();
     let between = shown.saturating_sub(1) as i32 * m.air;
     let after_label = if shown == 0 { 0 } else { m.air };
-    let label = kit.text_width(&say(&look.style, &pill.label), m.font, text_weight(&look.style)).ceil() as i32;
+    let label = text_width(kit, &say(&look.style, &pill.label), m.font, text_weight(&look.style)).ceil() as i32;
     m.pad * 2 + label + after_label + between + columns
 }
 
@@ -725,11 +799,12 @@ fn reconcile_pills(kit: &Kit, anim: &mut MonitorAnim, snap: &BarSnapshot, step: 
         let natural = pill_width_n(kit, pill, shown_columns(pill, step), m, look, v) as f32;
         let claimed = pool
             .iter_mut()
-            .find(|slot| slot.as_ref().is_some_and(|p| p.label == pill.label))
+            .find(|slot| slot.as_ref().is_some_and(|p| number(&p.label) == number(&pill.label)))
             .and_then(|slot| slot.take());
         let entry = match claimed {
             Some(mut p) => {
                 p.dying = false;
+                p.label = pill.label.clone();
                 p.pill = pill.clone();
                 retarget_width(&mut p.width, natural, rider);
                 p
@@ -797,15 +872,25 @@ fn geo(style: &BarStyle, w: i32, h: i32, scale: f32, side: Side) -> Geo {
     let ch = (bottom - top).max(1);
     // Zero derives the air at each end from the height: half of it, as the old bar kept.
     let pad = if style.padding > 0 { (style.padding as f32 * scale).round() as i32 } else { ch / 2 };
+    if let Some(skin) = own_skin() {
+        // The lane is the skin's bodies' already; what stands on them keeps off their rim.
+        let (rim, end) = (crate::shell::dress::rim_of(skin, h as f32), crate::shell::dress::end(skin, scale));
+        let (top, bottom) = (rim.round() as i32, h - rim.round() as i32);
+        let end = end.round() as i32;
+        return Geo { top, bottom, ch: (bottom - top).max(1), pad: end, inset: 0, x_right: w - end, scale, v: matches!(side, Side::Left | Side::Right) };
+    }
     Geo { top, bottom, ch, pad, inset, x_right: w - inset - pad, scale, v: matches!(side, Side::Left | Side::Right) }
 }
 
 /// The metrics for one style. A's are exactly the old ones: everything derived from the
 /// band's height, the pill's radius 8.
 fn metrics_for(style: &BarStyle, ch: i32, scale: f32) -> Metrics {
-    // A shell of its own writes in one size, however deep the edge.
-    let own = crate::shell::skin::drawing().is_some_and(|(k, _)| k.own());
-    let mut m = metrics(if own { ch.min((34.0 * scale).round() as i32) } else { ch }, scale);
+    // A skin of its own writes in one size, however deep the edge; Stickers' line is as high as its buttons.
+    let own = own_skin();
+    let mut m = metrics(if own.is_some() { ch.min((34.0 * scale).round() as i32) } else { ch }, scale);
+    if own.is_some() {
+        m.font = (m.font * 0.98).min(15.0 * scale);
+    }
     if style.font_size > 0 {
         m.font = style.font_size as f32 * scale;
     }
@@ -816,8 +901,20 @@ fn metrics_for(style: &BarStyle, ch: i32, scale: f32) -> Metrics {
 /// **A widget's own look on the bar** and the metrics it gives: the shell's tokens with the
 /// widget's overrides on top (`bar_widgets::look_of`), the colours they resolve to.
 fn own_look(look: &Look, w: &Widget, g: &Geo, m: &Metrics) -> (Look, Metrics) {
+    let dressed = |mut c: bs::Colours| {
+        // What a skin writes a widget in, on the body it gives it; a colour of the widget's own stays.
+        if let Some((fg, quiet, accent, on)) = own_skin().map(|_| crate::shell::dress::ink_of(&crate::shell::dress::now(), w.kind)) {
+            let own = |n: &str| w.look.contains_key(n);
+            c.foreground = if own("foreground") { c.foreground } else { fg };
+            c.muted = if own("muted") { c.muted } else { quiet };
+            if !own("accent") {
+                (c.accent, c.on_accent) = (accent, on);
+            }
+        }
+        c
+    };
     if w.look.is_empty() {
-        return (Look { widgets: Vec::new(), ..look.clone() }, *m);
+        return (Look { widgets: Vec::new(), colours: dressed(look.colours), ..look.clone() }, *m);
     }
     let mut style = bw::look_of(&look.style, w);
     // An override says how a widget looks, not what the skin leaves to the shader.
@@ -826,7 +923,7 @@ fn own_look(look: &Look, w: &Widget, g: &Geo, m: &Metrics) -> (Look, Metrics) {
     }
     let colours = bw::colours_of(look.colours, &look.style, &style, &crate::shell::bar::palette_now(), crate::shell::bar::wallpaper_accent());
     let wm = metrics_for(&style, g.ch, g.scale);
-    (Look { style, colours, widgets: Vec::new() }, wm)
+    (Look { style, colours: dressed(colours), widgets: Vec::new() }, wm)
 }
 
 fn text_weight(style: &BarStyle) -> Weight {
@@ -842,6 +939,7 @@ pub(crate) fn button_like(kind: WKind) -> bool {
     matches!(
         kind,
         WKind::Clock | WKind::Media | WKind::Sysmon | WKind::Keyboard | WKind::QuickSettings | WKind::Actions | WKind::Power | WKind::Custom | WKind::Status | WKind::Logo | WKind::FocusedTitle
+            | WKind::Weather | WKind::Dashboard | WKind::Notifications
     )
 }
 
@@ -877,6 +975,12 @@ enum Part {
     Glyph(String, Ink),
     /// A reading kept at the width of its widest value, so the bar does not jump.
     Fixed(String, &'static str, Ink),
+    /// An icon by its name in the drawers' set.
+    Named(String, Ink),
+    /// The picture of what is playing.
+    Cover,
+    /// The five bars that say something plays.
+    Beat(bool),
     Gap(i32),
 }
 
@@ -894,7 +998,32 @@ fn parts(look: &Look, w: &Widget, data: &crate::shell::bar_data::Data, m: &Metri
     };
     let _ = Data::default;
     match w.kind {
+        WKind::Clock if w.on_off("date") => vec![Part::Text(date(), Ink::Muted), Part::Gap(wide), Part::Text(shown(), Ink::Fg)],
         WKind::Clock => vec![Part::Text(shown(), Ink::Fg)],
+        WKind::Weather => {
+            let sky = crate::shell::frame::sys_link::weather();
+            let (icon, temp, words) = sky.map_or(("cloud".into(), "\u{2014}".into(), String::new()), |s| (s.icon, format!("{:.0}\u{b0}", s.temp), s.description));
+            let mut v = vec![Part::Named(icon, Ink::Accent), Part::Gap(gap), Part::Text(temp, Ink::Fg)];
+            if w.on_off("text") && !words.is_empty() {
+                v.extend([Part::Gap(gap), Part::Text(words, Ink::Muted)]);
+            }
+            v
+        }
+        WKind::Dashboard => {
+            let mut v = vec![Part::Named("dashboard".into(), Ink::Fg)];
+            if w.on_off("text") {
+                v.extend([Part::Gap(gap), Part::Text("Dashboard".into(), Ink::Fg)]);
+            }
+            v
+        }
+        WKind::Notifications => {
+            let n = crate::shell::frame::notifs::list().iter().filter(|n| !n.leaving).count();
+            let mut v = vec![Part::Named("notifications".into(), if n > 0 { Ink::Accent } else { Ink::Fg })];
+            if n > 0 {
+                v.extend([Part::Gap(gap), Part::Text(n.to_string(), Ink::Fg)]);
+            }
+            v
+        }
         WKind::Media => match &data.media {
             // Nothing is playing: the widget steps aside.
             Some(None) => vec![],
@@ -904,16 +1033,27 @@ fn parts(look: &Look, w: &Widget, data: &crate::shell::bar_data::Data, m: &Metri
                     if t.chars().count() > n { format!("{}\u{2026}", t.chars().take(n).collect::<String>()) } else { t.to_string() }
                 };
                 let mut v = vec![];
-                if text {
+                if w.on_off("cover") {
+                    v.extend([Part::Cover, Part::Gap(gap)]);
+                } else if text {
                     v.push(Part::Text("\u{266A} ".into(), Ink::Muted));
                 } else {
                     v.extend([Part::Glyph(glyph::MUSIC.into(), Ink::Muted), Part::Gap(gap)]);
                 }
-                v.push(Part::Text(cut(&md.artist, 28), Ink::Fg));
-                if !md.title.is_empty() {
-                    v.push(Part::Text(format!(" \u{2014} {}", cut(&md.title, 36)), Ink::Muted));
+                match w.option("text").as_str() {
+                    "none" => {}
+                    "title" => v.push(Part::Text(cut(if md.title.is_empty() { &md.artist } else { &md.title }, 36), Ink::Fg)),
+                    _ => {
+                        v.push(Part::Text(cut(&md.artist, 28), Ink::Fg));
+                        if !md.title.is_empty() {
+                            v.push(Part::Text(format!(" \u{2014} {}", cut(&md.title, 36)), Ink::Muted));
+                        }
+                    }
                 }
                 v.push(Part::Gap(gap));
+                if own_skin().is_some() {
+                    v.extend([Part::Beat(md.playing), Part::Gap(gap)]);
+                }
                 if text {
                     v.push(Part::Text(if md.playing { "[ \u{2016} ]".into() } else { "[ \u{25B6} ]".into() }, Ink::Fg));
                 } else {
@@ -923,9 +1063,15 @@ fn parts(look: &Look, w: &Widget, data: &crate::shell::bar_data::Data, m: &Metri
             }
         },
         WKind::Sysmon => {
-            let mut v = vec![Part::Text("CPU ".into(), Ink::Muted), reading(bw::percent(data.cpu), "100%")];
-            v.extend([Part::Gap(wide), Part::Text("RAM ".into(), Ink::Muted), reading(bw::percent(data.ram), "100%")]);
-            v.extend([Part::Gap(wide), Part::Text("\u{2193} ".into(), Ink::Muted), reading(bw::rate(data.down), "999 KB/s")]);
+            let all = [("cpu", "CPU ", bw::percent(data.cpu), "100%"), ("ram", "RAM ", bw::percent(data.ram), "100%"), ("net", "\u{2193} ", bw::rate(data.down), "999 KB/s")];
+            let mut v = vec![];
+            for (key, name, now, widest) in all.into_iter().filter(|a| w.on_off(a.0)) {
+                if !v.is_empty() {
+                    v.push(Part::Gap(wide));
+                }
+                let _ = key;
+                v.extend([Part::Text(name.into(), Ink::Muted), reading(now, widest)]);
+            }
             v
         }
         WKind::Keyboard => {
@@ -995,7 +1141,11 @@ fn parts(look: &Look, w: &Widget, data: &crate::shell::bar_data::Data, m: &Metri
             ]
         }
         WKind::Logo => {
-            if text { vec![Part::Text("win".into(), Ink::Accent)] } else { vec![Part::Glyph(APPS.into(), Ink::Accent)] }
+            let mut v = if text { vec![Part::Text("win".into(), Ink::Accent)] } else { vec![Part::Glyph(APPS.into(), Ink::Accent)] };
+            if w.on_off("text") {
+                v.extend([Part::Gap(gap), Part::Text("Programs".into(), Ink::Fg)]);
+            }
+            v
         }
         WKind::FocusedTitle => {
             let t = lock(&TITLE);
@@ -1031,11 +1181,14 @@ fn parts(look: &Look, w: &Widget, data: &crate::shell::bar_data::Data, m: &Metri
 fn part_width(kit: &Kit, look: &Look, m: &Metrics, p: &Part) -> i32 {
     let tw = text_weight(&look.style);
     match p {
-        Part::Text(s, _) => kit.text_width(&say(&look.style, s), m.font, tw).ceil() as i32,
-        Part::Glyph(s, _) => kit.text_width(s, m.font, Weight::Icon).ceil() as i32,
+        Part::Text(s, _) => text_width(kit, &say(&look.style, s), m.font, tw).ceil() as i32,
+        Part::Glyph(s, _) => text_width(kit, s, m.font, Weight::Icon).ceil() as i32,
         Part::Fixed(s, t, _) => {
-            kit.text_width(&say(&look.style, s), m.font, tw).max(kit.text_width(&say(&look.style, t), m.font, tw)).ceil() as i32
+            text_width(kit, &say(&look.style, s), m.font, tw).max(text_width(kit, &say(&look.style, t), m.font, tw)).ceil() as i32
         }
+        Part::Named(..) => (m.font * 1.25).round() as i32,
+        Part::Cover => m.icon,
+        Part::Beat(_) => (m.font * 1.35).round() as i32,
         Part::Gap(px) => *px,
     }
 }
@@ -1082,7 +1235,7 @@ struct Measure<'a> {
 
 impl TextMeasurer for Measure<'_> {
     fn width(&self, text: &str) -> f32 {
-        self.kit.text_width(&say(&self.look.style, text), self.m.font, text_weight(&self.look.style)).ceil()
+        text_width(self.kit, &say(&self.look.style, text), self.m.font, text_weight(&self.look.style)).ceil()
     }
     fn line(&self) -> f32 {
         self.g.ch as f32
@@ -1097,6 +1250,9 @@ impl TextMeasurer for Measure<'_> {
         self.g.pad as f32
     }
     fn gap(&self, _a: WKind, _b: WKind) -> Option<f32> {
+        if let Some(skin) = own_skin() {
+            return Some(crate::shell::dress::between(skin, self.look.style.gap as f32, self.g.scale).round());
+        }
         (self.look.style.gap > 0).then(|| (self.look.style.gap as f32 * self.g.scale).round())
     }
 }
@@ -1111,11 +1267,11 @@ fn lay_out(
     snap: &BarSnapshot,
     data: &crate::shell::bar_data::Data,
     (key, device, primary): (&str, &str, bool),
-    free: Option<&[(f32, f32)]>,
 ) -> Laid {
     let side = edge.1;
     let v = g.v;
-    let deaf = DEAF.load(Ordering::Relaxed);
+    let sample = sampled(edge.0);
+    let deaf = DEAF.load(Ordering::Relaxed) || sample;
     let w_total = g.x_right + g.pad + g.inset;
     // Who stands here, in zone order and list order.
     let mut items: Vec<Item> = Vec::new();
@@ -1140,8 +1296,11 @@ fn lay_out(
         }
         let tset = w.task_settings();
         let mut tasks = if w.kind == WKind::Tasks { crate::model::tasks::fold(&snap.tasks, &eligible, &tset, snap.monitor) } else { Vec::new() };
+        if sample && tasks.is_empty() && w.kind == WKind::Tasks {
+            tasks = snap.pills.iter().flat_map(|p| &p.columns).take(3).enumerate().map(|(i, p)| sample_task(i, p)).collect();
+        }
         // The model knows no focus for a window it does not manage: the foreground says.
-        if w.kind == WKind::Tasks {
+        if w.kind == WKind::Tasks && !sample {
             let front = crate::shell::task_windows::foreground();
             for t in tasks.iter_mut().filter(|t| !t.managed()) {
                 t.focused = t.windows.first().is_some_and(|w| w.id == front);
@@ -1150,7 +1309,7 @@ fn lay_out(
         let width = match w.kind {
             WKind::Workspaces | WKind::Floats | WKind::Tasks => 0,
             // The clock stands as hours over minutes; every other widget on a column is its glyph.
-            WKind::Clock if v => 2 * line_v(&wm) + wm.air,
+            WKind::Clock if v => (2 + w.on_off("date") as i32) * (line_v(&wm) + wm.air) - wm.air,
             // Its three cells, one under another.
             WKind::Status if v => 3 * wm.icon + 2 * wm.air,
             _ if v => wm.icon,
@@ -1194,23 +1353,7 @@ fn lay_out(
         Box2::new(g.inset as f32, g.top as f32, (w_total - g.inset) as f32, g.bottom as f32)
     };
     let which = WhichMonitor { key, device, primary };
-    // Between the things of a shell's own, the left zone has the first free stretch and the other two the last.
-    let place = || {
-        let within = |(a, b): (f32, f32), only: &dyn Fn(WZone) -> bool| {
-            let r = if v { Box2::new(rect.l, a, rect.r, b) } else { Box2::new(a, rect.t, b, rect.b) };
-            edge_slots(side, r, &look.widgets, &Measure { look, g, m, kit }, which, &|w: &Widget, vertical| if only(w.zone) { content(w, vertical) } else { None })
-        };
-        match free {
-            None => edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content),
-            Some([]) => Vec::new(),
-            Some([one]) => within(*one, &|_| true),
-            Some([first, .., last]) => {
-                let mut all = within(*first, &|z| z == WZone::Left);
-                all.extend(within(*last, &|z| z != WZone::Left));
-                all
-            }
-        }
-    };
+    let place = || edge_slots(side, rect, &look.widgets, &Measure { look, g, m, kit }, which, &content);
     let mut laid_slots = place();
     // **Overflow, first step**: a Tasks widget with titles that is cut gives every title up before any task goes.
     let cut: Vec<usize> = laid_slots
@@ -1432,7 +1575,7 @@ fn lay_pills(
         }
         // The columns stand after the label, and this is the arithmetic the label is
         // drawn with - one expression, so the icon and the click share it.
-        let mut cx = at.left + m.pad + kit.text_width(&say(&look.style, &pill.label), m.font, text_weight(&look.style)).ceil() as i32 + m.air;
+        let mut cx = at.left + m.pad + text_width(kit, &say(&look.style, &pill.label), m.font, text_weight(&look.style)).ceil() as i32 + m.air;
         for (col, pip) in pill.columns.iter().take(shown_columns(pill, step)).enumerate() {
             let pw = pip_width(pip, m);
             out.push(Spot::Column { at: RECT { left: cx, top, right: cx + pw, bottom }, ws, col, window: window_of(pip) });
@@ -1580,12 +1723,23 @@ fn paint_backdrop(kit: &Kit, look: &Look, g: &Geo, _m: &Metrics, w: i32, h: i32,
 /// The box a button-like widget lights in: a little outside it along the edge, into the gap, and
 /// inset across it.
 fn pad_box(g: &Geo, m: &Metrics, at: RECT) -> (f32, f32, f32, f32) {
+    if let Some(skin) = own_skin() {
+        // The whole of the body the skin gives it.
+        let pad = crate::shell::dress::air(skin) * g.scale - 2.0 * g.scale;
+        let (l, t, r, b) = (at.left as f32, at.top as f32, at.right as f32, at.bottom as f32);
+        return if g.v { (l, t - pad, r - l, b - t + 2.0 * pad) } else { (l - pad, t, r - l + 2.0 * pad, b - t) };
+    }
     let bpad = (g.ch / 5).max(3);
     if g.v {
         ((at.left + m.air / 2) as f32, (at.top - bpad) as f32, (at.right - at.left - m.air) as f32, (at.bottom - at.top + 2 * bpad) as f32)
     } else {
         ((at.left - bpad) as f32, (at.top + m.air / 2) as f32, (at.right - at.left + 2 * bpad) as f32, (at.bottom - at.top - m.air) as f32)
     }
+}
+
+/// The corner of the tone a widget lights with: its body's under a skin of its own, never more than a half.
+fn tone_radius(m: &Metrics, w: f32, h: f32) -> f32 {
+    own_skin().map_or(m.radius, |k| crate::shell::dress::corner(k) * crate::shell::dress::unit()).min(w / 2.0).min(h / 2.0)
 }
 
 /// The state box of an open widget, a little outside it, into the gap, so the content never
@@ -1651,9 +1805,9 @@ fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
         let a = start + it.shown as i32 * (along + m.air);
         let (x, y, w, h) = tr(g.v, a as f32, y0 as f32, along as f32, across as f32);
         let text = format!("+{}", it.tasks.len() - it.shown);
-        let nw = kit.text_width(&text, m.font, tw);
+        let nw = text_width(kit, &text, m.font, tw);
         kit.fill_round_rect(x, y, w, h, m.radius, c.foreground, 0.12);
-        kit.text(x + (w - nw) / 2.0, y, nw + 1.0, h, &text, m.font, tw, VAlign::Middle, c.foreground, 1.0);
+        put(kit, x + (w - nw) / 2.0, y, nw + 1.0, h, &text, m.font, tw, VAlign::Middle, c.foreground, 1.0);
     }
     for (i, t) in it.tasks[..it.shown].iter().enumerate() {
         let a = start + i as i32 * (along + m.air);
@@ -1706,18 +1860,18 @@ fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
         }
         if let (true, Some(n)) = (g.v, &count) {
             // On a column the count is a badge on the icon's top right corner.
-            let nw = kit.text_width(n, m.font * 0.75, tw).max(8.0 * sc);
+            let nw = text_width(kit, n, m.font * 0.75, tw).max(8.0 * sc);
             let (bw, bx) = (nw + 6.0 * sc, x + w - nw - 6.0 * sc - 2.0 * sc);
             kit.fill_round_rect(bx, y + 2.0 * sc, bw, 14.0 * sc, 7.0 * sc, ink, 0.16);
-            kit.text(bx + 3.0 * sc, y + 2.0 * sc, nw + 1.0, 14.0 * sc, n, m.font * 0.75, tw, VAlign::Middle, ink, 1.0);
+            put(kit, bx + 3.0 * sc, y + 2.0 * sc, nw + 1.0, 14.0 * sc, n, m.font * 0.75, tw, VAlign::Middle, ink, 1.0);
         }
         let tx = tx + isz as f32 + 6.0 * sc;
         let right = x + w - 8.0 * sc;
         if let (false, Some(n)) = (g.v, &count) {
-            let nw = kit.text_width(n, m.font * 0.85, tw);
+            let nw = text_width(kit, n, m.font * 0.85, tw);
             let at_x = if titled { right - nw } else { tx };
             let quiet = if t.focused { c.on_accent } else { c.muted };
-            kit.text(at_x, y, nw + 1.0, h, n, m.font * 0.85, tw, VAlign::Middle, quiet, 1.0);
+            put(kit, at_x, y, nw + 1.0, h, n, m.font * 0.85, tw, VAlign::Middle, quiet, 1.0);
             if titled {
                 task_title(kit, it, t, tx, y, (right - nw - 6.0 * sc - tx).max(0.0), h, ink, c.muted, tw);
             }
@@ -1785,7 +1939,7 @@ fn paused(c: &bs::Colours) -> u32 {
 #[allow(clippy::too_many_arguments)]
 fn task_title(kit: &Kit, it: &Item, t: &crate::model::tasks::Task, x: f32, y: f32, w: f32, h: f32, ink: u32, quiet: u32, tw: Weight) {
     let title = say(&it.look.style, &t.windows[0].title);
-    kit.text(x, y, w, h, &title, it.m.font, tw, VAlign::Middle, if t.minimized() { quiet } else { ink }, 1.0);
+    put(kit, x, y, w, h, &title, it.m.font, tw, VAlign::Middle, if t.minimized() { quiet } else { ink }, 1.0);
 }
 
 fn paint_widget(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, snap: &BarSnapshot, open: bool) {
@@ -1811,11 +1965,11 @@ fn paint_widget(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, snap: &B
     let hover = hover_amount(monitor, HoverKey::Widget(it.index));
     // A "+N" pill is a pill at rest; every other button only lights.
     if it.more != 0 {
-        kit.fill_round_rect(bx, by, bw_, bh, m.radius, if on_accent { c.on_accent } else { c.foreground }, 0.12);
+        kit.fill_round_rect(bx, by, bw_, bh, tone_radius(m, bw_, bh), if on_accent { c.on_accent } else { c.foreground }, 0.12);
     }
     if hover > 0.001 {
         let ink = if on_accent { c.on_accent } else { c.foreground };
-        kit.fill_round_rect(bx, by, bw_, bh, m.radius, ink, 0.08 * hover.clamp(0.0, 1.0));
+        kit.fill_round_rect(bx, by, bw_, bh, tone_radius(m, bw_, bh), ink, 0.08 * hover.clamp(0.0, 1.0));
     }
     let tw = text_weight(&look.style);
     let colour = |ink: Ink| match (on_accent, ink) {
@@ -1831,24 +1985,65 @@ fn paint_widget(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, snap: &B
         x += (((at.right - at.left) - total) as f32 / 2.0).max(0.0).floor();
     }
     // The clock keeps the old arithmetic exactly: right-aligned on its own measured width.
-    if it.kind == WKind::Clock {
-        let text = shown();
-        let wdt = kit.text_width(&text, m.font, tw);
+    if it.kind == WKind::Clock && it.parts.len() == 1 {
+        let time = shown();
+        let wdt = text_width(kit, &time, m.font, tw);
         // (A hair wider than measured: a face with old-style figures would lose its last to an ellipsis.)
-        kit.text(at.right as f32 - wdt, y, wdt + 2.0, h, &say(&look.style, &text), m.font, tw, VAlign::Middle, colour(Ink::Fg), 1.0);
+        put(kit, at.right as f32 - wdt, y, wdt + 2.0, h, &say(&look.style, &time), m.font, tw, VAlign::Middle, colour(Ink::Fg), 1.0);
         return;
     }
     for p in &it.parts {
         let pw = part_width(kit, look, m, p) as f32;
         match p {
             Part::Text(s, ink) | Part::Fixed(s, _, ink) => {
-                kit.text(x, y, pw + 1.0, h, &say(&look.style, s), m.font, tw, VAlign::Middle, colour(*ink), 1.0)
+                put(kit, x, y, pw + 1.0, h, &say(&look.style, s), m.font, tw, VAlign::Middle, colour(*ink), 1.0)
             }
-            Part::Glyph(s, ink) => kit.text(x, y, pw + 1.0, h, s, m.font, Weight::Icon, VAlign::Middle, colour(*ink), 1.0),
+            Part::Glyph(s, ink) => put(kit, x, y, pw + 1.0, h, s, m.font, Weight::Icon, VAlign::Middle, colour(*ink), 1.0),
+            Part::Named(s, ink) => gfx::icon_ex(kit, s, x + pw / 2.0, y + h / 2.0, pw * 0.92, colour(*ink), 1.0, own_skin().is_some()),
+            Part::Cover => paint_cover(kit, Box2::new(x, y + (h - pw) / 2.0, x + pw, y + (h + pw) / 2.0), c),
+            Part::Beat(on) => {
+                for (i, k) in [0.45, 1.0, 0.65, 0.85, 0.35].into_iter().enumerate() {
+                    let (bar, tall) = (pw / 7.2, m.font * if *on { k } else { 0.22 });
+                    kit.fill_round_rect(x + i as f32 * pw / 5.0, y + (h - tall) / 2.0, bar, tall, bar / 2.0, colour(Ink::Accent), 1.0);
+                }
+            }
             Part::Gap(_) => {}
         }
         x += pw;
     }
+}
+
+/// The picture of what is playing, or a plate with a note.
+fn paint_cover(kit: &Kit, b: Box2, c: &bs::Colours) {
+    let r = b.h() * 0.24;
+    match crate::shell::frame::sys_link::cover() {
+        Some((w, h, px)) => gfx::clip_rrect(kit, b, r, || {
+            let k = (b.w() / w as f32).max(b.h() / h as f32);
+            let (cx, cy, hw, hh) = ((b.l + b.r) / 2.0, (b.t + b.b) / 2.0, w as f32 * k / 2.0, h as f32 * k / 2.0);
+            gfx::image(kit, &format!("cover:{:p}", px.as_ptr()), w, h, &px, Box2::new(cx - hw, cy - hh, cx + hw, cy + hh), 1.0, None);
+        }),
+        None => {
+            gfx::fill_rrect(kit, b, r, c.accent, 1.0);
+            gfx::icon_ex(kit, "music_note", (b.l + b.r) / 2.0, (b.t + b.b) / 2.0, b.h() * 0.62, c.on_accent, 1.0, true);
+        }
+    }
+}
+
+/// The day of the week and the date, as the clock's option says them.
+fn date() -> String {
+    let t = crate::shell::frame::local_time();
+    let (day, month) = (crate::shell::frame::look::DAYS[t.weekday as usize % 7], crate::shell::frame::look::MONTHS[(t.month as usize + 11) % 12]);
+    format!("{} {} {}", &day[..3], t.day, &month[..3])
+}
+
+/// A task of the configurator's picture where this machine has none to show.
+fn sample_task(i: usize, p: &Pip) -> crate::model::tasks::Task {
+    use crate::model::tasks::{Task, TaskWindow};
+    let exe = match p {
+        Pip::Same { exe, .. } => exe.clone(),
+        Pip::Mixed { exes, .. } => exes.first().cloned().flatten(),
+    };
+    Task { exe, windows: vec![TaskWindow { id: window_of(p), title: "A window".into(), minimized: false, managed: true }], focused: i == 1, current: true, pinned: false }
 }
 
 /// A vertical edge's widget: its box lit as on a row, and its content - the clock as hours over
@@ -1864,17 +2059,17 @@ fn paint_widget_v(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, open: 
     let (bx, by, bw_, bh) = pad_box(g, m, at);
     let hover = hover_amount(monitor, HoverKey::Widget(it.index));
     if it.more != 0 {
-        kit.fill_round_rect(bx, by, bw_, bh, m.radius, if on_accent { c.on_accent } else { c.foreground }, 0.12);
+        kit.fill_round_rect(bx, by, bw_, bh, tone_radius(m, bw_, bh), if on_accent { c.on_accent } else { c.foreground }, 0.12);
     }
     if hover > 0.001 {
         let ink = if on_accent { c.on_accent } else { c.foreground };
-        kit.fill_round_rect(bx, by, bw_, bh, m.radius, ink, 0.08 * hover.clamp(0.0, 1.0));
+        kit.fill_round_rect(bx, by, bw_, bh, tone_radius(m, bw_, bh), ink, 0.08 * hover.clamp(0.0, 1.0));
     }
     let ink = if on_accent { c.on_accent } else if is_shelf { c.accent } else { c.foreground };
     let width = (at.right - at.left) as f32;
     let centred = |text: &str, y: f32, h: f32, weight: Weight| {
-        let tw = kit.text_width(text, m.font, weight);
-        kit.text(at.left as f32 + (width - tw) / 2.0, y, tw + 1.0, h, text, m.font, weight, VAlign::Middle, ink, 1.0);
+        let tw = text_width(kit, text, m.font, weight);
+        put(kit, at.left as f32 + (width - tw) / 2.0, y, tw + 1.0, h, text, m.font, weight, VAlign::Middle, ink, 1.0);
     };
     if it.more != 0 {
         centred(&format!("+{}", it.more.count_ones()), at.top as f32, (at.bottom - at.top) as f32, Weight::Normal);
@@ -1883,6 +2078,9 @@ fn paint_widget_v(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, open: 
         let line = line_v(m) as f32;
         centred(&hh, at.top as f32, line, Weight::Normal);
         centred(&mm, at.top as f32 + line + m.air as f32, line, Weight::Normal);
+        if it.parts.len() > 1 {
+            centred(&crate::shell::frame::local_time().day.to_string(), at.top as f32 + 2.0 * (line + m.air as f32), line, Weight::Normal);
+        }
     } else if it.kind == WKind::Status {
         // Its three cells down the column: network, Bluetooth, battery.
         let cell = (at.bottom - at.top) as f32 / 3.0;
@@ -1890,10 +2088,12 @@ fn paint_widget_v(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, open: 
             let (text, weight) = match p {
                 Part::Glyph(g, _) => (g.as_str(), Weight::Icon),
                 Part::Text(t, _) | Part::Fixed(t, _, _) => (t.as_str(), Weight::Normal),
-                Part::Gap(_) => continue,
+                _ => continue,
             };
             centred(text, at.top as f32 + cell * i as f32, cell, weight);
         }
+    } else if let Some(Part::Named(name, _)) = it.parts.first() {
+        gfx::icon_ex(kit, name, (at.left + at.right) as f32 / 2.0, (at.top + at.bottom) as f32 / 2.0, m.font * 1.2, if it.kind == WKind::Weather { c.accent } else { ink }, 1.0, own_skin().is_some());
     } else {
         let glyph = match it.kind {
             WKind::Shelf => PACKAGE,
@@ -1910,7 +2110,7 @@ fn paint_widget_v(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, open: 
             .then(|| if is_shelf { Some("Shelf".to_string()) } else { it.parts.iter().find_map(|p| if let Part::Text(t, _) = p { Some(t.trim().to_string()) } else { None }) })
             .flatten()
             .map(|t| say(&look.style, &t))
-            .filter(|t| !t.is_empty() && kit.text_width(t, m.font, text_weight(&look.style)) <= width - 2.0 * m.pad as f32);
+            .filter(|t| !t.is_empty() && text_width(kit, t, m.font, text_weight(&look.style)) <= width - 2.0 * m.pad as f32);
         match word {
             Some(w) => centred(&w, at.top as f32, (at.bottom - at.top) as f32, text_weight(&look.style)),
             None => centred(glyph, at.top as f32, (at.bottom - at.top) as f32, Weight::Icon),
@@ -1929,11 +2129,11 @@ fn shelf_width_styled(kit: &Kit, look: &Look, count: usize, m: &Metrics, ch: i32
     if look.style.icons == Icons::Text {
         let tw = text_weight(&look.style);
         let s = if count > 0 { format!("Shelf {count}") } else { "Shelf".into() };
-        return kit.text_width(&say(&look.style, &s), m.font, tw).ceil() as i32;
+        return text_width(kit, &say(&look.style, &s), m.font, tw).ceil() as i32;
     }
-    let mut width = kit.text_width(PACKAGE, m.font, Weight::Icon);
+    let mut width = text_width(kit, PACKAGE, m.font, Weight::Icon);
     if count > 0 {
-        width += (ch / 8) as f32 + kit.text_width(&format!("Shelf {count}"), m.font, text_weight(&look.style));
+        width += (ch / 8) as f32 + text_width(kit, &format!("Shelf {count}"), m.font, text_weight(&look.style));
     }
     width.ceil() as i32
 }
@@ -1943,15 +2143,15 @@ fn paint_shelf_styled(kit: &Kit, look: &Look, count: usize, at: RECT, m: &Metric
     let tw = text_weight(&look.style);
     if look.style.icons == Icons::Text {
         let s = say(&look.style, &if count > 0 { format!("Shelf {count}") } else { "Shelf".into() });
-        kit.text(at.left as f32, y, (at.right - at.left) as f32 + 1.0, h, &s, m.font, tw, VAlign::Middle, accent, 1.0);
+        put(kit, at.left as f32, y, (at.right - at.left) as f32 + 1.0, h, &s, m.font, tw, VAlign::Middle, accent, 1.0);
         return;
     }
-    let iw = kit.text_width(PACKAGE, m.font, Weight::Icon);
-    kit.text(at.left as f32, y, iw + 1.0, h, PACKAGE, m.font, Weight::Icon, VAlign::Middle, accent, 1.0);
+    let iw = text_width(kit, PACKAGE, m.font, Weight::Icon);
+    put(kit, at.left as f32, y, iw + 1.0, h, PACKAGE, m.font, Weight::Icon, VAlign::Middle, accent, 1.0);
     if count > 0 {
         let text = format!("Shelf {count}");
-        let t = kit.text_width(&text, m.font, tw);
-        kit.text(at.right as f32 - t, y, t + 1.0, h, &text, m.font, tw, VAlign::Middle, accent, 1.0);
+        let t = text_width(kit, &text, m.font, tw);
+        put(kit, at.right as f32 - t, y, t + 1.0, h, &text, m.font, tw, VAlign::Middle, accent, 1.0);
     }
 }
 
@@ -1963,11 +2163,11 @@ fn zone_spots(kit: &Kit, zones: &[Zone], h: i32, wall: i32, m: &Metrics) -> Vec<
     let mut out = Vec::new();
     let middle: Vec<(ZoneSpot, usize)> = zones.iter().map(|z| (z.spot, z.count)).collect();
     let gap = m.air * 2;
-    let icon_w = |s: ZoneSpot| kit.text_width(zone_icon(s), m.font, Weight::Icon).ceil() as i32;
+    let icon_w = |s: ZoneSpot| text_width(kit, zone_icon(s), m.font, Weight::Icon).ceil() as i32;
     let full: Vec<i32> = middle
         .iter()
         .map(|(s, n)| {
-            let word = kit.text_width(&zone_label(*s, *n), m.font, Weight::Normal).ceil() as i32;
+            let word = text_width(kit, &zone_label(*s, *n), m.font, Weight::Normal).ceil() as i32;
             icon_w(*s) + m.pad + word + m.pad * 4
         })
         .collect();
@@ -2041,16 +2241,16 @@ fn draw_zones(kit: &Kit, zones: &[Zone], laid: &[Spot], m: &Metrics) {
         kit.fill_round_rect(at.left as f32, at.top as f32, w, h, m.radius, fill, 1.0);
         let label = &zone_label(spot, zone.map_or(0, |z| z.count));
         let icon = zone_icon(spot);
-        let (iw, tw) = (kit.text_width(icon, m.font, Weight::Icon), kit.text_width(label, m.font, Weight::Normal));
+        let (iw, tw) = (text_width(kit, icon, m.font, Weight::Icon), text_width(kit, label, m.font, Weight::Normal));
         let tw = if words { tw } else { 0.0 };
         let gap = if iw > 0.0 && tw > 0.0 { m.pad as f32 } else { 0.0 };
         let mut x = at.left as f32 + (w - iw - gap - tw) / 2.0;
         if iw > 0.0 {
-            kit.text(x, at.top as f32, iw + 1.0, h, icon, m.font, Weight::Icon, VAlign::Middle, ink, 1.0);
+            put(kit, x, at.top as f32, iw + 1.0, h, icon, m.font, Weight::Icon, VAlign::Middle, ink, 1.0);
             x += iw + gap;
         }
         if tw > 0.0 {
-            kit.text(x, at.top as f32, tw + 1.0, h, label, m.font, Weight::Normal, VAlign::Middle, ink, 1.0);
+            put(kit, x, at.top as f32, tw + 1.0, h, label, m.font, Weight::Normal, VAlign::Middle, ink, 1.0);
         }
     }
 }
@@ -2068,6 +2268,8 @@ fn draw(
     g: &Geo,
     m: &Metrics,
     look: &Look,
+    // Which of the pills have a program on them, shown or not.
+    busy: &[bool],
 ) {
     let v = g.v;
     let band = laid.iter().find_map(|s| match s {
@@ -2078,7 +2280,7 @@ fn draw(
     for (at, pill) in dying {
         // Always in motion - a dying pill is on screen for exactly as long as its width
         // has not yet settled at zero - and never hoverable, since it is not a spot.
-        paint_pill(kit, pill, *at, m, 0.0, true, look, v);
+        paint_pill(kit, pill, *at, m, 0.0, true, look, v, false);
     }
     // **The accent slab rides the stripe's spring** (B, D, E): drawn under the pills, so
     // it glides between two of them on a workspace change exactly as A's stripe does.
@@ -2092,7 +2294,7 @@ fn draw(
             Spot::Workspace { at, ws } => {
                 let hover = hover_amount(monitor, HoverKey::Workspace(ws));
                 let moving = pill_moving(monitor, &snap.pills[ws].label);
-                paint_pill(kit, &snap.pills[ws], at, m, hover, moving, look, v);
+                paint_pill(kit, &snap.pills[ws], at, m, hover, moving, look, v, busy.get(ws).copied().unwrap_or(false));
             }
             Spot::Column { at, ws, col, window } => {
                 let pill = &snap.pills[ws];
@@ -2141,7 +2343,7 @@ fn draw(
                     Side::Right => "\u{E76B}",
                 };
                 let (w, h) = ((at.right - at.left) as f32, (at.bottom - at.top) as f32);
-                kit.text(at.left as f32, at.top as f32, w, h, chevron, m.font, Weight::Icon, VAlign::Middle, FOREGROUND.load(), 1.0);
+                put(kit, at.left as f32, at.top as f32, w, h, chevron, m.font, Weight::Icon, VAlign::Middle, FOREGROUND.load(), 1.0);
             }
             Spot::Zone { .. } | Spot::Shelf { .. } | Spot::Widget { .. } | Spot::More { .. } | Spot::Task { .. } | Spot::TasksMore { .. } => {}
         }
@@ -2269,7 +2471,7 @@ fn pill_moving(monitor: Edge, label: &str) -> bool {
     lock(&ANIM)
         .iter()
         .find(|(m, _)| *m == monitor)
-        .is_some_and(|(_, a)| a.pills.iter().any(|p| p.label == label && !p.width.settled()))
+        .is_some_and(|(_, a)| a.pills.iter().any(|p| number(&p.label) == number(label) && !p.width.settled()))
 }
 
 /// The column's focused window, whichever form the column took. What a click on it lands
@@ -2301,6 +2503,7 @@ fn ink(pill: &Pill, look: &Look) -> u32 {
         // On the accent slab the ink is whichever of the two reads better on it.
         (true, ActiveMark::Fill) => look.colours.on_accent,
         (true, _) => FOREGROUND.load(),
+        _ if own_skin().is_some() => look.colours.foreground,
         _ => QUIET.load(),
     }
 }
@@ -2317,7 +2520,7 @@ fn ink(pill: &Pill, look: &Look) -> u32 {
 /// pill's width is still travelling, which is the label's own claim on
 /// [`Kit::text_moving`] (`spec.md` §8).
 #[allow(clippy::too_many_arguments)]
-fn paint_pill(kit: &Kit, pill: &Pill, at: RECT, m: &Metrics, hover: f32, moving: bool, look: &Look, v: bool) {
+fn paint_pill(kit: &Kit, pill: &Pill, at: RECT, m: &Metrics, hover: f32, moving: bool, look: &Look, v: bool, busy: bool) {
     let w = (at.right - at.left) as f32;
     let h = (at.bottom - at.top) as f32;
     let hover = hover.clamp(0.0, 1.0);
@@ -2330,6 +2533,12 @@ fn paint_pill(kit: &Kit, pill: &Pill, at: RECT, m: &Metrics, hover: f32, moving:
     } else if hover > 0.001 {
         kit.fill_round_rect(at.left as f32, at.top as f32, w, h, m.radius, FOREGROUND.load(), 0.08 * hover);
     }
+    if !pill.active && pill.columns.is_empty() && number(&pill.label) == pill.label && own_skin().is_some_and(crate::shell::dress::dots) {
+        // Nothing to say of it but that it is there: these skins say it with a dot, a ring where nothing stands.
+        let (cx, cy, r) = ((at.left + at.right) as f32 / 2.0, (at.top + at.bottom) as f32 / 2.0, m.font * (0.24 + 0.08 * hover));
+        let c = if busy { look.colours.foreground } else { look.colours.muted };
+        return if busy { gfx::fill_circle(kit, cx, cy, r, c, 1.0) } else { gfx::arc(kit, cx, cy, r, 0.0, 359.9, m.font * 0.1, c, 1.0) };
+    }
     let label = say(&look.style, &pill.label);
     let weight = match (look.style.font, pill.active) {
         (bs::Font::Mono, _) => Weight::MonoBold,
@@ -2341,14 +2550,14 @@ fn paint_pill(kit: &Kit, pill: &Pill, at: RECT, m: &Metrics, hover: f32, moving:
     // On a column the number alone, centred over the icons.
     let label = if v { label.split_whitespace().next().unwrap_or("").to_string() } else { label };
     let (x, y, tw, th) = if v {
-        (at.left as f32 + (w - kit.text_width(&label, m.font, weight)) / 2.0, (at.top + pill_pad_v(m)) as f32, w, label_h(m) as f32)
+        (at.left as f32 + (w - text_width(kit, &label, m.font, weight)) / 2.0, (at.top + pill_pad_v(m)) as f32, w, label_h(m) as f32)
     } else {
         (at.left as f32 + m.pad as f32, at.top as f32, w - m.pad as f32, h)
     };
     if moving {
-        kit.text_moving(x, y, tw, th, &label, m.font, weight, VAlign::Middle, ink(pill, look), 1.0);
+        text_moving(kit, x, y, tw, th, &label, m.font, weight, VAlign::Middle, ink(pill, look), 1.0);
     } else {
-        kit.text(x, y, tw, th, &label, m.font, weight, VAlign::Middle, ink(pill, look), 1.0);
+        put(kit, x, y, tw, th, &label, m.font, weight, VAlign::Middle, ink(pill, look), 1.0);
     }
 }
 
@@ -2491,8 +2700,7 @@ fn paint_pip(kit: &Kit, pip: &Pip, x: i32, at: RECT, m: &Metrics, ink: u32) {
             }
             if *more > 0 {
                 let text = format!("+{more}");
-                kit.text(
-                    (framed.right + 1) as f32,
+                put(kit, (framed.right + 1) as f32,
                     at.top as f32,
                     (at.right - framed.right - 1) as f32,
                     height as f32,

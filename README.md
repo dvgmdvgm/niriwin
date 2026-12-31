@@ -59,6 +59,7 @@ More clips on the wiki pages for each feature.
 - [Overview](docs/wiki/Overview.md): every workspace of every monitor on one zoomable canvas, with drag and drop
 - Seven [shells](docs/wiki/Configuration-Shell.md#skins) with a launcher, a dashboard, a volume display and notifications, switched live
 - A [top bar](docs/wiki/Top-Bar.md) on every monitor: workspace pills with program icons, floating windows, a clock
+- Any edge of the shell can hide itself until the pointer reaches it, or be switched off, for monitors that burn in
 - Built for [multiple monitors](docs/wiki/Monitors.md), mixed DPI included; monitors are recognised by their EDID, so workspaces follow the screen after sleep or a re-plug
 - [Window rules](docs/wiki/Configuration-Window-Rules.md): open on a workspace or monitor, float, stick, tab together, keep the keyboard for a game
 - Spring [animations](docs/wiki/Configuration-Animations.md), drawn on the GPU over the real windows while they move
@@ -75,7 +76,7 @@ More clips on the wiki pages for each feature.
 ## Status
 
 NiriWin is in active development and used daily on its author's machine.
-The version is 0.5.0. There is no installer: download the zip, unzip it, run `niriwin.exe`.
+The version is 0.5.1. There is no installer: download the zip, unzip it, run `niriwin.exe`.
 
 Windows 11 is the tested platform.
 Code paths for Windows 10 (version 2004 or later) exist but have not been tried on a real Windows 10 machine.

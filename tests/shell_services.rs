@@ -5,7 +5,7 @@ use niriwin::model::services::{wanted, Services};
 
 fn of(text: &str) -> Services {
     let c = Config::parse(text);
-    wanted(&c.shell_settings(), c.frame.win_opens_launcher)
+    wanted(&c.worn(), c.frame.win_opens_launcher)
 }
 
 /// The Bar layout has no fixed drawers: only the widgets speak.
@@ -41,9 +41,9 @@ fn an_edge_that_is_off_or_a_disabled_widget_wants_nothing() {
 #[test]
 fn removing_the_last_user_stops_the_service() {
     let mut c = Config::parse(&bar("top", "{ kind = \"tray\" }, { kind = \"status\" }"));
-    assert!(wanted(&c.shell_settings(), true).tray);
+    assert!(wanted(&c.worn(), true).tray);
     c.place_widgets(Some(Vec::new()));
-    assert_eq!(wanted(&c.shell_settings(), true), Services::default());
+    assert_eq!(wanted(&c.worn(), true), Services::default());
 }
 
 #[test]

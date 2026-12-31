@@ -918,7 +918,7 @@ const KEYS: &[Key] = &[
         id: "frame.skin",
         card: SHELL,
         label: "Skin",
-        note: "What the shell is made of: Amber and Glass stand on your edges; Notch, Drops, Showcase, Stickers and Shade are shells of their own, and each keeps its own edges, widgets and drawers: what you change here is the shell's that is on.",
+        note: "How the shell looks. What stands where stays as it is.",
         kind: Kind::Choice(&crate::model::skin::SKIN_WORDS),
         scale: UNSCALED,
         get: |c| Val::Word(c.frame.skin.word()),
@@ -2800,20 +2800,20 @@ pub fn save(cfg: &Config, text: &str) -> Option<String> {
     // **The new-shape keys**: written when the owner set them, and only when they say something
     // the layout and the old keys do not already say. A key the owner reset is taken out.
     // (The old `[frame]` drawer switches are gone from the text by now: they say nothing of their own.)
-    let bare = Config { shell_file: Default::default(), own_files: Default::default(), frame: Default::default(), ..cfg.clone() };
-    for (skin, table) in crate::model::shell_config::tables() {
-        let mut bare = bare.clone();
-        bare.frame.skin = skin;
-        for id in crate::model::shell_config::keys() {
-            let path = id.replacen("shell", &table, 1);
-            match crate::model::shell_config::file_value(cfg, skin, &id) {
-                Some(now) => {
-                    if config::holds_key(&out, &path) || crate::model::shell_config::resolved_value(&bare, &id).as_deref() != Some(&*now) || (skin.own() && id.ends_with("-edge")) {
-                        out = config::write_key(&out, &path, &now)?;
-                    }
+    let bare = Config { shell_file: Default::default(), frame: Default::default(), ..cfg.clone() };
+    for id in crate::model::shell_config::keys() {
+        match crate::model::shell_config::file_value(cfg, &id) {
+            Some(now) => {
+                if config::holds_key(&out, &id) || crate::model::shell_config::resolved_value(&bare, &id).as_deref() != Some(&*now) {
+                    out = config::write_key(&out, &id, &now)?;
                 }
-                None => out = config::remove_key(&out, &path)?,
             }
+            None => out = config::remove_key(&out, &id)?,
+        }
+        // What a skin kept of its own (ADR 0022) is folded in on the read; its edges go as whole tables.
+        let kept = id.trim_start_matches("shell.").split('.').next().unwrap_or_default();
+        for skin in crate::model::skin::SKINS.into_iter().filter(|k| k.own()) {
+            out = config::remove_key(&out, &format!("shell.{}.{kept}", skin.word()))?;
         }
     }
     for (skin, said) in crate::model::skin::SKINS.into_iter().zip(cfg.own_opacity) {

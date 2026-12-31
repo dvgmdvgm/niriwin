@@ -26,6 +26,7 @@ fn window() -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(BAR_TAB);
+    ui.set_shell_part(1);
     (ui, said)
 }
 
@@ -214,6 +215,7 @@ fn own_tokens(ui: &ConfigWindow) -> Vec<String> {
 fn page_of(cfg: &Config, index: usize) -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let (ui, said) = window();
     show(&ui, &snapshot(cfg));
+    ui.set_studio(true);
     ui.invoke_widget_pick(index as i32);
     (ui, said)
 }
@@ -252,6 +254,8 @@ fn whole_widget_reset_and_reset_widgets_send_their_intents() {
     let (ui, said) = page_of(&cfg, 0);
     one(&ui, "Back to the shell's look", AccessibleRole::Button).invoke_accessible_default_action();
     assert_eq!(last_edit(&said), WidgetEdit::Reset(0));
+    // With nothing chosen the whole shell's own page has the rest.
+    ui.set_widget_selected(-1);
     one(&ui, "Reset widgets", AccessibleRole::Button).invoke_accessible_default_action();
     assert_eq!(last_edit(&said), WidgetEdit::ResetAll);
 }
@@ -261,13 +265,19 @@ fn a_clock_page_has_no_workspaces_settings_and_a_workspaces_page_its_count() {
     let cfg = Config::default();
     let clock = cfg.widgets().iter().position(|w| w.kind == Kind::Clock).unwrap();
     let (ui, said) = page_of(&cfg, clock);
-    assert!(!ui.get_widget_has_count());
+    let keys = |ui: &ConfigWindow| -> Vec<String> { slint::Model::iter(&ui.get_widget_options()).map(|o| o.key.to_string()).collect() };
+    assert_eq!(keys(&ui), ["date"]);
     assert!(found(&ui, "Workspaces shown").is_empty());
     ui.invoke_widget_pick(0);
-    assert!(ui.get_widget_has_count());
-    assert_eq!(ui.get_widget_count(), "5");
-    ui.invoke_widget_count_set("7".into());
-    assert_eq!(last_edit(&said), WidgetEdit::SetCount { index: 0, count: 7 });
+    assert_eq!(keys(&ui), ["names", "icons", "workspaces"]);
+    let shown = one(&ui, "Workspaces shown", AccessibleRole::TextInput);
+    assert_eq!(shown.accessible_value().as_deref(), Some("5"));
+    shown.set_accessible_value("7");
+    assert_eq!(last_edit(&said), WidgetEdit::SetOption { index: 0, key: "workspaces", value: "7".into() });
+    one(&ui, "Program icons", AccessibleRole::Combobox).set_accessible_value("active");
+    assert_eq!(last_edit(&said), WidgetEdit::SetOption { index: 0, key: "icons", value: "active".into() });
+    one(&ui, "Names", AccessibleRole::Combobox).set_accessible_value("none");
+    assert_eq!(last_edit(&said), WidgetEdit::SetOption { index: 0, key: "names", value: "none".into() });
 }
 
 #[test]

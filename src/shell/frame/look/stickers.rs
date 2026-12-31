@@ -16,9 +16,9 @@ pub(crate) struct Book {
     pub dim: u32,
     pub a: u32,
     pub b: u32,
-    r: u32,
+    pub r: u32,
     pub g: u32,
-    y: u32,
+    pub y: u32,
     pub on: u32,
     rim: f32,
 }
@@ -89,129 +89,29 @@ pub fn paint(p: &mut P) {
         p.region.push(all);
         p.hits.push((all, Hit::Away));
     }
-    if p.home(Side::Top) {
-        bars(p, &k);
-    }
     let z = p.roomy();
-    p.zoom(z, |p| opened(p, &k, main, find, power, 74.0 / z));
+    p.zoom(z, |p| opened(p, &k, main, find, power));
 }
 
-/// What is stuck on when it is asked for; `band` is where the bars end.
-fn opened(p: &mut P, k: &Book, main: bool, find: bool, power: bool, band: f32) {
+/// What is stuck on when it is asked for, each where the user stood it.
+fn opened(p: &mut P, k: &Book, main: bool, find: bool, power: bool) {
     cards(p, k, main);
     let t = p.yes("find", 0, find, if find { (230.0, 0.55) } else { (700.0, 1.0) });
-    let cx = p.w / 2.0;
-    let y = p.h * 0.17;
-    p.scene(t.clamp(0.0, 1.0), 1.0 + 0.20 * (1.0 - t), cx, y + 180.0, |p| p.tilt(-5.0 * (1.0 - t), cx, y + 180.0, |p| search(p, k, b(cx - 310.0, y, 620.0, 474.0))));
+    let x = p.place(Kind::Launcher, 620.0, 474.0, 18.0);
+    let (cx, cy) = ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
+    p.scene(t.clamp(0.0, 1.0), 1.0 + 0.20 * (1.0 - t), cx, cy, |p| p.tilt(-5.0 * (1.0 - t), cx, cy, |p| search(p, k, x)));
     let t = p.yes("power", 0, power, if power { (230.0, 0.55) } else { (700.0, 1.0) });
-    let cy = p.h * 0.42;
-    p.scene(t.clamp(0.0, 1.0), 1.0 + 0.20 * (1.0 - t), cx, cy, |p| p.tilt(4.0 * (1.0 - t), cx, cy, |p| verbs(p, k, b(cx - 238.0, cy - 66.0, 476.0, 132.0))));
+    let x = p.place(Kind::Session, 476.0, 132.0, 18.0);
+    let (cx, cy) = ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
+    p.scene(t.clamp(0.0, 1.0), 1.0 + 0.20 * (1.0 - t), cx, cy, |p| p.tilt(4.0 * (1.0 - t), cx, cy, |p| verbs(p, k, x)));
     volume(p, k);
-    letter(p, k, band);
-}
-
-fn bars(p: &mut P, k: &Book) {
-    let (y, h) = (14.0, 48.0);
-    let cy = y + h / 2.0;
-    let desks = p.desks();
-    // Left: the panel, the desks, the programs.
-    let n = desks.len() as f32;
-    let on = desks.iter().position(|d| d.active).unwrap_or(0);
-    let label = "Programs";
-    let lw = p.wide(label, (F, 13.5, 700)) + 26.0;
-    let x = b(16.0, y, 60.0 + n * 29.0 + 12.0 + lw + 14.0, h);
-    p.solid(x);
-    p.take(Side::Top, 0.0, x.r + 6.0);
-    sticker(p, k, x, k.paper);
-    let q = b(x.l + 10.0, y + 8.0, 34.0, 32.0);
-    let pressed = p.open(Kind::Dashboard);
-    let at = button(p, k, 0, q, k.a, Some(Hit::Clock), pressed);
-    p.ico("dashboard", (at.l + at.r) / 2.0, (at.t + at.b) / 2.0, 19.0, k.on, true);
-    let l = x.l + 54.0;
-    p.hit(b(l, y, n * 29.0 + 6.0, h), Hit::Pill);
-    if !desks.is_empty() {
-        // The mark is stuck on again at each desk.
-        let at = p.to("ws", 0, on as f32 * 29.0, (300.0, 0.62));
-        let q = b(l + at, y + 8.0, 34.0, 32.0);
-        p.rr(b(q.l + 3.0, q.t + 3.0, 34.0, 32.0), 9.0, k.line, 1.0);
-        p.rr(q, 9.0, k.line, 1.0);
-        p.rr(q.grow(-2.0), 7.0, k.a, 1.0);
-    }
-    for (i, d) in desks.iter().enumerate() {
-        let q = b(l + i as f32 * 29.0 + 2.5, y + 8.0, 29.0, 32.0);
-        let over = p.hit(q, Hit::Workspace(i));
-        let ink = if d.active { k.on } else if d.apps.is_empty() && !over { k.dim } else { k.ink };
-        p.text(d.number(), q, (F, 14.0, 700), Align::Center, ink, 1.0);
-        if !d.apps.is_empty() && !d.active {
-            p.rr(b(q.l + 10.5, q.b - 4.0, 8.0, 2.6), 1.0, k.ink, 1.0);
-        }
-    }
-    let q = b(x.r - 12.0 - lw, y + 8.0, lw, 32.0);
-    let pressed = p.open(Kind::Launcher);
-    let at = button(p, k, 1, q, k.b, Some(Hit::Logo), pressed);
-    p.text(label, at, (F, 13.5, 700), Align::Center, k.on, 1.0);
-
-    // Middle: the song, or the day.
-    let song = p.media();
-    let (head, sub) = match &song {
-        Some(m) => (m.title.clone(), m.artist.clone()),
-        None => (p.date(), sys_link::uptime()),
-    };
-    let w = p.wide(&head, (F, 13.5, 700)).max(p.wide(&sub, (F, 12.0, 500))).min(260.0);
-    let c = b((p.w - w - 104.0) / 2.0, y, w + 104.0, h);
-    p.solid(c);
-    p.take(Side::Top, c.l, c.r + 6.0);
-    p.hit(c, if song.is_some() { Hit::Panel(Ctl::PlayPause) } else { Hit::Clock });
-    sticker(p, k, c, k.paper);
-    let art = b(c.l + 9.0, y + 8.0, 32.0, 32.0);
-    p.rr(art.grow(2.0), 9.0, k.line, 1.0);
-    if song.is_some() {
-        p.cover(art, 7.0);
-    } else {
-        p.rr(art, 7.0, k.g, 1.0);
-        p.ico("event", art.l + 16.0, cy, 18.0, k.on, true);
-    }
-    p.text(&head, b(art.r + 11.0, y + 6.0, w + 6.0, 20.0), (F, 13.5, 700), Align::Start, k.ink, 1.0);
-    p.text(&sub, b(art.r + 11.0, y + 25.0, w + 6.0, 17.0), (F, 12.0, 500), Align::Start, k.dim, 1.0);
-    let playing = song.is_some_and(|m| m.playing);
-    for (i, v) in [0.5, 1.0, 0.65, 0.85, 0.35].into_iter().enumerate() {
-        let v = if playing { v } else { 0.2 };
-        p.rr(b(c.r - 40.0 + i as f32 * 5.6, cy + 9.0 - 18.0 * v, 3.8, 18.0 * v), 1.0, k.a, 1.0);
-    }
-
-    // Right: the tray and the state, the time, the bell, day or night.
-    let st = p.status();
-    let trays = p.tray_count() as f32;
-    let clock = p.clock();
-    let cw = p.wide(&clock, (F, 15.0, 700)) + 24.0;
-    let iw = st.len() as f32 * 26.0 + trays * 26.0 + 14.0;
-    let r = b(p.w - 24.0 - (iw + cw + 34.0 * 2.0 + 30.0 + 20.0), y, iw + cw + 34.0 * 2.0 + 30.0 + 20.0, h);
-    p.solid(r);
-    p.take(Side::Top, r.l, p.w);
-    sticker(p, k, r, k.paper);
-    let q = b(r.l + 10.0, y + 8.0, iw, 32.0);
-    p.rr(b(q.l + 3.0, q.t + 3.0, q.w(), q.h()), 9.0, k.line, 1.0);
-    p.rr(q, 9.0, k.line, 1.0);
-    p.rr(q.grow(-2.0), 7.0, k.sheet, 1.0);
-    p.hit(q, Hit::Clock);
-    for (i, (g, _)) in st.iter().enumerate() {
-        p.ico(g, q.r - 7.0 - 13.0 - i as f32 * 26.0, cy, 18.0, k.ink, false);
-    }
-    p.tray(q.r - 7.0 - st.len() as f32 * 26.0, cy, 16.0, 26.0);
-    let mut l = q.r + 10.0;
-    let at = button(p, k, 2, b(l, y + 8.0, cw, 32.0), k.sheet, Some(Hit::Clock), false);
-    p.text(&clock, at, (F, 15.0, 700), Align::Center, k.ink, 1.0);
-    l += cw + 10.0;
-    let at = button(p, k, 3, b(l, y + 8.0, 34.0, 32.0), k.r, Some(Hit::Clock), false);
-    p.ico("notifications", (at.l + at.r) / 2.0, (at.t + at.b) / 2.0, 19.0, k.on, !p.notes().is_empty());
-    l += 44.0;
-    let at = button(p, k, 4, b(l, y + 8.0, 34.0, 32.0), k.y, Some(Hit::Night), false);
-    p.ico(if is_night() { "light_mode" } else { "dark_mode" }, (at.l + at.r) / 2.0, (at.t + at.b) / 2.0, 19.0, k.on, true);
+    letter(p, k);
 }
 
 /// The cards of the panel, each with the way it is stuck on.
 fn cards(p: &mut P, k: &Book, on: bool) {
-    let (l, t) = (p.w / 2.0 - 556.0, (p.h / 2.0 - 252.0).max(86.0));
+    let all = p.place(Kind::Dashboard, 1112.0, 560.0, 18.0);
+    let (l, t) = (all.l, all.t);
     type Draw = fn(&mut P, &Book, Box2);
     let list: [(Box2, f32, Draw); 7] = [
         (b(l, t, 218.0, 212.0), -7.0, me),
@@ -249,8 +149,9 @@ fn me(p: &mut P, k: &Book, x: Box2) {
     p.avatar(q, 16.0);
     p.text(&sys_link::user_name(), b(x.l + 8.0, x.t + 113.0, x.w() - 16.0, 26.0), (F, 16.5, 800), Align::Center, k.ink, 1.0);
     p.text(&sys_link::uptime(), b(x.l + 8.0, x.t + 136.0, x.w() - 16.0, 20.0), (F, 12.0, 500), Align::Center, k.dim, 1.0);
-    for (i, (g, h, rgb)) in [("power_settings_new", Hit::Power, k.r), ("grid_view", Hit::Panel(Ctl::Overview), k.b), ("settings", Hit::Panel(Ctl::Configurator), k.sheet)].into_iter().enumerate() {
-        let at = button(p, k, 10 + i, b(cx - 60.0 + i as f32 * 43.0, x.b - 45.0, 34.0, 32.0), rgb, Some(h), false);
+    let page = if is_night() { "light_mode" } else { "dark_mode" };
+    for (i, (g, h, rgb)) in [("power_settings_new", Hit::Power, k.r), ("grid_view", Hit::Panel(Ctl::Overview), k.b), ("settings", Hit::Panel(Ctl::Configurator), k.sheet), (page, Hit::Night, k.y)].into_iter().enumerate() {
+        let at = button(p, k, 10 + i, b(cx - 82.0 + i as f32 * 43.0, x.b - 45.0, 34.0, 32.0), rgb, Some(h), false);
         p.ico(g, (at.l + at.r) / 2.0, (at.t + at.b) / 2.0, 18.0, if i == 2 { k.ink } else { k.on }, false);
     }
 }
@@ -455,8 +356,9 @@ fn volume(p: &mut P, k: &Book) {
         return;
     }
     let (g, v, line, l) = p.osd();
-    let x = b(p.w / 2.0 - 208.0, p.h - 92.0 + 150.0 * (1.0 - t), 416.0, 58.0);
-    p.tilt(4.0 * (1.0 - t), p.w / 2.0, x.t + 29.0, |p| {
+    let x = p.place(Kind::Osd, 416.0, 58.0, 20.0);
+    let x = p.back(Kind::Osd, x, 150.0 * (1.0 - t));
+    p.tilt(4.0 * (1.0 - t), (x.l + x.r) / 2.0, x.t + 29.0, |p| {
         p.solid(x);
         sticker(p, k, x, k.paper);
         p.ico(g, x.l + 32.0, x.t + 29.0, 23.0, k.ink, true);
@@ -476,11 +378,12 @@ fn volume(p: &mut P, k: &Book) {
     p.mark(b(x.l - 16.0, x.t - 24.0, 450.0, 118.0));
 }
 
-fn letter(p: &mut P, k: &Book, band: f32) {
+fn letter(p: &mut P, k: &Book) {
     let n = if p.open(Kind::Dashboard) { None } else { p.note() };
     let t = p.yes("note", 0, n.is_some(), if n.is_some() { (210.0, 0.56) } else { (420.0, 1.0) });
     let Some(n) = n.filter(|_| t > 0.01) else { return };
-    let x = b(p.w - 404.0 + 440.0 * (1.0 - t), band + 12.0, 380.0, 82.0);
+    let x = p.place(Kind::Notifications, 380.0, 82.0, 18.0);
+    let x = p.back(Kind::Notifications, x, if matches!(p.side(Kind::Notifications), Side::Left | Side::Right) { 440.0 } else { 160.0 } * (1.0 - t));
     let (cx, cy) = ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
     p.tilt(lerp(11.0, -1.6, t), cx, cy, |p| {
         p.solid(x);

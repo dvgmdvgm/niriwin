@@ -1,0 +1,1724 @@
+// The shell's builder (ADR 0024): the monitor's picture as the shell's painter draws it, the library to take
+// things from, the rail with the chosen edge's things as objects - drawn on the desktop now or not - and the
+// inspector of what is chosen. Markup only, as `configurator.slint`: what it shows comes from the snapshot,
+// what is done here leaves as a callback.
+
+import {
+    Theme, Type, Glyph, Keyboard, FocusRing, Button, IconButton, Switch, Slider, Segmented, Dropdown, Field, RowLabel, ScrollBar,
+} from "components.slint";
+
+// One option as its row shows it: a switch (0), a slider (1), a dropdown (2) or a line (3).
+export struct TokenData {
+    key: string,
+    label: string,
+    note: string,
+    kind: int,
+    checked: bool,
+    value: float,
+    minimum: float,
+    maximum: float,
+    unit: string,
+    options: [string],
+    current: int,
+    text: string,
+    // A widget's look row: the widget's own value (true) or the shell's, shared (false).
+    own: bool,
+}
+
+// One widget as the builder lists it: its place in the config's list, its name, its zone.
+export struct WidgetData {
+    index: int,
+    title: string,
+    glyph: string,
+    // When it is placed and yet not to be seen on the desktop; empty: never.
+    hint: string,
+    zone: string,
+    enabled: bool,
+    // Its zone (0 left, 1 center, 2 right) and its place among the shown widgets of that zone.
+    zone-i: int,
+    rank: int,
+}
+
+// A widget's box on the picture as the painter drew it (logical px of the picture); `has` false: not told yet.
+export struct ChipRect {
+    has: bool,
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+}
+
+// One edge: its state (0 off, 1 rim, 2 band), its thickness as the file spells it (empty: the skin's own),
+// its widgets and how many of them each zone holds.
+export struct EdgeData {
+    title: string,
+    side: string,
+    state: int,
+    thickness: string,
+    // Away until the pointer reaches the edge.
+    hides: bool,
+    // The thickness as drawn, in logical pixels, and how many widgets wait for a band (a rim holds none).
+    px: int,
+    waiting: int,
+    widgets: [WidgetData],
+    // The same widgets by zone, then rank: what a place on the picture names.
+    slots: [WidgetData],
+    counts: [int],
+    // What its zones are called, and the most things one of them holds, drawers too.
+    zones: [string],
+    rows: int,
+}
+
+// One binding of an edge's zone: its button, the action chosen (an index into the options, 0 none),
+// what the default says, and whether the file has its own.
+export struct ZoneRow {
+    label: string,
+    current: int,
+    note: string,
+    own: bool,
+}
+
+// One drawer: its switch, its edge (an index into the sides) and zone.
+export struct DrawerData {
+    name: string,
+    label: string,
+    note: string,
+    on: bool,
+    edge: int,
+    zone: int,
+    // Its place in its zone's list, after the widgets.
+    rank: int,
+    // Whether it opens on hover, and its trigger: 0 span, 1 zone, 2 edge, 3 area (offset and length, px).
+    hovers: bool,
+    trigger: int,
+    area-offset: string,
+    area-length: string,
+    // Its own hover delay in ms; empty: the shell's.
+    delay: string,
+}
+
+// One thing of the library: a widget kind or a drawer (the other is -1), or a shelf's heading (both).
+export struct LibraryData {
+    heading: string,
+    kind: int,
+    drawer: int,
+    title: string,
+    about: string,
+    glyph: string,
+    // How many of it stand on the edges now.
+    placed: int,
+}
+
+// A skin as its tile draws it. `form`: 0 a plank, 1 a capsule, 2 the notch, 3 hanging tabs, 4 round cards,
+// 5 stickers, 6 words.
+export struct SkinData {
+    word: string,
+    title: string,
+    ground: color,
+    ink: color,
+    accent: color,
+    second: color,
+    form: int,
+}
+
+// ------------------------------------------------------------------ the skins
+
+component SkinTile inherits Rectangle {
+    in property <SkinData> s;
+    in property <bool> on;
+    in property <bool> compact;
+    callback clicked();
+    accessible-role: radio-button;
+    accessible-label: root.s.title;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    horizontal-stretch: 1;
+    min-width: 60px;
+    max-width: root.compact ? 120px : 150px;
+    height: root.compact ? 44px : 84px;
+    border-radius: Type.card-radius;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.on ? Theme.accent : Theme.stroke;
+    background: touch.has-hover ? Theme.surface-hover : Theme.background;
+
+    desk := Rectangle {
+        x: 5px;
+        y: 5px;
+        width: parent.width - 10px;
+        height: root.compact ? 17px : 46px;
+        border-radius: 5px;
+        clip: true;
+        background: @linear-gradient(180deg, #28324e 0%, #74506b 60%, #c67d62 100%);
+        property <length> bar: root.compact ? 9px : 15px;
+        property <length> off: root.s.form == 0 || root.s.form == 3 ? 0px : root.compact ? 3px : 5px;
+        // The band itself, where the skin has one.
+        if root.s.form == 0: Rectangle { x: 0; y: 0; width: parent.width; height: desk.bar; background: root.s.ground; }
+        if root.s.form == 2: Rectangle {
+            x: parent.width * 0.34;
+            y: -4px;
+            width: parent.width * 0.32;
+            height: desk.bar + desk.off + 4px;
+            border-radius: 5px;
+            background: root.s.ground;
+        }
+        // Left, centre, right.
+        for z in [{ a: 0.05, w: 0.30 }, { a: 0.42, w: 0.16 }, { a: 0.72, w: 0.23 }]: Rectangle {
+            x: desk.width * z.a;
+            y: root.s.form == 3 ? -5px : desk.off;
+            width: desk.width * z.w;
+            height: root.s.form == 3 ? desk.bar + 5px : desk.bar;
+            Rectangle {
+                visible: root.s.form == 5;
+                x: 1.5px;
+                y: 1.5px;
+                border-radius: 3px;
+                background: root.s.ink;
+            }
+            Rectangle {
+                visible: root.s.form != 0 && root.s.form != 6;
+                border-radius: root.s.form == 5 ? 3px : root.s.form == 3 ? 5px : self.height / 2;
+                border-width: root.s.form == 5 || root.s.form == 1 ? 1px : 0px;
+                border-color: root.s.form == 5 ? root.s.ink : Colors.white.with-alpha(0.5);
+                background: root.s.form == 1 ? Colors.white.with-alpha(0.22) : root.s.ground;
+            }
+            // What is chosen, and two words.
+            Rectangle {
+                x: 3px;
+                y: (root.s.form == 3 ? 5px : 0px) + (desk.bar - self.height) / 2;
+                width: z.a < 0.1 ? parent.width * 0.36 : parent.width * 0.24;
+                height: desk.bar * 0.55;
+                border-radius: root.s.form == 5 ? 1.5px : self.height / 2;
+                background: z.a < 0.1 ? root.s.accent : root.s.second;
+            }
+            Rectangle {
+                x: parent.width * 0.52;
+                y: (root.s.form == 3 ? 5px : 0px) + (desk.bar - self.height) / 2;
+                width: parent.width * 0.32;
+                height: 2px;
+                border-radius: 1px;
+                background: root.s.ink;
+            }
+        }
+    }
+    Text {
+        x: 6px;
+        y: root.compact ? 23px : 55px;
+        width: parent.width - 12px;
+        height: root.compact ? 18px : 24px;
+        text: root.s.title;
+        font-size: Type.secondary;
+        font-weight: root.on ? 700 : 400;
+        color: root.on ? Theme.accent : Theme.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// The one choice that dresses all of the shell.
+export component SkinRow inherits Rectangle {
+    in property <[SkinData]> skins;
+    in property <int> current;
+    in property <bool> compact;
+    callback chosen(int);
+    callback named(string);
+    property <bool> known: root.current >= 0 && root.current < root.skins.length;
+    accessible-role: radio-group;
+    accessible-label: "Skin";
+    accessible-description: "How the shell looks. What stands where stays as it is.";
+    accessible-value: root.known ? root.skins[root.current].word : "";
+    accessible-action-set-value(v) => { if v != self.accessible-value { root.named(v); } }
+    min-width: 0;
+    height: root.compact ? 44px : 84px;
+    forward-focus: keys;
+    HorizontalLayout {
+        spacing: 6px;
+        for s[i] in root.skins: SkinTile {
+            s: s;
+            compact: root.compact;
+            on: i == root.current;
+            clicked => { if i != root.current { root.chosen(i); } }
+        }
+    }
+    keys := FocusScope {
+        x: 0;
+        width: 0;
+        height: 0;
+        focus-gained(reason) => { Keyboard.used = reason == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            if e.text == Key.RightArrow && root.current + 1 < root.skins.length { root.chosen(root.current + 1); return accept; }
+            if e.text == Key.LeftArrow && root.current > 0 { root.chosen(root.current - 1); return accept; }
+            reject
+        }
+    }
+    FocusRing { shown: keys.has-focus && Keyboard.used; radius: Type.card-radius; }
+}
+
+// ------------------------------------------------------------------ the monitor's picture
+
+// The painter's picture of the draft. A thing on it can be chosen, dragged to another place, and an edge's
+// inner border dragged to its thickness. The edges are in the config's order: top, left, right, bottom.
+export component MonitorPicture inherits Rectangle {
+    in property <image> picture;
+    in property <[EdgeData]> edges;
+    // The widgets' drawn boxes by flat index, and the widget code under a point from them (-1 none, -2 not known yet).
+    in property <[ChipRect]> chips;
+    pure callback hit(length, length) -> int;
+    in property <[DrawerData]> drawers;
+    // The monitor it stands for, logical px.
+    in property <int> monitor-w: 1920;
+    in property <int> monitor-h: 1080;
+    in property <int> selected-widget: -1;
+    in property <int> selected-drawer: -1;
+    in property <int> selected-zone: -1;
+    // The drag of the whole builder: whether one goes, what it is (0 a widget moves, 1 a kind is added, 2 a drawer
+    // is added, 3 a placed drawer moves), which, and where the pointer is on this picture.
+    in property <bool> moving;
+    in property <int> mode: -1;
+    in property <int> drag-index: -1;
+    in property <length> gx;
+    in property <length> gy;
+
+    callback thickness(string, int);
+    callback picked(int);
+    callback zone-picked(int, int);
+    callback drawer-picked(int);
+    // A drawer's name and its area trigger's new offset and length, monitor px.
+    callback trigger-area(string, int, int);
+    // The pointer on the picture as fractions of it (-1, -1 when it leaves).
+    callback hovered(float, float);
+    // The picture's width in logical px, whenever it changes: it is drawn at that size.
+    callback sized(length);
+    // A thing pulled off its place: what kind of drag, which, its name; then the pointer in the window; the end.
+    callback pulled(int, int, string);
+    callback pulling(length, length);
+    callback let-go();
+
+    out property <int> t-edge: root.nearest(root.gx, root.gy);
+    out property <int> t-zone: root.zone-at(root.t-edge, root.gx, root.gy);
+    out property <int> t-rank: root.rank-at(root.t-edge, root.t-zone, root.gx, root.gy);
+
+    // The band widget pressed on the picture ([slot-at]'s code), -1 for none.
+    property <int> press: -1;
+    // The edge whose thickness handle is pressed (-1 none), where the pull began, and its thickness then; the handle under the pointer.
+    property <int> grab: -1;
+    property <length> grab-from;
+    property <int> grab-start;
+    property <int> hot: -1;
+    property <length> tt: root.thick(0);
+    property <length> tl: root.thick(1);
+    property <length> tr: root.thick(2);
+    property <length> tb: root.thick(3);
+    property <bool> cue: root.moving && root.t-edge >= 0;
+    property <bool> widget-mode: root.mode == 0 || root.mode == 1;
+    property <length> mw: root.width;
+    property <length> mh: root.height;
+    property <float> k: root.mw / (root.monitor-w * 1px);
+
+    // A band is as thick as it is drawn; any other edge has a strip to drop on.
+    pure function thick(i: int) -> length {
+        return root.edges[i].state == 2 ? max(10px, root.edges[i].px * root.k * 1px) : 22px;
+    }
+    pure function horizontal(i: int) -> bool { return i == 0 || i == 3; }
+    pure function ex(i: int) -> length { return i == 2 ? root.mw - root.tr : 0px; }
+    pure function ey(i: int) -> length { return i == 0 ? 0px : (i == 3 ? root.mh - root.tb : root.tt); }
+    pure function ew(i: int) -> length { return i == 1 ? root.tl : (i == 2 ? root.tr : root.mw); }
+    pure function eh(i: int) -> length { return i == 0 ? root.tt : (i == 3 ? root.tb : root.mh - root.tt - root.tb); }
+    pure function zone-len(i: int) -> length { return (root.horizontal(i) ? root.ew(i) : root.eh(i)) / 3; }
+    // shortcut: until the painter has told its boxes, the widgets of a zone share its length evenly.
+    pure function slot(i: int, zone: int) -> length { return root.zone-len(i) / max(1, root.edges[i].counts[zone]); }
+    // The edge a point is on, or nearest to when it is on the desktop (-1: off the monitor).
+    pure function nearest(x: length, y: length) -> int {
+        if x < 0 || x > root.mw || y < 0 || y > root.mh { return -1; }
+        if y <= root.tt { return 0; }
+        if y >= root.mh - root.tb { return 3; }
+        if x <= root.tl { return 1; }
+        if x >= root.mw - root.tr { return 2; }
+        if min(y - root.tt, min(x - root.tl, min(root.mw - root.tr - x, root.mh - root.tb - y))) == y - root.tt { return 0; }
+        if min(x - root.tl, min(root.mw - root.tr - x, root.mh - root.tb - y)) == x - root.tl { return 1; }
+        if min(root.mw - root.tr - x, root.mh - root.tb - y) == root.mw - root.tr - x { return 2; }
+        return 3;
+    }
+    // Whether a point is on the strip of edge `i` (an off edge has one too: it is chosen there).
+    pure function in-strip(i: int, x: length, y: length) -> bool {
+        if i < 0 { return false; }
+        return i == 0 ? y <= root.tt : (i == 3 ? y >= root.mh - root.tb : (i == 1 ? x <= root.tl : x >= root.mw - root.tr));
+    }
+    pure function along(i: int, x: length, y: length) -> length { return root.horizontal(i) ? x : y - root.tt; }
+    pure function zone-at(i: int, x: length, y: length) -> int {
+        return i < 0 ? 0 : clamp(floor(root.along(i, x, y) / root.zone-len(i)), 0, 2);
+    }
+    pure function rank-at(i: int, zone: int, x: length, y: length) -> int {
+        return i < 0 ? 0 : clamp(round((root.along(i, x, y) - zone * root.zone-len(i)) / root.slot(i, zone)), 0, root.edges[i].counts[zone]);
+    }
+    pure function cx(i: int, zone: int, rank: int) -> length {
+        return root.horizontal(i) ? zone * root.zone-len(i) + rank * root.slot(i, zone) : root.ex(i);
+    }
+    pure function cy(i: int, zone: int, rank: int) -> length {
+        return root.horizontal(i) ? root.ey(i) : root.tt + zone * root.zone-len(i) + rank * root.slot(i, zone);
+    }
+    // The band widget under a point as edge * 100 + its place in that edge's `slots`; -1: none.
+    pure function slot-at(x: length, y: length) -> int {
+        if root.hit(x, y) != -2 { return root.hit(x, y); }
+        if root.nearest(x, y) < 0 { return -1; }
+        return root.slot-in(root.nearest(x, y), x, y);
+    }
+    pure function slot-in(i: int, x: length, y: length) -> int {
+        if root.edges[i].state != 2 { return -1; }
+        if !root.in-strip(i, x, y) { return -1; }
+        if root.edges[i].counts[root.zone-at(i, x, y)] == 0 { return -1; }
+        return i * 100 + (root.zone-at(i, x, y) == 0 ? 0 : (root.zone-at(i, x, y) == 1 ? root.edges[i].counts[0] : root.edges[i].counts[0] + root.edges[i].counts[1]))
+            + clamp(floor((root.along(i, x, y) - root.zone-at(i, x, y) * root.zone-len(i)) / root.slot(i, root.zone-at(i, x, y))), 0, root.edges[i].counts[root.zone-at(i, x, y)] - 1);
+    }
+    // A thickness handle's box (the edge's inner border, 12 px across however thin the band) and what it holds.
+    pure function bat(i: int) -> length { return max(4px, root.edges[i].px * root.k * 1px); }
+    pure function in-handle(i: int, x: length, y: length) -> bool {
+        if root.edges[i].state == 0 { return false; }
+        return root.horizontal(i)
+            ? (x >= root.tl && x < root.mw - root.tr && abs(y - (i == 0 ? root.bat(i) : root.mh - root.bat(i))) < 6px)
+            : (y >= root.tt && y < root.mh - root.tb && abs(x - (i == 1 ? root.bat(i) : root.mw - root.bat(i))) < 6px);
+    }
+    // The handle under a point, -1 none; where two meet, the last drawn.
+    pure function handle-at(x: length, y: length) -> int {
+        return root.in-handle(3, x, y) ? 3 : (root.in-handle(2, x, y) ? 2 : (root.in-handle(1, x, y) ? 1 : (root.in-handle(0, x, y) ? 0 : -1)));
+    }
+    // shortcut: a span is outlined as its drawer's zone (a third of the edge), not the drawer's own width; upgrade when the painter hands the drawer's resting box to the preview.
+    pure function trig-full(d: DrawerData) -> float { return root.horizontal(d.edge) ? root.monitor-w : root.monitor-h; }
+    pure function trig-lo(d: DrawerData) -> float {
+        return d.trigger == 3 ? d.area-offset.to-float() : (d.trigger == 2 ? 0 : d.zone * root.trig-full(d) / 3);
+    }
+    pure function trig-hi(d: DrawerData) -> float {
+        return d.trigger == 3 ? d.area-offset.to-float() + d.area-length.to-float() : (d.trigger == 2 ? root.trig-full(d) : (d.zone + 1) * root.trig-full(d) / 3);
+    }
+
+    changed width => { root.sized(self.width); }
+    init => { root.sized(self.width); }
+    background: #1C2036;
+    border-radius: 6px;
+    clip: true;
+    accessible-role: image;
+    accessible-label: "Monitor mock";
+    Image {
+        source: root.picture;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+    }
+    // The hover outline and the drag of a band's widgets share this one area: a press picks the widget under it,
+    // a pull of more than 4 px drags it.
+    pad := TouchArea {
+        mouse-cursor: root.press >= 0 ? MouseCursor.grab : (root.hot < 0 ? MouseCursor.default : (root.horizontal(root.hot) ? MouseCursor.ns-resize : MouseCursor.ew-resize));
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.move && !root.moving {
+                root.hovered(self.mouse-x / self.width, self.mouse-y / self.height);
+                root.hot = root.slot-at(self.mouse-x, self.mouse-y) >= 0 ? -1 : root.handle-at(self.mouse-x, self.mouse-y);
+            }
+            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                root.press = root.slot-at(self.mouse-x, self.mouse-y);
+                root.grab = root.press >= 0 ? -1 : root.handle-at(self.mouse-x, self.mouse-y);
+                if root.grab >= 0 {
+                    root.grab-from = root.horizontal(root.grab) ? self.mouse-y : self.mouse-x;
+                    root.grab-start = root.edges[root.grab].px;
+                }
+            }
+            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                // A press that grabbed nothing and let go on an edge's strip: that zone.
+                if !root.moving && root.press < 0 && root.grab < 0 && root.in-strip(root.nearest(self.mouse-x, self.mouse-y), self.mouse-x, self.mouse-y) {
+                    root.zone-picked(root.nearest(self.mouse-x, self.mouse-y), root.zone-at(root.nearest(self.mouse-x, self.mouse-y), self.mouse-x, self.mouse-y));
+                }
+                root.grab = -1;
+                if !root.moving && root.press >= 0 { root.picked(root.edges[floor(root.press / 100)].slots[Math.mod(root.press, 100)].index); }
+                root.let-go();
+                root.press = -1;
+            }
+        }
+        moved => {
+            if self.pressed && root.grab >= 0 {
+                // The pointer's travel since the press, from the edge's own side.
+                let now = root.horizontal(root.grab) ? self.mouse-y : self.mouse-x;
+                let sign = root.grab == 2 || root.grab == 3 ? -1.0 : 1.0;
+                let px = Math.round(Math.max(0, Math.min(120, root.grab-start + sign * (now - root.grab-from) / (root.k * 1px))));
+                if px != root.edges[root.grab].px { root.thickness(root.edges[root.grab].side, px); }
+            }
+            if self.pressed && root.press >= 0 {
+                root.pulling(pad.absolute-position.x + self.mouse-x, pad.absolute-position.y + self.mouse-y);
+                if !root.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
+                    root.hovered(-1.0, -1.0);
+                    root.pulled(0, root.edges[floor(root.press / 100)].slots[Math.mod(root.press, 100)].index, root.edges[floor(root.press / 100)].slots[Math.mod(root.press, 100)].title);
+                }
+            }
+        }
+        changed has-hover => { if !self.has-hover { root.hovered(-1.0, -1.0); } }
+    }
+    for e[i] in root.edges: Rectangle {
+        property <bool> vertical: e.side == "left" || e.side == "right";
+        property <length> at: max(4px, e.px * root.k * 1px);
+        // An off edge has no border to drag: the handle stays (the tree names it) one pixel wide.
+        x: e.side == "left" ? self.at - 6px : e.side == "right" ? root.mw - self.at - 6px : root.tl;
+        y: e.side == "top" ? self.at - 6px : e.side == "bottom" ? root.mh - self.at - 6px : root.tt;
+        width: e.state == 0 ? 1px : self.vertical ? 12px : root.mw - root.tl - root.tr;
+        height: e.state == 0 ? 1px : self.vertical ? root.mh - root.tt - root.tb : 12px;
+        accessible-role: slider;
+        accessible-label: e.title + " thickness";
+        accessible-value: e.px;
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 120;
+        accessible-value-step: 1;
+        accessible-action-set-value(v) => { root.thickness(e.side, Math.round(v.to-float())); }
+        // The line itself, thinner than what takes the pointer.
+        Rectangle {
+            visible: root.hot == i || root.grab == i;
+            width: parent.vertical ? 3px : parent.width;
+            height: parent.vertical ? parent.height : 3px;
+            background: Theme.accent;
+        }
+        if root.grab == i: Rectangle {
+            x: parent.vertical ? 12px : (parent.width - self.width) / 2;
+            y: parent.vertical ? (parent.height - self.height) / 2 : 12px;
+            width: 56px;
+            height: 24px;
+            border-radius: 12px;
+            background: Theme.accent;
+            Text { text: e.px + " px"; font-size: Type.secondary; color: Theme.background; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+        }
+    }
+    // While a drag goes every zone of every edge is lit; the one it lands in is lit harder. At rest the chosen one.
+    for e[i] in root.edges: Rectangle {
+        for z in [0, 1, 2]: Rectangle {
+            property <bool> here: root.cue && root.t-edge == i && root.t-zone == z;
+            property <bool> chosen: !root.moving && root.selected-zone == i * 3 + z;
+            visible: root.moving || self.chosen;
+            x: root.horizontal(i) ? z * root.zone-len(i) : root.ex(i);
+            y: root.horizontal(i) ? root.ey(i) : root.tt + z * root.zone-len(i);
+            width: root.horizontal(i) ? root.zone-len(i) : root.ew(i);
+            height: root.horizontal(i) ? root.eh(i) : root.zone-len(i);
+            background: self.chosen ? transparent : Theme.accent.with-alpha(self.here ? 0.35 : 0.12);
+            border-width: self.chosen ? 2px : 1px;
+            border-color: Theme.accent.with-alpha(self.chosen ? 1.0 : 0.5);
+            border-radius: 3px;
+            accessible-role: none;
+        }
+    }
+    // Each zone as a keyboard-operable button (the pointer picks one by clicking its strip).
+    for e[i] in root.edges: Rectangle {
+        for z in [0, 1, 2]: Rectangle {
+            x: root.horizontal(i) ? z * root.zone-len(i) : root.ex(i);
+            y: root.horizontal(i) ? root.ey(i) : root.tt + z * root.zone-len(i);
+            width: root.horizontal(i) ? root.zone-len(i) : root.ew(i);
+            height: root.horizontal(i) ? root.eh(i) : root.zone-len(i);
+            accessible-role: button;
+            accessible-label: e.title + " " + ["left", "center", "right"][z] + " zone";
+            accessible-action-default => { root.zone-picked(i, z); }
+        }
+    }
+    // The caret where a widget lands in a band; the hint where the edge must change first.
+    if root.cue && root.widget-mode && root.edges[root.t-edge].state == 2: Rectangle {
+        x: root.horizontal(root.t-edge) ? root.cx(root.t-edge, root.t-zone, root.t-rank) - 1px : root.ex(root.t-edge);
+        y: root.horizontal(root.t-edge) ? root.ey(root.t-edge) : root.cy(root.t-edge, root.t-zone, root.t-rank) - 1px;
+        width: root.horizontal(root.t-edge) ? 3px : root.ew(root.t-edge);
+        height: root.horizontal(root.t-edge) ? root.eh(root.t-edge) : 3px;
+        background: Theme.accent;
+        accessible-role: none;
+    }
+    if root.cue && (root.widget-mode ? root.edges[root.t-edge].state != 2 : root.edges[root.t-edge].state == 0): Rectangle {
+        x: (root.mw - self.width) / 2;
+        y: (root.mh - self.height) / 2;
+        width: note.preferred-width + 28px;
+        height: 32px;
+        border-radius: 16px;
+        background: Theme.background;
+        note := Text {
+            text: root.widget-mode ? "Becomes a band" : "Becomes a rim";
+            font-size: Type.control;
+            color: Theme.accent;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+    // The widgets of a band, as hit areas over the painter's picture; the chosen one in a frame.
+    for e[i] in root.edges: Rectangle {
+        for w in e.widgets: wchip := Rectangle {
+            visible: e.state == 2;
+            property <bool> told: root.chips[w.index].has;
+            property <bool> chosen: root.selected-widget == w.index;
+            x: (self.told ? root.chips[w.index].x : root.cx(i, w.zone-i, w.rank)) - (self.chosen ? 4px : 0px);
+            y: (self.told ? root.chips[w.index].y : root.cy(i, w.zone-i, w.rank)) - (self.chosen ? 4px : 0px);
+            width: (self.told ? root.chips[w.index].w : (root.horizontal(i) ? root.slot(i, w.zone-i) : root.ew(i))) + (self.chosen ? 8px : 0px);
+            height: (self.told ? root.chips[w.index].h : (root.horizontal(i) ? root.eh(i) : root.slot(i, w.zone-i))) + (self.chosen ? 8px : 0px);
+            opacity: root.drag-index == w.index && root.mode == 0 && root.moving ? 0.35 : 1;
+            border-width: self.chosen ? 2px : 0px;
+            border-color: Theme.accent;
+            border-radius: 4px;
+            accessible-role: button;
+            accessible-label: w.title + " (mock)";
+            accessible-action-default => { root.picked(w.index); }
+        }
+    }
+    // A placed drawer sits on its band's inner border, in its zone.
+    for d[di] in root.drawers: dchip := Rectangle {
+        visible: d.on;
+        property <bool> chosen: root.selected-drawer == di;
+        width: cap.preferred-width + 24px;
+        height: 22px;
+        // Those of one zone stand side by side, or one under another on a side edge.
+        x: root.horizontal(d.edge) ? clamp((d.zone + 0.5) * root.zone-len(d.edge) - self.width / 2 + d.rank * 130px, 0px, root.mw - self.width) : (d.edge == 1 ? root.tl + 2px : root.mw - root.tr - self.width - 2px);
+        y: root.horizontal(d.edge) ? (d.edge == 0 ? root.tt + 2px : root.mh - root.tb - 24px) : root.tt + (d.zone + 0.5) * root.zone-len(d.edge) - 11px + d.rank * 26px;
+        border-radius: 11px;
+        border-width: self.chosen || dta.has-hover ? 2px : 1px;
+        border-color: self.chosen ? Theme.foreground : Theme.background;
+        background: Theme.accent;
+        opacity: root.drag-index == di && root.mode == 3 && root.moving ? 0.35 : 1;
+        accessible-role: button;
+        accessible-label: d.label + " drawer";
+        accessible-action-default => { root.drawer-picked(di); }
+        cap := Text {
+            text: d.label;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Theme.background;
+            accessible-role: none;
+        }
+        dta := TouchArea {
+            mouse-cursor: MouseCursor.grab;
+            moved => {
+                if self.pressed {
+                    root.pulling(dchip.absolute-position.x + self.mouse-x, dchip.absolute-position.y + self.mouse-y);
+                    if !root.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
+                        root.pulled(3, di, d.label);
+                    }
+                }
+            }
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                    if !root.moving { root.drawer-picked(di); }
+                    root.let-go();
+                }
+            }
+        }
+    }
+    // The selected hover drawer's trigger, outlined on its edge, with a handle at each end of an area.
+    for d[di] in root.drawers: Rectangle {
+        visible: di == root.selected-drawer && d.hovers && d.on;
+        property <length> lo: root.trig-lo(d) * root.k * 1px;
+        property <length> hi: root.trig-hi(d) * root.k * 1px;
+        property <bool> horizontal: root.horizontal(d.edge);
+        x: self.horizontal ? self.lo : (d.edge == 1 ? 0px : root.mw - 10px);
+        y: self.horizontal ? (d.edge == 0 ? 0px : root.mh - 10px) : self.lo;
+        width: self.horizontal ? self.hi - self.lo : 10px;
+        height: self.horizontal ? 10px : self.hi - self.lo;
+        background: Theme.accent.with-alpha(0.2);
+        border-width: 2px;
+        border-color: Theme.accent;
+        accessible-role: groupbox;
+        accessible-label: d.label + " trigger";
+        for end in [0, 1]: grip := Rectangle {
+            visible: d.trigger == 3;
+            property <length> at: end == 0 ? parent.lo : parent.hi;
+            x: parent.horizontal ? self.at - parent.x - 6px : 0px;
+            y: parent.horizontal ? 0px : self.at - parent.y - 6px;
+            width: parent.horizontal ? 12px : 10px;
+            height: parent.horizontal ? 10px : 12px;
+            background: Theme.accent;
+            accessible-role: slider;
+            accessible-label: d.label + (end == 0 ? " trigger start" : " trigger end");
+            accessible-value: end == 0 ? d.area-offset : "" + (d.area-offset.to-float() + d.area-length.to-float());
+            TouchArea {
+                mouse-cursor: root.horizontal(d.edge) ? MouseCursor.ew-resize : MouseCursor.ns-resize;
+                moved => {
+                    if self.pressed {
+                        // The pointer along the edge, in the monitor's px.
+                        let pos = Math.round((root.horizontal(d.edge) ? self.absolute-position.x + self.mouse-x - root.absolute-position.x : self.absolute-position.y + self.mouse-y - root.absolute-position.y) / (root.k * 1px));
+                        let off = d.area-offset.to-float();
+                        let last = off + d.area-length.to-float();
+                        if end == 0 {
+                            let o = Math.max(0, Math.min(last, pos));
+                            root.trigger-area(d.name, o, last - o);
+                        } else {
+                            root.trigger-area(d.name, off, Math.max(0, pos - off));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ rows
+
+// One option in the inspector: its name and what it does, its control, and for a look of the widget's own the way back.
+component OptionRow inherits HorizontalLayout {
+    in property <TokenData> t;
+    // Whether its value may be the shell's: it says whose it is then.
+    in property <bool> shared;
+    callback set(string, string);
+    callback reset(string);
+    spacing: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 110px;
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text { text: root.t.label; font-size: Type.control; color: Theme.foreground; vertical-alignment: center; accessible-role: none; }
+            if root.shared: Text {
+                text: root.t.own ? "own" : "shared";
+                color: root.t.own ? Theme.accent : Theme.secondary;
+                font-size: Type.secondary;
+                vertical-alignment: center;
+            }
+            if root.shared && root.t.own: IconButton {
+                glyph: "\u{E7A7}";
+                size: 20px;
+                glyph-size: 11px;
+                label: "Back to the shell's " + root.t.label.to-lowercase();
+                clicked => { root.reset(root.t.key); }
+            }
+        }
+        if root.t.note != "": Text { text: root.t.note; font-size: Type.secondary; color: Theme.secondary; wrap: word-wrap; accessible-role: none; }
+    }
+    VerticalLayout {
+        alignment: center;
+        if root.t.kind == 0: Switch { label: root.t.label; note: root.t.note; checked: root.t.checked; toggled(on) => { root.set(root.t.key, on ? "true" : "false"); } }
+        if root.t.kind == 1: Field {
+            label: root.t.label;
+            note: root.t.note;
+            value: "" + Math.round(root.t.value);
+            unit: root.t.unit;
+            field-width: 84px;
+            stepping: true;
+            committed(v) => { if v.is-float() { root.set(root.t.key, "" + Math.round(clamp(v.to-float(), root.t.minimum, root.t.maximum))); } }
+            step(d) => { root.set(root.t.key, "" + Math.round(clamp(root.t.value + d, root.t.minimum, root.t.maximum))); }
+        }
+        if root.t.kind == 2: Dropdown {
+            label: root.t.label;
+            note: root.t.note;
+            options: root.t.options;
+            current: root.t.current;
+            fixed-width: 136px;
+            chosen(i) => { root.set(root.t.key, root.t.options[i]); }
+            named(w) => { root.set(root.t.key, w); }
+        }
+        if root.t.kind == 3: Field { label: root.t.label; note: root.t.note; value: root.t.text; field-width: 120px; committed(v) => { root.set(root.t.key, v); } }
+    }
+}
+
+component PickLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    // What the control itself is called, where the row's own word would not do.
+    in property <string> called;
+    in property <[string]> options;
+    in property <int> current;
+    callback chosen(int);
+    callback named(string);
+    spacing: 12px;
+    RowLabel { min-width: 110px; label: root.label; note: root.note; }
+    VerticalLayout {
+        alignment: center;
+        Dropdown {
+            label: root.called == "" ? root.label : root.called;
+            note: root.note;
+            options: root.options;
+            current: root.current;
+            fixed-width: 150px;
+            chosen(i) => { root.chosen(i); }
+            named(w) => { root.named(w); }
+        }
+    }
+}
+
+component LineField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <string> value;
+    in property <string> unit;
+    in property <length> field-width: 96px;
+    callback committed(string);
+    spacing: 12px;
+    RowLabel { min-width: 110px; label: root.label; note: root.note; }
+    VerticalLayout {
+        alignment: center;
+        Field { label: root.label; note: root.note; value: root.value; unit: root.unit; field-width: root.field-width; committed(v) => { root.committed(v); } }
+    }
+}
+
+component Heading inherits Text {
+    font-size: Type.secondary;
+    font-weight: 700;
+    color: Theme.secondary;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+// The five action slots on a mouse: the one at `lit` (0 left, 1 right, 2 middle, 3 wheel up, 4 wheel down)
+// is drawn in the accent.
+component MouseDiagram inherits Rectangle {
+    in property <int> lit: -1;
+    width: 72px;
+    height: 104px;
+    border-radius: 36px;
+    border-width: 2px;
+    border-color: Theme.secondary;
+    for p[i] in [
+        { x: 0px, y: 0px, w: 34px, h: 44px, label: "Mouse left click" },
+        { x: 36px, y: 0px, w: 34px, h: 44px, label: "Mouse right click" },
+        { x: 30px, y: 14px, w: 12px, h: 28px, label: "Mouse middle click" },
+        { x: 30px, y: 14px, w: 12px, h: 12px, label: "Mouse wheel up" },
+        { x: 30px, y: 30px, w: 12px, h: 12px, label: "Mouse wheel down" },
+    ]: Rectangle {
+        x: p.x; y: p.y; width: p.w; height: p.h;
+        accessible-role: text;
+        accessible-label: p.label;
+        accessible-value: root.lit == i ? "lit" : "";
+        background: root.lit == i ? Theme.accent : transparent;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.secondary;
+    }
+}
+
+// A pane of the builder with a scrolling column.
+component Pane inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Type.card-radius;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    clip: true;
+    flick := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-height: column.preferred-height;
+        column := VerticalLayout {
+            width: flick.width;
+            padding: 14px;
+            spacing: 12px;
+            alignment: start;
+            @children
+        }
+    }
+    ScrollBar {
+        visible: self.maximum > 0;
+        x: parent.width - self.width - 2px;
+        y: 0;
+        height: parent.height;
+        maximum: flick.content-height - flick.height;
+        page: flick.height;
+        value <=> flick.content-y;
+    }
+}
+
+// What an edge is: off, a rim or a band, how thick, whether it hides itself.
+component EdgeKnobs inherits HorizontalLayout {
+    in property <EdgeData> e;
+    in property <bool> short;
+    callback state-chosen(int);
+    callback state-named(string);
+    callback thickness(string);
+    callback auto-hide(bool);
+    spacing: 10px;
+    alignment: start;
+    Segmented {
+        label: root.e.title + " state";
+        note: "Off, a thin rim that only drawers come out of, or a band with widgets.";
+        options: ["off", "rim", "band"];
+        current: root.e.state;
+        chosen(n) => { root.state-chosen(n); }
+        named(w) => { root.state-named(w); }
+    }
+    Field {
+        label: root.e.title + " px";
+        note: "How thick the edge is. Empty: as the skin is made.";
+        value: "" + root.e.px;
+        unit: "px";
+        field-width: 60px;
+        stepping: true;
+        committed(v) => {
+            if v == "" { root.thickness(""); }
+            if v.is-float() { root.thickness("" + clamp(Math.round(v.to-float()), 0, 120)); }
+        }
+        step(d) => { root.thickness("" + clamp(root.e.px + d, 0, 120)); }
+    }
+    // The user's own thickness has a way back to the skin's.
+    if !root.short && root.e.thickness != "": VerticalLayout {
+        alignment: center;
+        IconButton {
+            glyph: "\u{E7A7}";
+            label: root.e.title + " thickness back to the skin's own";
+            clicked => { root.thickness(""); }
+        }
+    }
+    if !root.short: Text { text: "Auto-hide"; font-size: Type.secondary; color: Theme.secondary; vertical-alignment: center; accessible-role: none; }
+    VerticalLayout {
+        alignment: center;
+        Switch {
+            label: root.e.title + " auto-hide";
+            note: "Slides off the screen until the pointer rests at this edge. Takes no space, and nothing stays on the screen meanwhile.";
+            checked: root.e.hides;
+            enabled: root.e.state != 0;
+            toggled(on) => { root.auto-hide(on); }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the builder
+
+export component Builder inherits Rectangle {
+    // ---- what it shows
+    in property <[SkinData]> skins;
+    in property <int> skin;
+    in property <image> picture;
+    in property <int> monitor-w: 1920;
+    in property <int> monitor-h: 1080;
+    in property <[string]> monitor-options;
+    in property <int> monitor;
+    in property <[EdgeData]> edges;
+    in property <[DrawerData]> drawers;
+    in property <[LibraryData]> library;
+    in property <[ChipRect]> chips;
+    pure callback hit(length, length) -> int;
+    in property <string> undo-line;
+    in property <bool> desk;
+    // The edge on the rail.
+    in-out property <int> edge;
+    in property <int> selected-widget: -1;
+    in property <int> selected-drawer: -1;
+    in property <int> selected-zone: -1;
+    // The chosen widget.
+    in property <string> widget-title;
+    in property <string> widget-hint;
+    in property <image> widget-picture;
+    in property <bool> widget-enabled;
+    in property <[TokenData]> widget-options;
+    in property <[TokenData]> widget-looks;
+    in property <[string]> open-options;
+    in property <int> open;
+    in property <bool> has-panel;
+    in property <[string]> action-options;
+    in property <[int]> actions;
+    in property <bool> custom;
+    in property <string> custom-label;
+    in property <string> custom-icon;
+    in property <string> custom-command;
+    in property <[string]> kind-options;
+    in property <int> kind;
+    in property <[string]> edge-words;
+    in property <int> widget-edge;
+    in property <int> widget-zone;
+    in property <[string]> monitors-options;
+    in property <int> monitors;
+    in-out property <int> hovered-slot: -1;
+    // The chosen zone.
+    in property <string> zone-title;
+    in property <[ZoneRow]> zone-rows;
+    in property <[string]> zone-action-options;
+    // The inspector's part of a widget: 0 display, 1 behaviour, 2 place.
+    in-out property <int> facet;
+
+    // ---- what is done
+    callback done();
+    callback skin-chosen(int);
+    callback skin-named(string);
+    callback monitor-chosen(int);
+    callback reset-all();
+    callback sized(length);
+    callback hovered(float, float);
+    callback state-chosen(string, int);
+    callback state-named(string, string);
+    callback thickness(string, string);
+    callback auto-hide(string, bool);
+    callback desk-switched(bool);
+    callback widget-picked(int);
+    callback drawer-picked(int);
+    callback zone-picked(int, int);
+    // widget index, edge, zone, and the place among that zone's shown widgets
+    callback dropped(int, int, int, int);
+    // kind index, edge, zone, place
+    callback inserted(int, int, int, int);
+    callback removed(int);
+    // drawer index, edge, zone
+    callback drawer-placed(int, int, int);
+    callback drawer-removed(int);
+    callback undone();
+    callback widget-field(string, string);
+    callback widget-option(string, string);
+    callback widget-look(string, string);
+    callback widget-look-reset(string);
+    callback widget-reset();
+    callback widgets-reset();
+    callback open-pick(int);
+    callback kind-pick(int);
+    callback zone-field(int, string);
+    callback zone-reset(int);
+    // A drawer's key and what was typed or chosen for it.
+    callback drawer-typed(string, string);
+    callback drawer-chosen(string, int);
+    callback drawer-named(string, string);
+
+    // ---- a drag: 0 a widget moves, 1 a kind is added, 2 a drawer is added, 3 a placed drawer moves
+    property <bool> moving;
+    property <int> mode: -1;
+    property <int> drag-index: -1;
+    property <string> drag-title;
+    // The pointer in the window.
+    property <length> px;
+    property <length> py;
+    property <bool> existing: root.mode == 0 || root.mode == 3;
+    // Where it would land: 0 nowhere, 1 on the picture, 2 on the rail, 3 on the library, which takes it away.
+    // (Set as the pointer moves, not bound: what is drawn there would else decide where it is.)
+    property <int> aim;
+    property <int> rail-zone;
+    property <int> rail-rank;
+    property <length> lane: lists.width / 3;
+    property <length> step: 46px;
+    // Where a click in the library puts a thing: the chosen zone, or the end of the edge on the rail.
+    property <int> into-zone: root.selected-zone >= 0 ? Math.mod(root.selected-zone, 3) : 2;
+    property <bool> tight: root.width < 1180px;
+    property <bool> narrow: root.width < 1000px;
+
+    pure function within(x: length, y: length, w: length, h: length) -> bool {
+        return root.px >= x && root.px < x + w && root.py >= y && root.py < y + h;
+    }
+    function begin(m: int, index: int, title: string) {
+        root.moving = true;
+        root.mode = m;
+        root.drag-index = index;
+        root.drag-title = title;
+        root.point(root.px, root.py);
+    }
+    // The pointer is at (`x`, `y`) of the window with something in the hand.
+    function point(x: length, y: length) {
+        root.px = x;
+        root.py = y;
+        root.rail-zone = clamp(floor((x - lists.absolute-position.x) / root.lane), 0, 2);
+        root.rail-rank = clamp(round((y - lists.absolute-position.y - rail-flick.content-y) / root.step), 0, root.edges[root.edge].counts[root.rail-zone]);
+        if root.moving {
+            root.aim = root.existing && root.within(shelf.absolute-position.x, shelf.absolute-position.y, shelf.width, shelf.height) ? 3
+                : root.within(lists.absolute-position.x, lists.absolute-position.y, lists.width, lists.height) ? 2
+                : mon.t-edge >= 0 ? 1 : 0;
+        }
+    }
+    function land(e: int, z: int, r: int) {
+        if root.mode == 0 { root.dropped(root.drag-index, e, z, r); }
+        if root.mode == 1 { root.inserted(root.drag-index, e, z, r); }
+        if root.mode == 2 || root.mode == 3 { root.drawer-placed(root.drag-index, e, z); }
+        root.edge = e;
+    }
+    // The press let go: what the drag was, dropped where the pointer is.
+    function finish() {
+        if root.moving {
+            if root.aim == 1 { root.land(mon.t-edge, mon.t-zone, mon.t-rank); }
+            if root.aim == 2 { root.land(root.edge, root.rail-zone, root.rail-rank); }
+            if root.aim == 3 && root.mode == 0 { root.removed(root.drag-index); }
+            if root.aim == 3 && root.mode == 3 { root.drawer-removed(root.drag-index); }
+        }
+        root.moving = false;
+        root.aim = 0;
+        root.mode = -1;
+        root.drag-index = -1;
+    }
+    function add(l: LibraryData) {
+        if l.kind >= 0 { root.inserted(l.kind, root.edge, root.into-zone, root.edges[root.edge].counts[root.into-zone]); }
+        if l.drawer >= 0 { root.drawer-placed(l.drawer, root.edge, root.into-zone); }
+    }
+
+    background: Theme.background;
+    accessible-role: tab-panel;
+    accessible-label: "Shell builder";
+    // Nothing of the page under it answers.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 12px;
+        // ---- the head: the way back, the skin over everything, the monitor
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 88px;
+                Button { width: parent.width; text: "Done"; accent: true; clicked => { root.done(); } }
+            }
+            SkinRow {
+                horizontal-stretch: 1;
+                compact: true;
+                skins: root.skins;
+                current: root.skin;
+                chosen(i) => { root.skin-chosen(i); }
+                named(w) => { root.skin-named(w); }
+            }
+            if root.monitor-options.length > 2 && !root.tight: VerticalLayout {
+                alignment: center;
+                Dropdown {
+                    label: "Show monitor";
+                    note: "Which monitor's widgets the picture and the lists show.";
+                    options: root.monitor-options;
+                    current: root.monitor;
+                    fixed-width: 170px;
+                    chosen(i) => { root.monitor-chosen(i); }
+                }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // ---- the library
+            shelf := Rectangle {
+                width: root.narrow ? 152px : root.tight ? 184px : 236px;
+                Pane {
+                    Heading { text: "LIBRARY"; }
+                    Text {
+                        text: "Drag a thing to the monitor, or click to add it to the " + root.edges[root.edge].title.to-lowercase() + ", " + root.edges[root.edge].zones[root.into-zone].to-lowercase() + ".";
+                        font-size: Type.secondary;
+                        color: Theme.secondary;
+                        wrap: word-wrap;
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        for l[i] in root.library: Rectangle {
+                            property <bool> head: l.kind < 0 && l.drawer < 0;
+                            height: self.head ? 30px : 34px;
+                            if l.kind < 0 && l.drawer < 0: Text {
+                                x: 2px;
+                                y: 10px;
+                                text: l.heading;
+                                font-size: Type.secondary;
+                                font-weight: 700;
+                                color: Theme.secondary;
+                                accessible-role: none;
+                            }
+                            if l.kind >= 0 || l.drawer >= 0: item := Rectangle {
+                                border-radius: Type.control-radius;
+                                border-width: 1px;
+                                border-color: Theme.stroke;
+                                background: ita.has-hover ? Theme.surface-hover : Theme.background;
+                                accessible-role: button;
+                                accessible-label: (l.kind >= 0 ? "Widget " : "Drawer ") + l.title;
+                                accessible-description: l.about;
+                                accessible-action-default => { root.add(l); }
+                                Text {
+                                    x: 8px;
+                                    width: 18px;
+                                    text: l.glyph;
+                                    font-family: Theme.icon-font;
+                                    font-size: 14px;
+                                    color: l.drawer >= 0 ? Theme.accent : Theme.foreground;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                    accessible-role: none;
+                                }
+                                Text {
+                                    x: 34px;
+                                    width: parent.width - 62px;
+                                    text: l.title;
+                                    overflow: elide;
+                                    font-size: Type.control;
+                                    color: Theme.foreground;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                                // How many stand already.
+                                Text {
+                                    visible: l.placed > 0;
+                                    x: parent.width - 26px;
+                                    width: 18px;
+                                    text: l.placed;
+                                    font-size: Type.secondary;
+                                    color: Theme.accent;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                                ita := TouchArea {
+                                    mouse-cursor: MouseCursor.grab;
+                                    moved => {
+                                        if self.pressed {
+                                            root.point(item.absolute-position.x + self.mouse-x, item.absolute-position.y + self.mouse-y);
+                                            if !root.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px {
+                                                root.begin(l.kind >= 0 ? 1 : 2, l.kind >= 0 ? l.kind : l.drawer, l.title);
+                                            }
+                                        }
+                                    }
+                                    pointer-event(ev) => {
+                                        if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                                            if !root.moving && self.has-hover { root.add(l); }
+                                            root.finish();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // A placed thing over it: let go here, it is taken away.
+                Rectangle {
+                    visible: root.moving && root.existing;
+                    border-radius: Type.card-radius;
+                    border-width: 2px;
+                    border-color: Theme.alarm;
+                    background: Theme.background.with-alpha(root.aim == 3 ? 0.92 : 0.78);
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        Text { text: Glyph.delete; font-family: Theme.icon-font; font-size: 28px; color: Theme.alarm; horizontal-alignment: center; accessible-role: none; }
+                        Text {
+                            text: root.aim == 3 ? "Release to remove" : "Drop here to remove";
+                            font-size: Type.control;
+                            color: Theme.alarm;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // ---- the monitor and the rail
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 12px;
+                stand := Rectangle {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    min-height: 120px;
+                    min-width: 0;
+                    mon := MonitorPicture {
+                        // As large as there is room for, in the monitor's own proportions.
+                        width: min(stand.width, stand.height * root.monitor-w / root.monitor-h);
+                        height: self.width * root.monitor-h / root.monitor-w;
+                        x: (stand.width - self.width) / 2;
+                        y: (stand.height - self.height) / 2;
+                        picture: root.picture;
+                        monitor-w: root.monitor-w;
+                        monitor-h: root.monitor-h;
+                        edges: root.edges;
+                        drawers: root.drawers;
+                        chips: root.chips;
+                        hit(x, y) => { return root.hit(x, y); }
+                        selected-widget: root.selected-widget;
+                        selected-drawer: root.selected-drawer;
+                        selected-zone: root.selected-zone;
+                        // Over the rail or the library the picture is not aimed at.
+                        moving: root.moving && root.aim < 2;
+                        mode: root.mode;
+                        drag-index: root.drag-index;
+                        gx: root.px - self.absolute-position.x;
+                        gy: root.py - self.absolute-position.y;
+                        sized(w) => { root.sized(w); }
+                        hovered(x, y) => { root.hovered(x, y); }
+                        thickness(side, n) => { root.thickness(side, "" + n); }
+                        picked(i) => { root.widget-picked(i); }
+                        drawer-picked(d) => { root.edge = root.drawers[d].edge; root.drawer-picked(d); }
+                        zone-picked(e, z) => { root.edge = e; root.zone-picked(e, z); }
+                        trigger-area(n, o, l) => { root.drawer-typed(n + "-trigger-area", "[" + o + ", " + l + "]"); }
+                        pulled(m, i, title) => { root.begin(m, i, title); }
+                        pulling(x, y) => { root.point(x, y); }
+                        let-go => { root.finish(); }
+                    }
+                }
+
+                rail := Rectangle {
+                    height: root.height < 640px ? (root.narrow ? 236px : 200px) : clamp(root.height * 0.32, 268px, 380px);
+                    background: Theme.surface;
+                    border-radius: Type.card-radius;
+                    border-width: 1px;
+                    border-color: Theme.stroke;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        // The edge on the rail, and what it is.
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: space-between;
+                            Segmented {
+                                label: "Edge";
+                                note: "Whose things stand below.";
+                                options: root.tight ? ["T", "L", "R", "B"] : ["Top", "Left", "Right", "Bottom"];
+                                current: root.edge;
+                                chosen(i) => { root.edge = i; root.zone-picked(i, root.into-zone); }
+                            }
+                            if !root.narrow: EdgeKnobs {
+                                e: root.edges[root.edge];
+                                state-chosen(n) => { root.state-chosen(root.edges[root.edge].side, n); }
+                                state-named(w) => { root.state-named(root.edges[root.edge].side, w); }
+                                thickness(v) => { root.thickness(root.edges[root.edge].side, v); }
+                                auto-hide(on) => { root.auto-hide(root.edges[root.edge].side, on); }
+                            }
+                        }
+                        if root.narrow: EdgeKnobs {
+                            short: true;
+                            e: root.edges[root.edge];
+                            state-chosen(n) => { root.state-chosen(root.edges[root.edge].side, n); }
+                            state-named(w) => { root.state-named(root.edges[root.edge].side, w); }
+                            thickness(v) => { root.thickness(root.edges[root.edge].side, v); }
+                            auto-hide(on) => { root.auto-hide(root.edges[root.edge].side, on); }
+                        }
+                        // The zones' names; a click chooses one.
+                        HorizontalLayout {
+                            height: 26px;
+                            for z in [0, 1, 2]: Rectangle {
+                                property <bool> on: root.selected-zone == root.edge * 3 + z;
+                                horizontal-stretch: 1;
+                                border-radius: Type.control-radius;
+                                background: self.on ? Theme.accent : zta.has-hover ? Theme.surface-hover : transparent;
+                                Text {
+                                    x: 8px;
+                                    text: root.edges[root.edge].zones[z];
+                                    font-size: Type.secondary;
+                                    font-weight: 700;
+                                    color: parent.on ? Theme.background : Theme.secondary;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                                zta := TouchArea { clicked => { root.zone-picked(root.edge, z); } }
+                            }
+                        }
+                        lists := Rectangle {
+                            vertical-stretch: 1;
+                            clip: true;
+                            // The columns' grounds: where a thing lands is lit.
+                            for z in [0, 1, 2]: Rectangle {
+                                x: z * root.lane + 3px;
+                                width: root.lane - 6px;
+                                border-radius: Type.control-radius;
+                                border-width: 1px;
+                                border-color: root.aim == 2 && root.rail-zone == z ? Theme.accent : Theme.stroke;
+                                background: root.aim == 2 && root.rail-zone == z ? Theme.accent.with-alpha(0.14) : Theme.background;
+                                if root.edges[root.edge].counts[z] == 0: Text {
+                                    text: "Drop a thing here";
+                                    font-size: Type.secondary;
+                                    color: Theme.disabled;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+                            rail-flick := Flickable {
+                                mouse-drag-pan-enabled: false;
+                                content-height: max(self.height, root.edges[root.edge].rows * root.step + 4px);
+                                for w in root.edges[root.edge].widgets: card := Rectangle {
+                                    property <bool> chosen: root.selected-widget == w.index;
+                                    x: w.zone-i * root.lane + 7px;
+                                    y: w.rank * root.step + 4px;
+                                    width: root.lane - 14px;
+                                    height: root.step - 6px;
+                                    opacity: root.moving && root.mode == 0 && root.drag-index == w.index ? 0.35 : (w.enabled ? 1 : 0.55);
+                                    border-radius: Type.control-radius;
+                                    border-width: self.chosen ? 2px : 1px;
+                                    border-color: self.chosen ? Theme.accent : Theme.stroke;
+                                    background: cta.has-hover ? Theme.surface-hover : Theme.surface;
+                                    accessible-role: button;
+                                    accessible-label: w.title + ", " + root.edges[root.edge].zones[w.zone-i];
+                                    accessible-description: w.hint;
+                                    accessible-action-default => { root.widget-picked(w.index); }
+                                    forward-focus: ckeys;
+                                    Text {
+                                        x: 8px;
+                                        width: 20px;
+                                        text: w.glyph;
+                                        font-family: Theme.icon-font;
+                                        font-size: 16px;
+                                        color: Theme.foreground;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+                                    VerticalLayout {
+                                        x: 36px;
+                                        width: parent.width - 66px;
+                                        alignment: center;
+                                        Text { text: w.title; font-size: Type.control; font-weight: 600; color: Theme.foreground; overflow: elide; accessible-role: none; }
+                                        if w.hint != "" || !w.enabled: Text {
+                                            text: w.enabled ? w.hint : "Switched off";
+                                            font-size: 11px;
+                                            color: Theme.secondary;
+                                            overflow: elide;
+                                            accessible-role: none;
+                                        }
+                                    }
+                                    cta := TouchArea {
+                                        mouse-cursor: MouseCursor.grab;
+                                        moved => {
+                                            if self.pressed {
+                                                root.point(card.absolute-position.x + self.mouse-x, card.absolute-position.y + self.mouse-y);
+                                                if !root.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px { root.begin(0, w.index, w.title); }
+                                            }
+                                        }
+                                        pointer-event(ev) => {
+                                            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                                                if !root.moving && self.has-hover { root.widget-picked(w.index); }
+                                                root.finish();
+                                            }
+                                        }
+                                    }
+                                    IconButton {
+                                        x: parent.width - 30px;
+                                        y: (parent.height - self.height) / 2;
+                                        size: 26px;
+                                        glyph: Glyph.close;
+                                        glyph-size: 10px;
+                                        label: "Remove " + w.title;
+                                        clicked => { root.removed(w.index); }
+                                    }
+                                    ckeys := FocusScope {
+                                        x: 0;
+                                        width: 0;
+                                        height: 0;
+                                        focus-gained(reason) => { Keyboard.used = reason == FocusReason.tab-navigation; }
+                                        // Enter chooses, Delete takes away, Ctrl and an arrow moves it.
+                                        key-pressed(e) => {
+                                            if e.text == Key.Return || e.text == Key.Space { root.widget-picked(w.index); return accept; }
+                                            if e.text == Key.Delete { root.removed(w.index); return accept; }
+                                            if e.modifiers.control && e.text == Key.UpArrow && w.rank > 0 { root.dropped(w.index, root.edge, w.zone-i, w.rank - 1); return accept; }
+                                            if e.modifiers.control && e.text == Key.DownArrow && w.rank + 1 < root.edges[root.edge].counts[w.zone-i] { root.dropped(w.index, root.edge, w.zone-i, w.rank + 2); return accept; }
+                                            if e.modifiers.control && e.text == Key.LeftArrow && w.zone-i > 0 { root.dropped(w.index, root.edge, w.zone-i - 1, root.edges[root.edge].counts[w.zone-i - 1]); return accept; }
+                                            if e.modifiers.control && e.text == Key.RightArrow && w.zone-i < 2 { root.dropped(w.index, root.edge, w.zone-i + 1, 0); return accept; }
+                                            reject
+                                        }
+                                    }
+                                    FocusRing { shown: ckeys.has-focus && Keyboard.used; }
+                                }
+                                // The drawers that come out of this edge, after the widgets of their zone.
+                                for d[di] in root.drawers: dcard := Rectangle {
+                                    property <bool> chosen: root.selected-drawer == di;
+                                    visible: d.on && d.edge == root.edge;
+                                    x: d.zone * root.lane + 7px;
+                                    y: (root.edges[root.edge].counts[d.zone] + d.rank) * root.step + 4px;
+                                    width: root.lane - 14px;
+                                    height: root.step - 6px;
+                                    opacity: root.moving && root.mode == 3 && root.drag-index == di ? 0.35 : 1;
+                                    border-radius: Type.control-radius;
+                                    border-width: self.chosen ? 2px : 1px;
+                                    border-color: self.chosen ? Theme.accent : Theme.stroke;
+                                    background: rta.has-hover ? Theme.surface-hover : Theme.surface;
+                                    accessible-role: button;
+                                    accessible-label: d.label + " drawer, " + root.edges[root.edge].zones[d.zone];
+                                    accessible-action-default => { root.drawer-picked(di); }
+                                    Rectangle { x: 0; width: 4px; border-radius: 2px; background: Theme.accent; }
+                                    VerticalLayout {
+                                        x: 16px;
+                                        width: parent.width - 46px;
+                                        alignment: center;
+                                        Text { text: d.label; font-size: Type.control; font-weight: 600; color: Theme.foreground; overflow: elide; accessible-role: none; }
+                                        Text { text: d.hovers ? "Drawer: by a key or by resting at the edge" : "Drawer: by a key, a button or an event"; font-size: 11px; color: Theme.secondary; overflow: elide; accessible-role: none; }
+                                    }
+                                    rta := TouchArea {
+                                        mouse-cursor: MouseCursor.grab;
+                                        moved => {
+                                            if self.pressed {
+                                                root.point(dcard.absolute-position.x + self.mouse-x, dcard.absolute-position.y + self.mouse-y);
+                                                if !root.moving && abs(self.mouse-x - self.pressed-x) + abs(self.mouse-y - self.pressed-y) > 4px { root.begin(3, di, d.label); }
+                                            }
+                                        }
+                                        pointer-event(ev) => {
+                                            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                                                if !root.moving && self.has-hover { root.drawer-picked(di); }
+                                                root.finish();
+                                            }
+                                        }
+                                    }
+                                    IconButton {
+                                        x: parent.width - 30px;
+                                        y: (parent.height - self.height) / 2;
+                                        size: 26px;
+                                        glyph: Glyph.close;
+                                        glyph-size: 10px;
+                                        label: "Remove " + d.label + " drawer";
+                                        clicked => { root.drawer-removed(di); }
+                                    }
+                                }
+                                // The caret between two cards.
+                                if root.aim == 2 && (root.mode == 0 || root.mode == 1): Rectangle {
+                                    x: root.rail-zone * root.lane + 7px;
+                                    y: root.rail-rank * root.step + 1px;
+                                    width: root.lane - 14px;
+                                    height: 3px;
+                                    border-radius: 1.5px;
+                                    background: Theme.accent;
+                                }
+                            }
+                            ScrollBar {
+                                visible: self.maximum > 0;
+                                x: parent.width - self.width;
+                                y: 0;
+                                height: parent.height;
+                                maximum: rail-flick.content-height - rail-flick.height;
+                                page: rail-flick.height;
+                                value <=> rail-flick.content-y;
+                            }
+                        }
+                        if root.edges[root.edge].waiting > 0: Text {
+                            text: root.edges[root.edge].waiting + (root.edges[root.edge].waiting == 1 ? " widget waits" : " widgets wait") + " for a band on the " + root.edges[root.edge].title.to-lowercase() + ".";
+                            font-size: Type.secondary;
+                            color: Theme.accent;
+                        }
+                    }
+                }
+            }
+
+            // ---- the inspector
+            Rectangle {
+                width: root.narrow ? 262px : root.tight ? 300px : 360px;
+                Pane {
+                    // A widget.
+                    if root.selected-widget >= 0: VerticalLayout {
+                        spacing: 12px;
+                        Text { text: root.widget-title; font-size: Type.header; font-weight: 600; color: Theme.foreground; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                        Rectangle {
+                            height: 92px;
+                            border-radius: Type.control-radius;
+                            clip: true;
+                            // The painter's own ground where there is no wallpaper.
+                            background: #1C2036;
+                            Image {
+                                accessible-role: image;
+                                accessible-label: "Widget preview";
+                                source: root.widget-picture;
+                                width: parent.width - 8px;
+                                height: parent.height - 8px;
+                                image-fit: contain;
+                            }
+                        }
+                        if root.widget-hint != "": Text { text: root.widget-hint; font-size: Type.secondary; color: Theme.accent; wrap: word-wrap; }
+                        Segmented {
+                            label: "Show";
+                            note: "Which of the widget's settings stand below.";
+                            options: ["Display", "Behaviour", "Place"];
+                            current: root.facet;
+                            chosen(i) => { root.facet = i; }
+                        }
+                        if root.facet == 0: VerticalLayout {
+                            spacing: 14px;
+                            for o in root.widget-options: OptionRow {
+                                t: o;
+                                set(k, v) => { root.widget-option(k, v); }
+                            }
+                            for f in root.custom ? [
+                                { field: "label", label: "Label", note: "A custom button's text.", value: root.custom-label },
+                                { field: "icon", label: "Icon", note: "A custom button's glyph or text.", value: root.custom-icon },
+                                { field: "command", label: "Command", note: "What a custom button starts: a program and its arguments.", value: root.custom-command },
+                            ] : []: LineField {
+                                label: f.label;
+                                note: f.note;
+                                value: f.value;
+                                field-width: 150px;
+                                committed(v) => { root.widget-field(f.field, v); }
+                            }
+                            Heading { text: "ITS OWN LOOK"; }
+                            Text { text: "A shared value follows the shell's style. Change it here and it becomes this widget's own."; font-size: Type.secondary; color: Theme.secondary; wrap: word-wrap; }
+                            for k in root.widget-looks: OptionRow {
+                                t: k;
+                                shared: true;
+                                set(key, v) => { root.widget-look(key, v); }
+                                reset(key) => { root.widget-look-reset(key); }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button { text: "Back to the shell's look"; clicked => { root.widget-reset(); } }
+                            }
+                        }
+                        if root.facet == 1: VerticalLayout {
+                            spacing: 14px;
+                            if root.has-panel: PickLine {
+                                label: "Panel opens on";
+                                note: "Whether this widget's panel opens when the pointer rests on it or when it is clicked.";
+                                options: root.open-options;
+                                current: root.open;
+                                chosen(i) => { root.open-pick(i); }
+                            }
+                            HorizontalLayout { alignment: center; MouseDiagram { lit: root.hovered-slot; } }
+                            for b[i] in [
+                                { field: "left", label: "Left click" },
+                                { field: "right", label: "Right click" },
+                                { field: "middle", label: "Middle click" },
+                                { field: "wheel-up", label: "Wheel up" },
+                                { field: "wheel-down", label: "Wheel down" },
+                            ]: TouchArea {
+                                changed has-hover => {
+                                    if (self.has-hover) { root.hovered-slot = i; } else if (root.hovered-slot == i) { root.hovered-slot = -1; }
+                                }
+                                PickLine {
+                                    label: b.label;
+                                    note: "An action, or the widget's own behaviour.";
+                                    options: root.action-options;
+                                    current: root.actions[i];
+                                    chosen(n) => { root.widget-field(b.field, n == 0 ? "" : root.action-options[n]); }
+                                }
+                            }
+                        }
+                        if root.facet == 2: VerticalLayout {
+                            spacing: 14px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                RowLabel { label: "Enabled"; note: "Off keeps the widget in the list and off the desktop."; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Switch {
+                                        label: "Enabled";
+                                        note: "Off keeps the widget in the list and off the desktop.";
+                                        checked: root.widget-enabled;
+                                        toggled(on) => { root.widget-field("enabled", on ? "true" : "false"); }
+                                    }
+                                }
+                            }
+                            PickLine { label: "Edge"; called: "Widget edge"; note: "The side of the screen this widget stands on."; options: root.edge-words; current: root.widget-edge; chosen(i) => { root.widget-field("edge", root.edge-words[i]); } }
+                            PickLine { label: "Zone"; note: "Left, centre or right of its edge; top, middle or bottom on a side."; options: ["left", "center", "right"]; current: root.widget-zone; chosen(i) => { root.widget-field("zone", ["left", "center", "right"][i]); } }
+                            PickLine { label: "Monitors"; note: "Every monitor, the primary one, or one by name."; options: root.monitors-options; current: root.monitors; chosen(i) => { root.widget-field("monitors", root.monitors-options[i]); } }
+                            PickLine { label: "Widget kind"; note: "What this widget is."; options: root.kind-options; current: root.kind; chosen(i) => { root.kind-pick(i); } }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button { text: "Remove widget"; clicked => { root.removed(root.selected-widget); } }
+                        }
+                    }
+
+                    // A drawer.
+                    if root.selected-drawer >= 0 && root.selected-widget < 0: drawer-page := VerticalLayout {
+                        property <DrawerData> d: root.drawers[root.selected-drawer];
+                        spacing: 14px;
+                        Text { text: self.accessible-label; font-size: Type.header; font-weight: 600; color: Theme.foreground; wrap: word-wrap; accessible-role: text; accessible-label: drawer-page.d.label + " drawer"; }
+                        Text { text: drawer-page.d.note; font-size: Type.secondary; color: Theme.secondary; wrap: word-wrap; }
+                        PickLine { label: "Edge"; called: "Drawer edge"; note: "The side of the screen it comes out of."; options: root.edge-words; current: drawer-page.d.edge; chosen(i) => { root.drawer-placed(root.selected-drawer, i, drawer-page.d.zone); } }
+                        PickLine { label: "Zone"; called: "Drawer zone"; note: "Where along that side."; options: ["left", "center", "right"]; current: drawer-page.d.zone; chosen(i) => { root.drawer-placed(root.selected-drawer, drawer-page.d.edge, i); } }
+                        if drawer-page.d.hovers: VerticalLayout {
+                            spacing: 14px;
+                            Heading { text: "WHERE THE POINTER OPENS IT"; }
+                            PickLine {
+                                label: "Trigger";
+                                note: "Its own span, its zone, the whole edge, or a pixel area.";
+                                options: ["span", "zone", "edge", "area"];
+                                current: drawer-page.d.trigger;
+                                chosen(i) => { root.drawer-chosen(drawer-page.d.name + "-trigger", i); }
+                                named(w) => { root.drawer-named(drawer-page.d.name + "-trigger", w); }
+                            }
+                            if drawer-page.d.trigger == 3: LineField {
+                                label: "Trigger offset";
+                                note: "Where the area starts along the edge, in px.";
+                                value: drawer-page.d.area-offset;
+                                unit: "px";
+                                committed(v) => { root.drawer-typed(drawer-page.d.name + "-trigger-area", "[" + v + ", " + drawer-page.d.area-length + "]"); }
+                            }
+                            if drawer-page.d.trigger == 3: LineField {
+                                label: "Trigger length";
+                                note: "How long the area is along the edge, in px.";
+                                value: drawer-page.d.area-length;
+                                unit: "px";
+                                committed(v) => { root.drawer-typed(drawer-page.d.name + "-trigger-area", "[" + drawer-page.d.area-offset + ", " + v + "]"); }
+                            }
+                            LineField {
+                                label: "Drawer hover delay";
+                                note: "This drawer's own delay in ms; blank is the shell's.";
+                                value: drawer-page.d.delay;
+                                unit: "ms";
+                                committed(v) => { root.drawer-typed(drawer-page.d.name + "-hover-delay", v); }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button { text: "Remove drawer"; clicked => { root.drawer-removed(root.selected-drawer); } }
+                        }
+                    }
+
+                    // An empty place of an edge.
+                    if root.selected-zone >= 0 && root.selected-widget < 0 && root.selected-drawer < 0: VerticalLayout {
+                        spacing: 14px;
+                        Text { text: root.zone-title; font-size: Type.header; font-weight: 600; color: Theme.foreground; accessible-role: text; accessible-label: self.text; }
+                        Text { text: "What the mouse does here where no widget answers. A thing clicked in the library lands here."; font-size: Type.secondary; color: Theme.secondary; wrap: word-wrap; }
+                        for r[i] in root.zone-rows: HorizontalLayout {
+                            spacing: 6px;
+                            PickLine {
+                                horizontal-stretch: 1;
+                                label: r.label;
+                                called: "Zone " + r.label.to-lowercase();
+                                note: r.note;
+                                options: root.zone-action-options;
+                                current: r.current;
+                                chosen(n) => { root.zone-field(i, n == 0 ? "" : root.zone-action-options[n]); }
+                            }
+                            Rectangle {
+                                width: 28px;
+                                if r.own: IconButton { glyph: "\u{E7A7}"; label: "Back to the default of " + r.label.to-lowercase(); clicked => { root.zone-reset(i); } }
+                            }
+                        }
+                    }
+
+                    // Nothing: the whole of it.
+                    if root.selected-widget < 0 && root.selected-drawer < 0 && root.selected-zone < 0: VerticalLayout {
+                        spacing: 14px;
+                        Text { text: "The shell"; font-size: Type.header; font-weight: 600; color: Theme.foreground; }
+                        Text { text: "Choose a thing on the monitor or in the list under it, and its settings stand here. The skin above dresses all of it and moves nothing."; font-size: Type.secondary; color: Theme.secondary; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            RowLabel { label: "Dressed empty desk"; note: "The time, the weather and more on a workspace with no window. Glass, Showcase and Shade have it."; }
+                            VerticalLayout {
+                                alignment: center;
+                                Switch {
+                                    label: "Dressed empty desk";
+                                    note: "The time, the weather and more on a workspace with no window. Glass, Showcase and Shade have it.";
+                                    checked: root.desk;
+                                    toggled(on) => { root.desk-switched(on); }
+                                }
+                            }
+                        }
+                        Heading { text: "START OVER"; }
+                        Text { text: "Reset widgets puts every widget back to the shell's look. Where they stand stays."; font-size: Type.secondary; color: Theme.secondary; wrap: word-wrap; }
+                        HorizontalLayout { alignment: start; Button { text: "Reset widgets"; clicked => { root.widgets-reset(); } } }
+                        Text { text: "Reset arrangement leaves the top band with the first widgets and nothing else."; font-size: Type.secondary; color: Theme.secondary; wrap: word-wrap; }
+                        HorizontalLayout { alignment: start; Button { text: "Reset arrangement"; clicked => { root.reset-all(); } } }
+                    }
+                }
+            }
+        }
+    }
+
+    // What was just taken away, and the way back.
+    if root.undo-line != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 68px;
+        width: 320px;
+        height: 44px;
+        border-radius: 22px;
+        border-width: 1px;
+        border-color: Theme.accent;
+        background: Theme.surface;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 6px;
+            padding-top: 5px;
+            padding-bottom: 5px;
+            spacing: 12px;
+            Text { horizontal-stretch: 1; text: root.undo-line; font-size: Type.control; color: Theme.foreground; vertical-alignment: center; overflow: elide; }
+            Rectangle {
+                width: 72px;
+                border-radius: 17px;
+                background: uta.has-hover ? Theme.accent-hover : Theme.accent;
+                accessible-role: button;
+                accessible-label: "Undo";
+                accessible-action-default => { root.undone(); }
+                Text { text: "Undo"; font-size: Type.control; font-weight: 600; color: Theme.background; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+                uta := TouchArea { clicked => { root.undone(); } }
+            }
+        }
+    }
+
+    // What is in the hand.
+    if root.moving: Rectangle {
+        width: 150px;
+        height: 38px;
+        x: root.px - root.absolute-position.x + 10px;
+        y: root.py - root.absolute-position.y + 6px;
+        border-radius: Type.control-radius;
+        border-width: 2px;
+        border-color: root.aim == 3 ? Theme.alarm : Theme.accent;
+        background: Theme.surface;
+        opacity: 0.94;
+        accessible-role: none;
+        Text { x: 10px; width: parent.width - 20px; text: root.drag-title; overflow: elide; font-size: Type.control; font-weight: 600; vertical-alignment: center; color: Theme.foreground; accessible-role: none; }
+    }
+}

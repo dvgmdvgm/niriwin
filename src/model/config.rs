@@ -912,9 +912,7 @@ pub struct Config {
     pub frame: crate::model::frame_config::FrameConfig,
     /// What the new-shape `[shell]` keys said (`model::shell_config`); written back apart from the old keys.
     pub shell_file: crate::model::shell_config::ShellFile,
-    /// The same of each shell with an anatomy of its own (`[shell.<skin>]`, by [`Skin`](crate::model::skin::Skin)),
-    /// and each skin's window opacity: focused, not (ADR 0022).
-    pub own_files: [crate::model::shell_config::ShellFile; crate::model::skin::SKINS.len()],
+    /// Each skin's window opacity (`[shell.<skin>]`): focused, not (ADR 0022).
     pub own_opacity: [[Option<u8>; 2]; crate::model::skin::SKINS.len()],
     /// The retired `[shell] kind` and `[shell.layouts.*]`, held from the read to its end, where
     /// they are folded into `shell_file` ([`Config::settle_old_frame`]); empty after.
@@ -986,7 +984,6 @@ impl Default for Config {
             animations: Animations::shipped(),
             frame: crate::model::frame_config::FrameConfig::default(),
             shell_file: Default::default(),
-            own_files: Default::default(),
             own_opacity: Default::default(),
             shell_retired: Default::default(),
             rules: Vec::new(),

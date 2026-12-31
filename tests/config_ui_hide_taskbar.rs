@@ -23,6 +23,7 @@ fn window() -> (ConfigWindow, Rc<RefCell<Vec<Intent>>>) {
     let sink = said.clone();
     wire(&ui, move |intent| sink.borrow_mut().push(intent));
     ui.set_tab(6);
+    ui.set_shell_part(2);
     (ui, said)
 }
 

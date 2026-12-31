@@ -1,4 +1,6 @@
-//! **The shells with an anatomy of their own** (ADR 0020): one painter each, on one small kit.
+//! **The skins with an anatomy of their own** (ADR 0020): one painter each, on one small kit. It paints the
+//! forms the skin has for drawers, each where the user stood it ([`P::place`], ADR 0024), and what an empty
+//! desk is dressed with; the bands and their widgets are the shell's own painter's on the skin's bodies.
 //!
 //! A painter lays its picture out in logical pixels through [`P`], says what stands where with the
 //! shell's own [`Hit`]s, and asks [`P::to`] where a thing that travels is now. What is open, the
@@ -20,11 +22,11 @@ use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry;
 
 use super::gfx::{self, Align, Face, Font};
 use super::panels::{Ctl, Level};
-use super::{Hit, LocalTime, Mon, State};
+use super::{paint as host, Hit, LocalTime, Mon, State};
 use crate::model::drawers::Kind;
 use crate::model::frame::{Box2, Cmd, Outline};
-use crate::model::bar_widgets::Zone;
-use crate::model::shell_config::{EdgeState, Side, DRAWERS_KINDS};
+use crate::model::shell_config::Side;
+use crate::model::shell_layout::{self, Layout};
 use crate::model::skin::{Own, Skin};
 use crate::model::spring::Spring;
 use crate::shell::bar_data::{self, Data, Media};
@@ -65,9 +67,6 @@ pub struct Look {
     /// The desktop as it was when the panel over it came out, blurred, and the wallpaper's blur.
     shot: Option<Small>,
     wall: Option<Small>,
-    /// The stretches of its own bands the shell's things stand on, device px along the edge (top, bottom);
-    /// `None` before its first frame.
-    pub taken: Option<[Vec<(f32, f32)>; 2]>,
     /// What the volume display is about: (volume, brightness) as last seen, and which moved.
     levels: (f32, f32),
     bright: bool,
@@ -103,7 +102,10 @@ pub struct P<'a> {
     /// Where it takes the mouse, and what it painted on.
     region: Vec<Box2>,
     painted: Vec<Box2>,
-    tray: Vec<(u64, Box2)>,
+    /// The desktop inside the edges, device px.
+    hole: Box2,
+    /// Where the forms it was asked for rest, device px.
+    rests: Vec<(Kind, Box2)>,
 }
 
 pub fn b(l: f32, t: f32, w: f32, h: f32) -> Box2 {
@@ -178,6 +180,9 @@ impl<'a> P<'a> {
 
     /// Whether `on` has held for `ms`.
     pub fn held(&mut self, id: &'static str, on: bool, ms: f64) -> bool {
+        if self.still {
+            return on;
+        }
         if !on {
             self.look.since.remove(id);
             return false;
@@ -190,34 +195,53 @@ impl<'a> P<'a> {
         done
     }
 
-    /// Whether `k` is asked for in this shell's own form. One the user stood on an edge comes out of there (ADR 0022).
+    /// Whether the drawer `k` is out.
     pub fn open(&self, k: Kind) -> bool {
-        self.form(k) && self.m.drawers.get(k).is_open()
+        self.m.drawers.get(k).is_open()
     }
 
-    fn form(&self, k: Kind) -> bool {
-        DRAWERS_KINDS.iter().zip(&self.st.settings.shell.drawers).any(|(d, x)| *d == k && x.own)
+    /// The desktop inside the edges.
+    pub fn free(&self) -> Box2 {
+        Box2::new(self.hole.l / self.s, self.hole.t / self.s, self.hole.r / self.s, self.hole.b / self.s)
     }
 
-    /// Whether this shell's own things stand on its band on `side`: the user may have put it away.
-    pub fn home(&self, side: Side) -> bool {
-        self.st.settings.skin.home(side).is_some() && self.st.settings.shell.edge(side).state == EdgeState::Band
+    /// The edge the user stood `k` on.
+    pub fn side(&self, k: Kind) -> Side {
+        self.m.drawers.edge(k)
     }
 
-    /// The shell's own things hold `l` to `r` of its band on `side`.
-    pub fn take(&mut self, side: Side, l: f32, r: f32) {
-        let at = (l * self.s, r * self.s);
-        self.look.taken.get_or_insert_with(Default::default)[(side == Side::Bottom) as usize].push(at);
+    /// **Where the drawer `k` rests**, `w` by `h`: in the zone of the edge the user gave it, `gap` off the edge
+    /// and off the desktop's other sides.
+    pub fn place(&mut self, k: Kind, w: f32, h: f32, gap: f32) -> Box2 {
+        let l = Layout { edges: [None; 4], hole: self.free().grow(-gap), rounding: 0.0, smoothing: 0.0, reserve: [0.0; 4] };
+        let x = shell_layout::fixed_rest_in(&l, self.side(k), self.m.drawers.zone(k), w, h);
+        let at = self.px(&x);
+        self.rests.push((k, at));
+        x
     }
 
-    /// Whether the user put a widget into `zone` of that band.
-    pub fn guest(&self, side: Side, zone: Zone) -> bool {
-        self.st.settings.shell.edge(side).widgets.iter().any(|w| w.enabled && w.zone == zone)
+    /// `x` moved back toward the edge `k` comes out of by `d`.
+    pub fn back(&self, k: Kind, x: Box2, d: f32) -> Box2 {
+        let (dx, dy) = match self.side(k) {
+            Side::Top => (0.0, -d),
+            Side::Bottom => (0.0, d),
+            Side::Left => (-d, 0.0),
+            Side::Right => (d, 0.0),
+        };
+        Box2::new(x.l + dx, x.t + dy, x.r + dx, x.b + dy)
     }
 
-    /// The message that is up now, in this shell's own form.
+    /// What the widgets in the zone `k` comes out of stand on, if there are any: where it grows from.
+    pub fn seat(&self, k: Kind) -> Option<Box2> {
+        let (side, zone) = (self.side(k), self.m.drawers.zone(k));
+        let slots = crate::shell::widgets::preset::hits(self.m.id).0;
+        let x = slots.iter().filter(|s| s.side == side && s.zone == zone).map(|s| s.at).reduce(|a, b| Box2::new(a.l.min(b.l), a.t.min(b.t), a.r.max(b.r), a.b.max(b.b)))?;
+        Some(Box2::new(x.l / self.s, x.t / self.s, x.r / self.s, x.b / self.s))
+    }
+
+    /// The message that is up now.
     pub fn note(&self) -> Option<super::notifs::Notif> {
-        self.notes().into_iter().next().filter(|_| self.form(Kind::Notifications))
+        self.notes().into_iter().next()
     }
 
     // -------------------------------------------------------------------------- the picture
@@ -550,7 +574,7 @@ impl<'a> P<'a> {
     /// No column stands on the workspace shown. What floats over it or sticks to the screen stands over the
     /// empty desk's shell as over the wallpaper.
     pub fn empty_desk(&self) -> bool {
-        self.st.snaps.iter().find(|s| s.monitor == self.m.id).is_some_and(|s| s.pills.iter().any(|p| p.active && p.columns.is_empty()))
+        self.st.settings.shell.desk && self.st.snaps.iter().find(|s| s.monitor == self.m.id).is_some_and(|s| s.pills.iter().any(|p| p.active && p.columns.is_empty()))
     }
 
     /// The focused window's title.
@@ -564,49 +588,6 @@ impl<'a> P<'a> {
             Some((w, h, px)) => gfx::image(self.kit, &format!("exe:{exe}"), w as u32, h as u32, &px, self.px(&x), 1.0, None),
             None => self.ico("web_asset", (x.l + x.r) / 2.0, (x.t + x.b) / 2.0, x.h() * 0.9, self.c.ink, false),
         }
-    }
-
-    /// The tray's icons in a row that ends at `right`; where the row begins.
-    pub fn tray(&mut self, right: f32, cy: f32, size: f32, step: f32) -> f32 {
-        let mode = self.st.settings.tray.mode;
-        let mut x = right;
-        for it in super::tray_link::shown(mode).iter().rev() {
-            let at = b(x - step / 2.0 - size / 2.0, cy - size / 2.0, size, size);
-            let cell = b(x - step, cy - step / 2.0, step, step);
-            let over = self.hit(cell, Hit::Tray(it.key));
-            let k = 1.0 + 0.14 * self.yes("tray", it.key as usize, over, QUICK);
-            let kit = self.kit;
-            let (ox, oy) = ((at.l + at.r) / 2.0 * self.s, cy * self.s);
-            gfx::transformed(kit, 0.0, 0.0, k, ox, oy, || match &it.bgra {
-                Some((w, h, px)) => gfx::image(kit, &format!("look-tray{}@{:p}", it.key, Arc::as_ptr(px)), *w, *h, px, self.px(&at), 1.0, None),
-                None => self.ico("web_asset", (at.l + at.r) / 2.0, cy, size, self.c.ink, false),
-            });
-            let p = self.px(&cell);
-            self.tray.push((it.key, p));
-            x -= step;
-        }
-        x
-    }
-
-    pub fn tray_count(&self) -> usize {
-        super::tray_link::shown(self.st.settings.tray.mode).len()
-    }
-
-    /// The network's, Bluetooth's and battery's glyphs, as they are.
-    pub fn status(&self) -> Vec<(&'static str, Option<String>)> {
-        let mut v = Vec::new();
-        match self.d.wifi {
-            Some(Some(true)) => v.push(("wifi", None)),
-            Some(Some(false)) => v.push(("wifi_off", None)),
-            _ => v.push(("lan", None)),
-        }
-        if let Some(Some(true)) = self.d.bluetooth {
-            v.push(("bluetooth", None));
-        }
-        if let Some(Some(x)) = &self.d.battery {
-            v.push((if x.charging { "battery_charging_full" } else { "battery_full" }, Some(format!("{}%", x.percent))));
-        }
-        v
     }
 
     /// The switches a quick panel has: glyph, name, what it says, whether it is on, what a click does.
@@ -784,25 +765,24 @@ pub struct Row {
     pub icon: &'static str,
 }
 
-/// What the shells' own bands show of the readings, and with `desk` an empty desk's shell, which has the
-/// loads too, in whole per cent: at rest nothing else is worth a frame.
-pub fn signature(desk: bool) -> u64 {
+/// What an empty desk's dress shows of the readings, the loads in whole per cent: at rest nothing else is
+/// worth a frame.
+pub fn signature() -> u64 {
     use std::hash::{Hash, Hasher};
     let d = bar_data::current();
-    let load = desk.then(|| [d.cpu, d.ram, sys_link::gpu().0].map(|v| v.map(|v| v.round() as i32)));
-    let d = Data { cpu: None, ram: None, down: None, up: None, ..d };
-    let d = Data { media: d.media.map(|m| m.map(|m| Media { position: None, ..m })), ..d };
+    let load = [d.cpu, d.ram, sys_link::gpu().0].map(|v| v.map(|v| v.round() as i32));
+    let song = d.media.map(|m| m.map(|m| Media { position: None, ..m }));
     let mut h = std::hash::DefaultHasher::new();
-    format!("{d:?}{load:?}{:?}{:?}{}", sys_link::weather().map(|w| (w.temp, w.icon, w.description)), super::tray_link::shown(Default::default()).iter().map(|t| (t.key, t.bgra.as_ref().map(|p| Arc::as_ptr(&p.2)))).collect::<Vec<_>>(), sys_link::visualiser().iter().any(|v| *v > 0.001)).hash(&mut h);
+    format!("{song:?}{load:?}{:?}{}", sys_link::weather().map(|w| (w.temp, w.icon, w.description)), sys_link::visualiser().iter().any(|v| *v > 0.001)).hash(&mut h);
     h.finish()
 }
 
-/// What a pass laid out: what answers where, where it takes the mouse, where it painted, the tray's icons.
+/// What a pass laid out: what answers where, where it takes the mouse, where it painted, where its forms rest.
 struct Laid {
     hits: Vec<(Box2, Hit)>,
     region: Vec<Box2>,
     painted: Vec<Box2>,
-    tray: Vec<(u64, Box2)>,
+    rests: Vec<(Kind, Box2)>,
 }
 
 /// One pass of a frame: `draw` with the painter of `st`'s monitor `idx`.
@@ -818,6 +798,7 @@ fn pass<R>(kit: &Kit, st: &mut State, idx: usize, now: f64, arriving: bool, draw
     }
     let out = {
         let m = &st.mons[idx];
+        let hole = host::hole_of(st, idx, m.edges[0].map_or(0.0, |e| e.b));
         let mut p = P {
             kit,
             st,
@@ -834,11 +815,12 @@ fn pass<R>(kit: &Kit, st: &mut State, idx: usize, now: f64, arriving: bool, draw
             hits: Vec::new(),
             region: Vec::new(),
             painted: Vec::new(),
-            tray: Vec::new(),
+            hole,
+            rests: Vec::new(),
             look: &mut look,
         };
         let r = draw(&mut p);
-        (Laid { hits: p.hits, region: p.region, painted: p.painted, tray: p.tray }, r)
+        (Laid { hits: p.hits, region: p.region, painted: p.painted, rests: p.rests }, r)
     };
     st.mons[idx].look = look;
     out
@@ -848,7 +830,7 @@ fn pass<R>(kit: &Kit, st: &mut State, idx: usize, now: f64, arriving: bool, draw
 pub fn stage_wanted(st: &State, idx: usize) -> bool {
     let m = &st.mons[idx];
     let empty = || st.snaps.iter().any(|s| s.monitor == m.id && s.pills.iter().any(|p| p.active && p.columns.is_empty()));
-    st.settings.skin.stage() && (m.low.shown || (empty() && !crate::shell::overview_ui::is_up(m.id)))
+    st.settings.skin.stage() && (m.low.shown || st.settings.shell.desk) && (m.low.shown || (empty() && !crate::shell::overview_ui::is_up(m.id)))
 }
 
 /// **The empty desk's shell**, on the layer under every window; for Glass what is written on it, and the
@@ -886,11 +868,10 @@ pub fn loads() -> [Option<i32>; 2] {
     [d.cpu, d.ram].map(|v| v.map(|v| v.round() as i32))
 }
 
-/// **One frame of a shell of its own**: painted, and what stands where said to the shell. The painted
-/// rectangles come back (device px).
+/// **One frame of the forms of a skin of its own**: painted, and what stands where said to the shell. The
+/// painted rectangles come back (device px).
 pub fn paint(kit: &Kit, st: &mut State, idx: usize, now: f64) -> Vec<Box2> {
     let skin = st.settings.skin;
-    st.mons[idx].look.taken = Some(Default::default());
     let (laid, ()) = pass(kit, st, idx, now, false, |p| match skin {
         Skin::Notch => notch::paint(p),
         Skin::Drops => drops::paint(p),
@@ -901,8 +882,14 @@ pub fn paint(kit: &Kit, st: &mut State, idx: usize, now: f64) -> Vec<Box2> {
     let m = &mut st.mons[idx];
     m.hits = laid.hits;
     m.region = laid.region;
-    m.tray_rects.extend(laid.tray);
-    m.tray_bar = m.edges[0].or(m.edges[3]);
     m.dirty = false;
+    // What the pointer has to leave for a drawer it opened to go.
+    for (k, at) in laid.rests {
+        match k {
+            Kind::Dashboard => m.zones.dashboard = at,
+            Kind::Osd => m.zones.osd = at,
+            _ => {}
+        }
+    }
     laid.painted
 }
