@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, SetLayeredWindowAttributes, SetWindowPos, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    DestroyWindow, SetLayeredWindowAttributes, LWA_ALPHA,
+    SWP_SHOWWINDOW, WS_EX_NOREDIRECTIONBITMAP,
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -28,7 +28,7 @@ use crate::model::geom::Rect;
 use crate::model::ids::MonitorId;
 use crate::shell::gpu::{Gpu, Kind, Surface};
 use crate::shell::paint::Kit;
-use crate::shell::{monitors, motion, overlay};
+use crate::shell::{monitors, motion, overlay, zorder};
 
 /// Each effect's length in milliseconds, in `CornerEffects` bit order.
 const LENGTH_MS: [f32; 6] = [1100.0, 900.0, 800.0, 700.0, 900.0, 900.0];
@@ -102,10 +102,8 @@ pub fn draw(gpu: &Gpu, f: &Flash) -> bool {
     if (0..6).filter(|&i| f.effects.has(i)).all(|i| ms > LENGTH_MS[i]) {
         return false;
     }
-    unsafe {
-        // Above overview, which may have opened after us.
-        let _ = SetWindowPos(f.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    }
+    // Above what may have opened after us.
+    zorder::put(f.hwnd, zorder::Tier::Flash, None, SWP_SHOWWINDOW);
     let accent = overlay::accent();
     let ok = gpu.draw(&f.surface, f.dpi, |kit| paint(kit, f.size, f.corner, f.effects, ms, f.seed, accent));
     ok.is_ok()

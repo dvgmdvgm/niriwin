@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1PathGeometry;
 
 use super::gfx::{self, Align, Face, Font};
 use super::panels::{Ctl, Level};
-use super::{paint as host, Hit, LocalTime, Mon, State};
+use super::{drawers_paint, paint as host, Hit, LocalTime, Mon, Slider, State};
 use crate::model::drawers::Kind;
 use crate::model::frame::{Box2, Cmd, Outline};
 use crate::model::shell_config::Side;
@@ -67,9 +67,6 @@ pub struct Look {
     /// The desktop as it was when the panel over it came out, blurred, and the wallpaper's blur.
     shot: Option<Small>,
     wall: Option<Small>,
-    /// What the volume display is about: (volume, brightness) as last seen, and which moved.
-    levels: (f32, f32),
-    bright: bool,
 }
 
 /// A blurred picture at a quarter of its size, and the part of the monitor it is of (its pixels).
@@ -239,9 +236,28 @@ impl<'a> P<'a> {
         Some(Box2::new(x.l / self.s, x.t / self.s, x.r / self.s, x.b / self.s))
     }
 
-    /// The message that is up now.
-    pub fn note(&self) -> Option<super::notifs::Notif> {
-        self.notes().into_iter().next()
+    /// **The messages that are up**, the newest first, one under another `gap` apart: `high` each, and one opened
+    /// by a press as much higher as its whole text takes.
+    // shortcut: the five newest; a scrolling list when more than that come within their five seconds.
+    pub fn letters(&mut self, high: f32, gap: f32, feel: (f32, f32)) -> Vec<Letter> {
+        let list = self.notes();
+        self.look.springs.retain(|k, _| !k.0.starts_with("note.") || list.iter().any(|n| n.id as u32 == k.1));
+        let mut y = 0.0;
+        list.into_iter()
+            .take(5)
+            .map(|n| {
+                let h = high + if n.expanded { WHOLE } else { 0.0 };
+                let l = Letter { come: self.from("note.in", n.id as usize, 0.0, FINE, feel) / FINE, x: n.drag / self.s, y: self.to("note.y", n.id as usize, y, SOFT), h, n };
+                y += h + gap;
+                l
+            })
+            .collect()
+    }
+
+    /// What a message says: one line, or all of it where it was opened.
+    pub fn says(&self, l: &Letter, x: Box2, (face, size, weight): (Face, f32, u16), rgb: u32, a: f32) {
+        let x = if l.n.expanded { Box2::new(x.l, x.t + 2.0, x.r, x.b + WHOLE) } else { x };
+        gfx::text_ex(self.kit, &l.n.body, self.px(&x), Font::new(face, size * self.s, weight), Align::Start, rgb, a, l.n.expanded);
     }
 
     // -------------------------------------------------------------------------- the picture
@@ -392,6 +408,12 @@ impl<'a> P<'a> {
         (self.w / 1707.0).min(self.h / 960.0).clamp(1.0, 1.5)
     }
 
+    /// [`P::roomy`] for forms the largest of which takes `w` by `h` with its air: smaller on a screen it would not
+    /// stand whole on. Never nothing: a picture of a screen may have no room between its edges at all.
+    pub fn fit(&self, w: f32, h: f32) -> f32 {
+        self.roomy().min(self.free().w() / w).min(self.free().h() / h).max(0.1)
+    }
+
     /// `f` drawn in a logical pixel `k` times as large.
     pub fn zoom(&mut self, k: f32, f: impl FnOnce(&mut Self)) {
         let (s, w, h) = (self.s, self.w, self.h);
@@ -402,19 +424,10 @@ impl<'a> P<'a> {
 
     /// `f` drawn turned by `deg` round (`ox`, `oy`).
     pub fn tilt(&mut self, deg: f32, ox: f32, oy: f32, f: impl FnOnce(&mut Self)) {
-        use windows_numerics::Matrix3x2;
-        let (sin, cos) = deg.to_radians().sin_cos();
         let (x, y) = (ox * self.s, oy * self.s);
-        let turn = Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: x - x * cos + y * sin, M32: y - x * sin - y * cos };
-        let mut old = Matrix3x2::default();
-        unsafe {
-            self.kit.dc().GetTransform(&mut old);
-            self.kit.dc().SetTransform(&(turn * old));
-        }
         let ink = self.painted.len();
-        f(self);
-        unsafe { self.kit.dc().SetTransform(&old) };
-        self.reach(ink, (x, y), sin.abs());
+        gfx::turned(self.kit, deg, 1.0, (0.0, 0.0), (x, y), || f(self));
+        self.reach(ink, (x, y), deg.to_radians().sin().abs());
     }
 
     // -------------------------------------------------------------------------- what is behind
@@ -523,6 +536,15 @@ impl<'a> P<'a> {
         if playing && runs {
             self.live();
         }
+        self.seeks(b(x0, y - 10.0, x1 - x0, 20.0));
+    }
+
+    /// The track's line in `x`: pressed or dragged, it plays from there.
+    pub fn seeks(&mut self, x: Box2) {
+        if self.media().is_some_and(|m| crate::shell::frame::panels::seek(&m).is_some()) {
+            let at = self.px(&x);
+            self.hit(x, Hit::Level(Level::Track, at));
+        }
     }
 
     /// The sound now, `n` bars of it, 0 to 1.
@@ -545,10 +567,32 @@ impl<'a> P<'a> {
     /// The month's days by week from Monday (0: no day), and today.
     pub fn month(&self) -> (Vec<u32>, u32) {
         let t = self.time();
-        let lead = (super::weekday(t.year as i32, t.month, 1) + 6) % 7;
-        let n = super::days_in_month(t.year as i32, t.month);
-        let cells = (lead + n).div_ceil(7) * 7;
-        ((0..cells).map(|i| if i < lead || i >= lead + n { 0 } else { i - lead + 1 }).collect(), t.day)
+        (weeks(t.year as i32, t.month), t.day)
+    }
+
+    /// **The dashboard's calendar** in `x`: the month's name, the days of the week, the weeks. The wheel turns it
+    /// to another month. `mark` draws what today stands on, about a point; `size` is the days'.
+    pub fn calendar(&mut self, x: Box2, (face, size): (Face, f32), (ink, dim, on): (u32, u32, u32), mark: impl Fn(&P, f32, f32)) {
+        self.hit(x, Hit::Calendar);
+        let t = self.time();
+        let at = t.year as i32 * 12 + t.month as i32 - 1 + self.m.month_offset;
+        let (year, month) = (at.div_euclid(12), at.rem_euclid(12) as u32 + 1);
+        let name = MONTHS[month as usize - 1];
+        let name = if year == t.year as i32 { name.to_string() } else { format!("{name} {year}") };
+        self.text(&name, b(x.l + 4.0, x.t, x.w() - 8.0, 24.0), (face, size + 1.0, 650), Align::Start, ink, 1.0);
+        let days = weeks(year, month);
+        let (w, h) = (x.w() / 7.0, (x.h() - 45.0) / (days.len() / 7) as f32);
+        for (i, d) in WEEK.iter().enumerate() {
+            self.text(d, b(x.l + i as f32 * w, x.t + 25.0, w, 20.0), (face, size - 1.0, 500), Align::Center, dim, 1.0);
+        }
+        for (i, d) in days.into_iter().enumerate().filter(|v| v.1 > 0) {
+            let q = b(x.l + (i % 7) as f32 * w, x.t + 45.0 + (i / 7) as f32 * h, w, h);
+            let today = self.m.month_offset == 0 && d == t.day;
+            if today {
+                mark(self, q.l + w / 2.0, q.t + h / 2.0);
+            }
+            self.text(&d.to_string(), q, (face, size, if today { 750 } else { 450 }), Align::Center, if today { on } else { ink }, 1.0);
+        }
     }
 
     /// The workspaces of this monitor: whether each is shown, and its windows' programs with a window to land on.
@@ -611,35 +655,41 @@ impl<'a> P<'a> {
     }
 
     pub fn level(&self, l: Level) -> f32 {
-        match l {
-            Level::Brightness => super::drawers_paint::slider_value(super::Slider::Brightness),
-            _ => super::drawers_paint::slider_value(super::Slider::Volume),
-        }
+        drawers_paint::slider_value(if l == Level::Brightness { Slider::Brightness } else { Slider::Volume })
     }
 
+    /// (The configurator's picture has all a drawer may have: nothing is read for one not placed yet.)
     pub fn has_brightness(&self) -> bool {
-        self.d.brightness.flatten().is_some()
+        self.d.brightness.flatten().is_some() || self.m.id == crate::shell::mock::MOCK_MONITOR
     }
 
-    /// What the volume display says: its glyph, how full, and a line instead when it is a notice.
-    pub fn osd(&mut self) -> (&'static str, f32, Option<String>, Level) {
-        let now = (self.level(Level::Volume), self.level(Level::Brightness));
-        if (now.1 - self.look.levels.1).abs() > 0.004 && self.look.levels != (0.0, 0.0) {
-            self.look.bright = true;
-        } else if (now.0 - self.look.levels.0).abs() > 0.004 {
-            self.look.bright = false;
-        }
-        self.look.levels = now;
-        if let Some((g, t)) = super::NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return (g, 0.0, Some(t), Level::Volume);
-        }
-        if self.look.bright {
-            ("light_mode", now.1, None, Level::Brightness)
-        } else if self.d.volume.is_some_and(|v| v.1) {
-            ("volume_off", now.0, None, Level::Volume)
-        } else {
-            ("volume_up", now.0, None, Level::Volume)
-        }
+    /// **What the volume display has on it**, in whatever form: a notice, or a slider for the volume and one for
+    /// the brightness where a monitor has it, and the brightness by the hour when that was asked for.
+    pub fn osd(&self) -> Osd {
+        let notice = super::notice(self.m);
+        let both = [(Slider::Volume, Level::Volume), (Slider::Brightness, Level::Brightness)];
+        let n = if notice.is_some() { 0 } else { 1 + self.has_brightness() as usize };
+        let levels: Vec<_> = both.into_iter().take(n).map(|(s, l)| (s, l, drawers_paint::slider_glyph(s), self.level(l))).collect();
+        Osd { schedule: self.m.schedule_open && levels.len() > 1, notice, levels }
+    }
+
+    /// The button beside the brightness that brings its schedule, about (`x`, `y`): `body` and `ink` of it.
+    pub fn timer(&mut self, x: f32, y: f32, (body, a): (u32, f32), ink: u32) {
+        let over = self.hit(b(x - 15.0, y - 15.0, 30.0, 30.0), Hit::BrightnessSchedule);
+        self.dot(x, y, 15.0, body, a + if over { 0.10 } else { 0.0 });
+        self.ico("schedule", x, y, 17.0, ink, false);
+    }
+
+    /// The brightness by the hour in `x` ([`SCHEDULE`]): the plain shell's own, in this skin's face and ink.
+    pub fn schedule(&mut self, x: Box2) {
+        let colours = crate::shell::bar::style_now().1;
+        let (kit, skin, at) = (self.kit, self.st.settings.skin, self.px(&x));
+        let hits = crate::shell::skin::dressed(skin, colours, || {
+            let mut ctx = host::Ctx { kit, c: host::amber_scheme(self.st.scheme, &colours), s: self.s, now: self.now, dx: 0.0, dy: 0.0, hits: Vec::new(), hover: self.m.hover.clone(), live: true };
+            drawers_paint::schedule(&mut ctx, at);
+            ctx.hits
+        });
+        self.hits.extend(hits);
     }
 
     /// The launcher's rows for what is typed: a name, a line under it, its picture.
@@ -651,7 +701,8 @@ impl<'a> P<'a> {
             .map(|it| match it {
                 Item::App(k) => Row { name: apps[k].name.clone(), note: apps[k].detail.clone(), app: Some(apps[k].id.clone()), icon: "apps" },
                 Item::Action(a) => Row { name: a.name().into(), note: a.description().into(), app: None, icon: a.icon() },
-                Item::Calc(r) => Row { name: r.map(crate::model::launcher::format).unwrap_or_else(|e| e), note: "Calculator".into(), app: None, icon: "function" },
+                Item::Calc(Ok(v)) => Row { name: crate::model::launcher::format(v), note: "Enter copies the result".into(), app: None, icon: "function" },
+                Item::Calc(Err(e)) => Row { name: "--".into(), note: e, app: None, icon: "function" },
             })
             .collect()
     }
@@ -664,17 +715,27 @@ impl<'a> P<'a> {
         }
     }
 
-    /// What is typed with its caret, or what to type.
+    /// What is typed with its caret, or what to type; at its end a word on the row that is chosen, and the cross
+    /// that empties it.
     pub fn field(&mut self, x: Box2, f: (Face, f32, u16), ink: u32, dim: u32) {
         let q = &self.st.launcher.query;
+        let m = (x.t + x.b) / 2.0;
+        let typed = if q.is_empty() { 0.0 } else { self.wide(q, f).min(x.w() - 24.0) };
         if q.is_empty() {
-            self.text("Search programs", x, f, Align::Start, dim, 1.0);
+            self.text("Search, or > for commands", x, f, Align::Start, dim, 1.0);
         } else {
-            self.text(q, x, f, Align::Start, ink, 1.0);
+            self.text(q, Box2::new(x.l, x.t, x.r - 24.0, x.b), f, Align::Start, ink, 1.0);
+            let note = self.rows().into_iter().nth(self.st.launcher.selected).map(|r| r.note).unwrap_or_default();
+            let small = (f.0, f.1 * 0.8, 450);
+            let room = Box2::new(x.l + typed + 16.0, x.t, x.r - 30.0, x.b);
+            if room.w() > 90.0 {
+                self.text(&note, room, small, Align::End, dim, 1.0);
+            }
+            self.hit(b(x.r - 24.0, m - 14.0, 28.0, 28.0), Hit::LauncherClear);
+            self.ico("close", x.r - 10.0, m, 17.0, dim, false);
         }
         if (self.now / 530.0) as i64 % 2 == 0 {
-            let at = x.l + if q.is_empty() { 0.0 } else { self.wide(q, f).min(x.w()) } + 1.5;
-            let m = (x.t + x.b) / 2.0;
+            let at = x.l + typed + 1.5;
             self.bar(at, m - f.1 * 0.55, at, m + f.1 * 0.55, 1.6, ink, 1.0);
         }
         self.live();
@@ -689,7 +750,6 @@ impl<'a> P<'a> {
     pub fn notes(&self) -> Vec<super::notifs::Notif> {
         let mut v = super::notifs::list();
         v.retain(|n| !n.leaving);
-        v.reverse();
         v
     }
 
@@ -711,6 +771,60 @@ impl<'a> P<'a> {
 pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 pub const WEEK: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+
+/// A month's days by week from Monday; 0: no day.
+fn weeks(year: i32, month: u32) -> Vec<u32> {
+    let lead = (super::weekday(year, month, 1) + 6) % 7;
+    let n = super::days_in_month(year, month);
+    (0..(lead + n).div_ceil(7) * 7).map(|i| if i < lead || i >= lead + n { 0 } else { i - lead + 1 }).collect()
+}
+
+/// How much higher a message stands with its whole text.
+const WHOLE: f32 = 54.0;
+
+/// A message where it stands among the others ([`P::letters`]).
+pub struct Letter {
+    pub n: super::notifs::Notif,
+    /// How far it has come in, 0 to 1 and a little past it.
+    pub come: f32,
+    /// How far a hand has pulled it aside, how far under the first one it is, its height.
+    x: f32,
+    y: f32,
+    pub h: f32,
+}
+
+impl Letter {
+    /// Its place on a column of them that starts in `all`'s corner.
+    pub fn at(&self, all: Box2) -> Box2 {
+        b(all.l + self.x, all.t + self.y, all.w(), self.h)
+    }
+}
+
+/// The height of a column of messages.
+pub fn column(list: &[Letter], gap: f32) -> f32 {
+    list.iter().map(|l| l.h + gap).sum::<f32>() - gap
+}
+
+/// The volume display ([`P::osd`]).
+pub struct Osd {
+    pub notice: Option<(&'static str, String)>,
+    /// A slider, the level it sets, its glyph, how full it is.
+    pub levels: Vec<(Slider, Level, &'static str, f32)>,
+    pub schedule: bool,
+}
+
+impl Osd {
+    /// The height of its lines, `row` each, with the schedule under them.
+    pub fn deep(&self, row: f32) -> f32 {
+        self.levels.len().max(1) as f32 * row + if self.schedule { SCHEDULE.1 } else { 0.0 }
+    }
+}
+
+/// What the brightness by the hour takes.
+pub const SCHEDULE: (f32, f32) = (290.0, 362.0);
+
+/// The pages of a dashboard that has them (Notch).
+pub const TABS: usize = 3;
 
 /// The stickers' night: `None` until the hand says, and then by the clock.
 static NIGHT: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
@@ -771,7 +885,8 @@ pub fn signature() -> u64 {
     use std::hash::{Hash, Hasher};
     let d = bar_data::current();
     let load = [d.cpu, d.ram, sys_link::gpu().0].map(|v| v.map(|v| v.round() as i32));
-    let song = d.media.map(|m| m.map(|m| Media { position: None, ..m }));
+    // Where the track is, by the hundredth: its line on the desk goes on, a frame every few seconds.
+    let song = d.media.map(|m| m.map(|m| Media { position: m.position.zip(m.length).map(|(p, l)| (p / l * 100.0).floor()), ..m }));
     let mut h = std::hash::DefaultHasher::new();
     format!("{song:?}{load:?}{:?}{}", sys_link::weather().map(|w| (w.temp, w.icon, w.description)), sys_link::visualiser().iter().any(|v| *v > 0.001)).hash(&mut h);
     h.finish()

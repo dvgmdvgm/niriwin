@@ -285,3 +285,124 @@ fn the_wheel_over_a_group_is_the_widgets_own() {
     assert!(frame::edge_input(id, x, y, Button::WheelUp), "a group: cycled by the widget");
     done();
 }
+
+/// The owner's report: the panel went the moment the pointer set out for it.
+#[test]
+fn a_hover_panel_waits_for_the_pointer_on_its_way_and_a_click_on_its_widget_pins_it() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    tray_link::fix_items(Some(vec![icon(41), icon(42)]));
+    let id = stage(&gpu, 2500, "bottom", "{ kind = \"tray\", zone = \"center\", open = \"hover\" }");
+    let set = |f: &dyn Fn(&mut frame::Mon)| f(frame::state().mons.iter_mut().find(|m| m.id == id).expect("the monitor"));
+    set(&|m| m.drawers.grace = 300.0);
+    let (x, y) = along("bottom", rect_on(id, "bottom"), 0.97);
+    frame::bar_hover(id, x, y);
+    assert!(out(id).is_some(), "it opened");
+    // Off the widget before the panel was painted once, and then off both.
+    frame::bar_leave(id);
+    assert!(out(id).is_some(), "it is not painted yet: nothing to have left");
+    paint(&gpu, id);
+    frame::bar_hover(id, 20.0, 20.0);
+    frame::bar_leave(id);
+    assert!(out(id).is_some(), "it outlives the pointer for a while");
+    assert!(frame::state().mons[0].drawers.watching(), "and the pointer is watched meanwhile");
+    // The hand comes to press the widget and finds the panel out: it stays, and hover has no say any more.
+    frame::bar_hover(id, x, y);
+    assert!(frame::edge_input(id, x, y, Button::Left));
+    std::thread::sleep(std::time::Duration::from_millis(330));
+    frame::bar_leave(id);
+    std::thread::sleep(std::time::Duration::from_millis(330));
+    frame::bar_leave(id);
+    assert!(out(id).is_some(), "pinned");
+    // Pressed again it goes, and does not come straight back under the resting pointer.
+    assert!(frame::edge_input(id, x, y, Button::Left));
+    assert!(out(id).is_none());
+    frame::bar_hover(id, x, y);
+    assert!(out(id).is_none(), "the pointer has not left it");
+    frame::bar_leave(id);
+    frame::bar_hover(id, x, y);
+    assert!(out(id).is_some());
+    // Left alone it goes.
+    paint(&gpu, id);
+    frame::bar_leave(id);
+    std::thread::sleep(std::time::Duration::from_millis(330));
+    frame::bar_leave(id);
+    assert!(out(id).is_none());
+    done();
+}
+
+/// The owner's desk: Stickers, the dashboard by hover from the top edge. Its cards stand off the band, and the
+/// strip between was nobody's.
+#[test]
+fn the_pointer_walks_from_the_top_edge_into_the_dashboards_cards_and_keeps_them() {
+    use niriwin::model::skin::Skin;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    // His monitor: what fills it is drawn half as large again, and the strip with it.
+    let (w, h) = (2560, 1440);
+    for (n, skin) in [Skin::Stickers, Skin::Notch, Skin::Drops, Skin::Showcase, Skin::Shade].into_iter().enumerate() {
+        let id = MonitorId(2600 + n as u64);
+        bar_data::freeze(Data::default());
+        let mut cfg = Config::parse("[shell]\ndashboard = true\ndashboard-trigger = \"edge\"\nhover-delay = 0\n[shell.top]\nstate = \"band\"\nthickness = 38\nwidgets = []\n");
+        cfg.frame.skin = skin;
+        niriwin::shell::bar::configure(&cfg);
+        frame::set_hosting(true);
+        niriwin::shell::bar::show(snap(id));
+        {
+            let mut st = frame::state();
+            st.settings = frame::Settings { skin, shell: cfg.worn(), ..Default::default() };
+            st.snaps = vec![snap(id)];
+            let mut m = frame::Mon::offscreen(id, w, h, 1.0);
+            m.drawers.apply_shell(&st.settings.shell);
+            st.mons = vec![m];
+        }
+        let mut at = 1000.0;
+        let mut paint = || {
+            at += 900.0;
+            frame::own_offscreen(&gpu.kit, id, at).expect("a frame");
+        };
+        paint();
+        let x = w as f32 / 2.0;
+        frame::pointer(id, Some((x, 2.0)));
+        frame::pointer(id, Some((x, 2.0)));
+        paint();
+        paint();
+        let open = || frame::state().mons[0].drawers.dashboard.is_open();
+        assert!(open(), "{skin:?}: the edge opens it");
+        let card = frame::state().mons[0].zones.dashboard;
+        // Every pixel of the way, resting longer than the grace right in the gap.
+        for y in 2..(card.t as i32 + 40) {
+            frame::pointer(id, Some((x, y as f32)));
+            assert!(open(), "{skin:?}: lost at y = {y}, the card begins at {}", card.t);
+        }
+        frame::pointer(id, Some((x, card.t - 2.0)));
+        std::thread::sleep(std::time::Duration::from_millis(320));
+        frame::pointer(id, Some((x, card.t - 2.0)));
+        assert!(open(), "{skin:?}: resting between the band and the card");
+        // Far below it, for longer than the grace: gone.
+        frame::pointer(id, Some((3.0, h as f32 - 3.0)));
+        std::thread::sleep(std::time::Duration::from_millis(320));
+        frame::pointer(id, Some((3.0, h as f32 - 3.0)));
+        assert!(!open(), "{skin:?}: left, it goes");
+    }
+    done();
+}
+
+#[test]
+fn a_click_on_a_task_puts_its_previews_away_and_a_single_window_has_one() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    let id = stage(&gpu, 2700, "top", &tasks_widget(2700, ""));
+    let r = rect_on(id, "top");
+    let (x, y) = along("top", r, 0.85);
+    frame::bar_hover(id, x, y);
+    assert_eq!(out(id).map(|o| o.0), Some(Panel::Group(303).popout_item()), "one window, previewed all the same");
+    assert!(frame::edge_input(id, x, y, Button::Left));
+    assert_eq!(out(id), None, "what was asked for is done");
+    frame::bar_hover(id, x, y);
+    assert_eq!(out(id), None, "the pointer still rests on it");
+    let (x, y) = along("top", r, 0.15);
+    frame::bar_hover(id, x, y);
+    assert_eq!(out(id).map(|o| o.0), Some(Panel::Group(301).popout_item()), "another task has its own");
+    done();
+}

@@ -27,7 +27,8 @@ pub fn wanted(s: &ShellSettings, win_opens_launcher: bool) -> Services {
     let w = |k: W| s.placed(k);
     let launcher = drawer(D::Launcher);
     Services {
-        tray: w(W::Tray),
+        // A task's progress, badge and call for attention come through the host as well.
+        tray: w(W::Tray) || w(W::Tasks),
         sysdata: s.desk || w(W::Weather) || w(W::Status) || w(W::QuickSettings) || w(W::Sysmon) || drawer(D::Dashboard),
         media_art: s.desk || w(W::Media) || drawer(D::Dashboard),
         focus_title: w(W::FocusedTitle),

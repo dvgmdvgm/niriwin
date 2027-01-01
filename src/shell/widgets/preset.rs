@@ -14,6 +14,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -112,6 +113,8 @@ pub(crate) enum HoverKey {
     Indicator,
     /// A widget that is a button of its own (ADR 0008), by its place in the config's list.
     Widget(usize),
+    /// A task of a Tasks widget, by its face.
+    Task(u64),
 }
 
 /// One monitor's whole motion: its pills, its accent stripe, and its hover.
@@ -137,8 +140,60 @@ struct MonitorAnim {
     /// widget that moves - a preset changed the gaps, a neighbour appeared, the list was
     /// rearranged - glides there on the workspace movement's own spring instead of jumping.
     slots: Vec<(usize, Tween<1>)>,
+    /// **Every task of the Tasks widgets**, by its face: where it stands along its widget, whether it is in
+    /// front, how large the pointer makes it, how far it has come in.
+    tasks: Vec<(u64, TaskMotion)>,
+    /// Tasks were shown here before: what comes now comes in motion.
+    tasks_before: bool,
     /// The layer icon's progress, `0` raised to `1` sunken, on the shell's shared spring.
     layer: Option<Spring<1>>,
+}
+
+#[derive(Clone)]
+struct TaskMotion {
+    x: Tween<1>,
+    front: Tween<1>,
+    grown: Tween<1>,
+    here: Tween<1>,
+}
+
+impl TaskMotion {
+    fn all(&mut self) -> [&mut Tween<1>; 4] {
+        [&mut self.x, &mut self.front, &mut self.grown, &mut self.here]
+    }
+}
+
+/// What a task is on this frame.
+#[derive(Clone, Copy)]
+struct TaskNow {
+    x: f32,
+    front: f32,
+    grown: f32,
+    here: f32,
+}
+
+/// The program started from a task last, and when: its icon hops until its window is there.
+static STARTING: Mutex<Option<(String, usize, Instant)>> = Mutex::new(None);
+
+/// A task's program is being started; `windows`: how many it has.
+pub(crate) fn starting(exe: &str, windows: usize) {
+    *lock(&STARTING) = Some((exe.to_lowercase(), windows, Instant::now()));
+    BAR_ANIMATING.store(true, Ordering::Relaxed);
+}
+
+/// Whether `t` is being started now.
+fn starts(t: &crate::model::tasks::Task) -> bool {
+    let mut s = lock(&STARTING);
+    let Some((exe, n, at)) = &*s else { return false };
+    if t.exe.as_deref().is_none_or(|e| !e.eq_ignore_ascii_case(exe)) {
+        return false;
+    }
+    // Eight seconds is a program that shows no window of its own.
+    let on = t.windows.len() <= *n && at.elapsed().as_secs() < 8;
+    if !on {
+        *s = None;
+    }
+    on
 }
 
 /// One monitor's one edge: what the motion, the hover and the hits are kept by.
@@ -170,6 +225,7 @@ pub(crate) fn hover_of(part: Option<Spot>, slot: Option<&Slot>) -> Option<(Side,
         Some(Spot::Column { window, .. }) => HoverKey::Column(window),
         Some(Spot::Float { window, .. }) => HoverKey::Float(window),
         Some(Spot::Indicator { .. }) => HoverKey::Indicator,
+        Some(Spot::Task { face, .. }) => HoverKey::Task(face),
         Some(_) => return None,
         None => HoverKey::Widget(slot?.index),
     };
@@ -293,7 +349,8 @@ pub(crate) enum Spot {
     /// One task of a Tasks widget, with what a left click on it asks.
     /// The "+N" cell of a Tasks widget: the tasks past its first `shown` are in a list behind it.
     TasksMore { at: RECT, shown: usize },
-    Task { at: RECT, request: crate::model::tasks::Request, new: Option<crate::model::tasks::Request>, up: Option<crate::model::tasks::Request>, down: Option<crate::model::tasks::Request>, key: Option<u64>, ident: crate::model::tasks::Ident },
+    /// `face`: what its motion and hover are kept by; `many`: it stands for several windows.
+    Task { at: RECT, face: u64, many: bool, request: Option<crate::model::tasks::Request>, new: Option<crate::model::tasks::Request>, up: Option<crate::model::tasks::Request>, down: Option<crate::model::tasks::Request>, key: Option<u64>, ident: crate::model::tasks::Ident },
 }
 
 impl Spot {
@@ -456,7 +513,7 @@ pub(crate) fn hits(monitor: MonitorId) -> (Vec<Slot>, Vec<HitPart<Spot>>) {
 }
 
 /// Nothing of `monitor` is on its way anywhere: the next frame of it is drawn at rest.
-pub(crate) fn forget_motion(monitor: MonitorId) {
+pub fn forget_motion(monitor: MonitorId) {
     lock(&ANIM).retain(|((m, _), _)| *m != monitor);
 }
 
@@ -474,6 +531,11 @@ pub(crate) fn tray_rects(monitor: MonitorId) -> Vec<(u64, Box2)> {
 /// The spots inside `monitor`'s widgets (band-local), without the widgets themselves.
 pub(crate) fn spots_of(monitor: MonitorId) -> Vec<Spot> {
     hits(monitor).1.into_iter().map(|p| p.id).collect()
+}
+
+/// The middle of `window`'s icon among the workspaces, for shots and tests.
+pub fn column_at(monitor: MonitorId, window: WindowId) -> Option<(f32, f32)> {
+    hits(monitor).1.into_iter().find(|p| matches!(p.id, Spot::Column { window: w, .. } if w == window)).map(|p| ((p.at.l + p.at.r) / 2.0, (p.at.t + p.at.b) / 2.0))
 }
 
 /// The clock's text fixed for offscreen shots, so two shots taken a minute apart compare.
@@ -1338,7 +1400,7 @@ fn lay_out(
             WKind::Workspaces => Natural::Pills([ws_w(0), ws_w(1), ws_w(2), ws_w(3)]),
             WKind::Tasks => {
                 let (along, _) = task_size(g, it, collapse.borrow().contains(&index));
-                Natural::Cells { n: it.tasks.len(), cell: along as f32, air: it.m.air as f32 }
+                Natural::Cells { n: it.tasks.len(), cell: along as f32, air: task_air(g, it) as f32 }
             }
             WKind::Floats => Natural::Cells { n: n_floats, cell: it.m.icon as f32, air: it.m.air as f32 },
             // The icons and the chevron after them.
@@ -1433,15 +1495,27 @@ fn lay_out(
             WKind::Tasks => {
                 let (along, across) = task_size(g, &it, it.collapsed);
                 let y = top + (bottom - top - across) / 2;
-                crate::shell::task_windows::publish(&it.tasks);
+                let air = task_air(g, &it);
+                crate::shell::task_windows::publish(&it.tasks, &it.tset);
                 for (i, t) in it.tasks[..it.shown].iter().enumerate() {
                     use crate::model::tasks as mt;
-                    let a = x + i as i32 * (along + it.m.air);
-                    // Next / previous in last-active order: wheel down / up.
-                    inner.push(Spot::Task { at: cell(v, a, a + along, y, y + across), request: mt::click(t), new: mt::new_instance(t), up: mt::wheel(t, false), down: mt::wheel(t, true), key: t.panel_key(), ident: t.ident() });
+                    let a = x + i as i32 * (along + air);
+                    let s = &it.tset;
+                    let preview = if s.on_group == mt::OnGroup::Panel && s.preview == mt::Preview::None { mt::Preview::Groups } else { s.preview };
+                    inner.push(Spot::Task {
+                        at: cell(v, a, a + along, y, y + across),
+                        face: face_of(t, s, it.index),
+                        many: t.windows.len() > 1,
+                        request: mt::press(t, s),
+                        new: mt::middle(t, s),
+                        up: mt::turned(t, s, true),
+                        down: mt::turned(t, s, false),
+                        key: t.panel_key(preview),
+                        ident: t.ident(),
+                    });
                 }
                 if it.shown < it.tasks.len() {
-                    let a = x + it.shown as i32 * (along + it.m.air);
+                    let a = x + it.shown as i32 * (along + air);
                     inner.push(Spot::TasksMore { at: cell(v, a, a + along, y, y + across), shown: it.shown });
                 }
             }
@@ -1496,6 +1570,7 @@ fn lay_out(
             || a.stripe.as_ref().is_some_and(|s| !s.settled())
             || a.hovers.iter().any(|(_, s)| !s.settled())
             || a.slots.iter().any(|(_, s)| !s.settled())
+            || a.tasks.iter().any(|(_, t)| !t.clone().all().iter().all(|s| s.settled()))
             || a.layer.as_ref().is_some_and(|s| !s.settled())
     }) {
         BAR_ANIMATING.store(true, Ordering::Relaxed);
@@ -1772,27 +1847,114 @@ fn open_box(kit: &Kit, look: &Look, g: &Geo, m: &Metrics, at: RECT) -> bool {
 /// One widget's own pixels: the built-in ones that are not spots of their own (the shelf,
 /// the clock) and every button-like widget, over its hover or open state.
 #[allow(clippy::too_many_arguments)]
-/// A task's box in device pixels, `(along the edge, across it)`: the canvas's 26 DIP high, 30 wide for
-/// an icon, 46 when a count stands beside it, 160 with the title. A column stacks icons only.
+/// A task's box in device pixels, `(along the edge, across it)`: the canvas's 26 DIP high, 13 wider than its
+/// icon, 29 when a count stands beside it, 160 with the title. A column stacks icons only.
 fn task_size(g: &Geo, it: &Item, collapsed: bool) -> (i32, i32) {
     let sc = g.scale;
     let across = (g.ch - (6.0 * sc) as i32).max(it.m.icon + 4);
+    let icon = task_icon(g, it) as f32 / sc;
     let along = if g.v {
-        44.0
+        icon + 20.0
     } else if it.tset.label == crate::model::tasks::Label::IconTitle && !collapsed {
         it.tset.item_width.map_or(160.0, |w| w as f32)
-    } else if it.tset.count && it.tasks.iter().any(|t| t.windows.len() > 1) {
-        46.0
+    } else if it.tset.count && counts_beside(it) && it.tasks.iter().any(|t| t.windows.len() > 1) {
+        icon + 29.0
     } else {
-        30.0
+        icon + 13.0
     };
-    ((along * sc) as i32, across)
+    ((along * sc).round() as i32, across)
+}
+
+/// Whether how many windows a task has is a number beside its icon: a dock says it with its dots.
+fn counts_beside(it: &Item) -> bool {
+    it.tset.style != crate::model::tasks::Style::Dock
+}
+
+/// The side of a task's icon at rest, device px, as much of what was asked for as the band holds. The canvas
+/// has a column's larger.
+fn task_icon(g: &Geo, it: &Item) -> i32 {
+    let asked = if g.v && it.tset.icon == crate::model::tasks::ICON { 24 } else { it.tset.icon };
+    ((asked as f32 * g.scale) as i32).min((g.ch - ((6.0 + 2.0 * mark_room(it)) * g.scale) as i32).max(8))
+}
+
+/// How far a task's icon is lifted off its middle, DIP: a tile's foot is thin enough to lie over it, the marks of
+/// the other styles stand under it.
+fn mark_room(it: &Item) -> f32 {
+    if it.tset.style == crate::model::tasks::Style::Tile { 0.0 } else { 2.5 }
+}
+
+/// Between two tasks, device px.
+fn task_air(g: &Geo, it: &Item) -> i32 {
+    it.m.air + (it.tset.spacing as f32 * g.scale) as i32
+}
+
+/// What a task is known by from one frame to the next: its program where that is what a task is, or its window;
+/// in the `index`th widget of its edge, two of which may show the same one.
+fn face_of(t: &crate::model::tasks::Task, s: &crate::model::tasks::Settings, index: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    index.hash(&mut h);
+    match (&t.exe, t.windows.iter().map(|w| w.id.0).min()) {
+        (Some(e), id) if s.group == crate::model::tasks::Group::Program || id.is_none() => e.to_lowercase().hash(&mut h),
+        (_, id) => id.hash(&mut h),
+    }
+    h.finish()
+}
+
+/// **The tasks of `it` in motion**, `step` px from one to the next: each on its way to its place, to the front,
+/// under the pointer. One that is new grows in, one that is gone is gone.
+fn move_tasks(edge: Edge, it: &Item, step: f32) -> Vec<TaskNow> {
+    let faces: Vec<u64> = it.tasks[..it.shown].iter().map(|t| face_of(t, &it.tset, it.index)).collect();
+    with_anim(edge, |anim| {
+        let still = !it.tset.lively || motion::reduced() || !anim.tasks_before;
+        let over = match anim.hovered {
+            Some(HoverKey::Task(f)) if it.tset.zoom > 100 => faces.iter().position(|x| *x == f),
+            _ => None,
+        };
+        let quick = Rider::Control(Language::Fast);
+        let mut moving = false;
+        let out = it.tasks[..it.shown]
+            .iter()
+            .zip(&faces)
+            .enumerate()
+            .map(|(i, (t, face))| {
+                let grown = over.map_or(0.0, |o| [1.0, 0.45, 0.12].get(o.abs_diff(i)).copied().unwrap_or(0.0));
+                let to = [i as f32 * step, t.focused as u8 as f32, grown, 1.0];
+                let at = anim.tasks.iter().position(|(f, _)| f == face).unwrap_or_else(|| {
+                    let new = |v: f32, to: f32| Tween::new([v], [to], motion::curve(quick));
+                    let from = if still { 1.0 } else { 0.0 };
+                    anim.tasks.push((*face, TaskMotion { x: new(to[0], to[0]), front: new(to[1], to[1]), grown: new(0.0, grown), here: new(from, 1.0) }));
+                    anim.tasks.len() - 1
+                });
+                for (s, to) in anim.tasks[at].1.all().into_iter().zip(to) {
+                    if still {
+                        *s = Tween::new([to], [to], motion::curve(quick));
+                    } else if s.target()[0] != to {
+                        motion::glide(s, [to], Rider::Control(Language::Ordinary));
+                    }
+                    moving |= !s.settled();
+                }
+                let [x, front, grown, here] = anim.tasks[at].1.all().map(|s| s.pos()[0]);
+                TaskNow { x, front: front.clamp(0.0, 1.0), grown: grown.clamp(0.0, 1.2), here: here.clamp(0.0, 1.2) }
+            })
+            .collect();
+        anim.tasks_before = true;
+        if anim.tasks.len() > 64 {
+            anim.tasks.retain(|(f, _)| faces.contains(f));
+        }
+        if moving {
+            BAR_ANIMATING.store(true, Ordering::Relaxed);
+        }
+        out
+    })
 }
 
 /// The Tasks widget (spec shell-taskbar, the accepted canvas): a rounded box per task, filled
 /// in the surface where the task is on the workspace on screen and in the accent where it is
-/// focused, the icon, the title when asked for, the count of its windows, and the foot mark.
-fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
+/// focused, the icon, the title when asked for, the count of its windows, and the foot mark. The other
+/// styles ([`crate::model::tasks::Style`]) have the same parts and other boxes and marks.
+fn paint_tasks(kit: &Kit, edge: Edge, g: &Geo, it: &Item, at: RECT) {
+    use crate::model::tasks::{Attention, Minimized, Style};
     let (look, m) = (&it.look, &it.m);
     let c = &look.colours;
     let (along, across) = task_size(g, it, it.collapsed);
@@ -1800,39 +1962,76 @@ fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
     let tw = text_weight(&look.style);
     let sc = g.scale;
     let start = if g.v { at.top } else { at.left };
+    let step = along + task_air(g, it);
     if it.shown < it.tasks.len() && (if g.v { at.bottom - at.top } else { at.right - at.left }) > 0 {
         // The rest stand behind a pill of the zone's own look, in the last cell.
-        let a = start + it.shown as i32 * (along + m.air);
+        let a = start + it.shown as i32 * step;
         let (x, y, w, h) = tr(g.v, a as f32, y0 as f32, along as f32, across as f32);
         let text = format!("+{}", it.tasks.len() - it.shown);
         let nw = text_width(kit, &text, m.font, tw);
         kit.fill_round_rect(x, y, w, h, m.radius, c.foreground, 0.12);
         put(kit, x + (w - nw) / 2.0, y, nw + 1.0, h, &text, m.font, tw, VAlign::Middle, c.foreground, 1.0);
     }
-    for (i, t) in it.tasks[..it.shown].iter().enumerate() {
-        let a = start + i as i32 * (along + m.air);
-        let (x, y, w, h) = tr(g.v, a as f32, y0 as f32, along as f32, across as f32);
-        let ink = if t.focused { c.on_accent } else { c.foreground };
+    let voices = if it.tset.sound { crate::shell::bar_data::current().voices } else { Vec::new() };
+    let motion = move_tasks(edge, it, step as f32);
+    for (t, now) in it.tasks[..it.shown].iter().zip(motion) {
+        let (x, y, w, h) = tr(g.v, start as f32 + now.x, y0 as f32, along as f32, across as f32);
+        let tile = it.tset.style == Style::Tile;
+        // Only a tile is filled with the accent; every other style keeps the band's ink.
+        let slab = tile && now.front > 0.5;
+        let (ink, ground) = if slab { (c.on_accent, c.accent) } else { (c.foreground, c.background) };
+        let hover = hover_amount(edge, HoverKey::Task(face_of(t, &it.tset, it.index)));
+        let lift = if starts(t) {
+            BAR_ANIMATING.store(true, Ordering::Relaxed);
+            (pulse_t() * std::f32::consts::PI * 1.7).sin().abs()
+        } else {
+            0.0
+        };
+        let isz = task_icon(g, it);
+        // The icon grows from its foot and stays on the band.
+        let most = (across as f32 + 4.0 * sc) / isz as f32;
+        let grow = (1.0 + (it.tset.zoom as f32 / 100.0 - 1.0) * now.grown).min(most.max(1.0)) * now.here;
+        let picture = |kit: &Kit, bx: f32, by: f32, side: f32, ink: u32, up: f32| {
+            let s = side * grow;
+            let (cx, foot) = (bx + side / 2.0, by + side + (s - side) / 2.0 - up * 5.0 * sc);
+            paint_icon(kit, &t.exe, (cx - s / 2.0).floor() as i32, (foot - s).floor() as i32, s.round() as i32, ink);
+        };
         // A pin that is not running: the icon alone, no fill, no foot, no title, no count.
         if !t.running() {
-            let isz = (17.0 * sc) as i32;
-            paint_icon(kit, &t.exe, (x + (w - isz as f32) / 2.0) as i32, (y + (h - isz as f32) / 2.0) as i32, isz, c.muted);
+            if hover > 0.001 {
+                kit.fill_round_rect(x, y, w, h, m.radius, c.foreground, 0.06 * hover);
+            }
+            picture(kit, x + (w - isz as f32) / 2.0, y + (h - isz as f32) / 2.0 - if g.v { 0.0 } else { mark_room(it) * sc }, isz as f32, c.muted, lift);
             continue;
         }
         let lives: Vec<Live> = t.windows.iter().map(|w| crate::shell::tasks::live(w.id.0 as isize)).collect();
         let live = urgent(&lives);
         let indeterminate = matches!(live.progress, Some((Prog::Indeterminate, _)));
-        if live.flash || indeterminate {
+        if (live.flash && it.tset.attention != Attention::Still) || indeterminate {
             BAR_ANIMATING.store(true, Ordering::Relaxed);
         }
-        if t.focused {
-            kit.fill_round_rect(x, y, w, h, m.radius, c.accent, 1.0);
-        } else if t.current {
-            kit.fill_round_rect(x, y, w, h, m.radius, c.foreground, 0.08);
+        match it.tset.style {
+            Style::Tile => {
+                if now.front > 0.001 {
+                    kit.fill_round_rect(x, y, w, h, m.radius, c.accent, now.front);
+                }
+                let quiet = if t.current && !t.focused { 0.08 } else { 0.0 } + if t.focused { 0.0 } else { 0.06 * hover };
+                if quiet > 0.001 {
+                    kit.fill_round_rect(x, y, w, h, m.radius, c.foreground, quiet);
+                }
+            }
+            Style::Windows | Style::Line => {
+                let fill = 0.10 * now.front + 0.07 * hover;
+                if fill > 0.001 {
+                    kit.fill_round_rect(x, y, w, h, if it.tset.style == Style::Line { 0.0 } else { 5.0 * sc }, c.foreground, fill);
+                }
+            }
+            Style::Dock => {}
         }
-        if live.flash {
+        let hop = live.flash && it.tset.attention == Attention::Bounce;
+        if live.flash && it.tset.attention != Attention::Bounce {
             // A pulsing accent glow until the window is focused: 15 -> 55 % over the fill, the glow 2 -> 10 DIP.
-            let f = pulse();
+            let f = if it.tset.attention == Attention::Still { 1.0 } else { pulse() };
             let g = (2.0 + 8.0 * f) * sc;
             for k in 1..=3 {
                 let grow = g * k as f32 / 3.0;
@@ -1840,16 +2039,25 @@ fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
             }
             kit.fill_round_rect(x, y, w, h, m.radius, c.accent, 0.15 + 0.4 * f);
         }
+        let lift = if hop { (pulse_t() * std::f32::consts::PI * 1.2).sin().abs() } else { lift };
         let titled = !g.v && !it.collapsed && it.tset.label == crate::model::tasks::Label::IconTitle;
-        let count = (it.tset.count && t.windows.len() > 1).then(|| t.windows.len().to_string());
-        let isz = (if g.v { 24.0 } else { 17.0 } * sc) as i32;
+        let count = (it.tset.count && counts_beside(it) && t.windows.len() > 1).then(|| t.windows.len().to_string());
         let beside = titled || (count.is_some() && !g.v);
         let tx = if beside { x + 8.0 * sc } else { x + (w - isz as f32) / 2.0 };
-        let iy = y + (h - isz as f32) / 2.0;
-        paint_icon(kit, &t.exe, tx as i32, iy as i32, isz, ink);
-        if t.minimized() {
-            // The icon under a 60 % veil of what it stands on.
-            kit.fill_round_rect(tx, iy, isz as f32, isz as f32, 3.5 * sc, if t.focused { c.accent } else { c.background }, 0.6);
+        let iy = y + (h - isz as f32) / 2.0 - if g.v { 0.0 } else { mark_room(it) * sc };
+        match (t.minimized(), it.tset.minimized) {
+            (true, Minimized::Small) => {
+                let small = isz as f32 * 0.68;
+                picture(kit, tx + (isz as f32 - small) / 2.0, iy + (isz as f32 - small) / 2.0, small, ink, lift);
+            }
+            (away, _) => {
+                picture(kit, tx, iy, isz as f32, ink, lift);
+                if away {
+                    // The icon under a 60 % veil of what it stands on.
+                    let over = (isz as f32 * (grow - 1.0)).max(0.0) / 2.0;
+                    kit.fill_round_rect(tx - over, iy - over, isz as f32 + 2.0 * over, isz as f32 + 2.0 * over, 3.5 * sc, ground, 0.6);
+                }
+            }
         }
         if let Some((side, px)) = t.windows.iter().find_map(|w| crate::shell::tasks::overlay(w.id.0 as isize)) {
             // The program's own bitmap on the icon's corner, ringed in the band.
@@ -1858,6 +2066,13 @@ fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
             kit.fill_round_rect(bx - 1.5 * sc, by - 1.5 * sc, d + 3.0 * sc, d + 3.0 * sc, d / 2.0 + 1.5 * sc, c.background, 1.0);
             crate::shell::frame::gfx::image(kit, &format!("overlay@{}", px.as_ptr() as usize), side, side, &px, Box2::new(bx, by, bx + d, by + d), 1.0, Some(d / 2.0));
         }
+        if let Some(v) = t.exe.as_deref().and_then(|e| voices.iter().find(|v| v.is(e))).filter(|v| v.muted || v.sounding) {
+            // Heard, or kept quiet: on the icon's other corner, ringed as the program's own badge is.
+            let d = 11.0 * sc;
+            let (bx, by) = (tx - 3.5 * sc, iy - 3.5 * sc);
+            kit.fill_round_rect(bx, by, d, d, d / 2.0, ground, 1.0);
+            gfx::icon_ex(kit, if v.muted { "volume_off" } else { "volume_up" }, bx + d / 2.0, by + d / 2.0, 9.0 * sc, if slab { ink } else { c.accent }, 1.0, true);
+        }
         if let (true, Some(n)) = (g.v, &count) {
             // On a column the count is a badge on the icon's top right corner.
             let nw = text_width(kit, n, m.font * 0.75, tw).max(8.0 * sc);
@@ -1865,12 +2080,13 @@ fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
             kit.fill_round_rect(bx, y + 2.0 * sc, bw, 14.0 * sc, 7.0 * sc, ink, 0.16);
             put(kit, bx + 3.0 * sc, y + 2.0 * sc, nw + 1.0, 14.0 * sc, n, m.font * 0.75, tw, VAlign::Middle, ink, 1.0);
         }
+        let icon_x = tx;
         let tx = tx + isz as f32 + 6.0 * sc;
         let right = x + w - 8.0 * sc;
         if let (false, Some(n)) = (g.v, &count) {
             let nw = text_width(kit, n, m.font * 0.85, tw);
             let at_x = if titled { right - nw } else { tx };
-            let quiet = if t.focused { c.on_accent } else { c.muted };
+            let quiet = if slab { c.on_accent } else { c.muted };
             put(kit, at_x, y, nw + 1.0, h, n, m.font * 0.85, tw, VAlign::Middle, quiet, 1.0);
             if titled {
                 task_title(kit, it, t, tx, y, (right - nw - 6.0 * sc - tx).max(0.0), h, ink, c.muted, tw);
@@ -1880,36 +2096,49 @@ fn paint_tasks(kit: &Kit, g: &Geo, it: &Item, at: RECT) {
         }
         if let (Some((p, v)), crate::model::tasks::ProgressStyle::Ring) = (live.progress, it.tset.progress) {
             // The ring: 2 DIP, 4 DIP outside the icon, from twelve o'clock; a quarter arc turns while it runs.
-            let col = match p {
-                Prog::Error => ALARM.load(),
-                Prog::Paused => paused(c),
-                _ if t.focused => c.on_accent,
-                _ => c.accent,
-            };
-            let (cx, cy, r) = (tx + isz as f32 / 2.0, iy + isz as f32 / 2.0, isz as f32 / 2.0 + 2.75 * sc);
+            let (cx, cy, r) = (icon_x + isz as f32 / 2.0, iy + isz as f32 / 2.0, isz as f32 / 2.0 + 2.75 * sc);
             crate::shell::frame::gfx::arc(kit, cx, cy, r, -90.0, 359.9, 2.0 * sc, ink, 0.18);
             let (from, sweep) = if p == Prog::Indeterminate { (-90.0 + 360.0 * (pulse_t() / 1.4).fract(), 90.0) } else { (-90.0, 360.0 * v) };
-            crate::shell::frame::gfx::arc(kit, cx, cy, r, from, sweep.min(359.9), 2.0 * sc, col, 1.0);
+            crate::shell::frame::gfx::arc(kit, cx, cy, r, from, sweep.min(359.9), 2.0 * sc, progress_ink(p, slab, c), 1.0);
         }
         if let (Some((p, v)), crate::model::tasks::ProgressStyle::Bar) = (live.progress, it.tset.progress) {
             // The bar, 3 DIP at the foot over a track of the ink at 18 %, coloured by state.
-            let col = match p {
-                Prog::Error => ALARM.load(),
-                Prog::Paused => paused(c),
-                _ if t.focused => c.on_accent,
-                _ => c.accent,
-            };
             let (tl, tw_) = (x + 6.0 * sc, w - 12.0 * sc);
             let ty = y + h - if g.v { 6.0 } else { 5.0 } * sc;
             kit.fill_round_rect(tl, ty, tw_, 3.0 * sc, 1.5 * sc, ink, 0.18);
             let (from, len) = if p == Prog::Indeterminate { ((pulse_t() / 1.4).fract() * 0.7, 0.3) } else { (0.0, v) };
-            kit.fill_round_rect(tl + tw_ * from, ty, tw_ * len, 3.0 * sc, 1.5 * sc, col, 1.0);
+            kit.fill_round_rect(tl + tw_ * from, ty, tw_ * len, 3.0 * sc, 1.5 * sc, progress_ink(p, slab, c), 1.0);
             continue;
         }
-        // The foot: where the task is, 8 x 2 DIP at the bottom (the left on a column).
-        let foot = if t.focused { c.on_accent } else { c.muted };
-        let (fx, fy, fw, fh) = if g.v { (x + 2.0 * sc, y + h / 2.0 - 4.0 * sc, 2.0 * sc, 8.0 * sc) } else { (x + w / 2.0 - 4.0 * sc, y + h - 4.0 * sc, 8.0 * sc, 2.0 * sc) };
-        kit.fill_round_rect(fx, fy, fw, fh, sc, foot, 1.0);
+        // The foot: where the task is, at the bottom (the left on a column); `long` along the edge, `thick` across.
+        let foot = |off: f32, long: f32, thick: f32, rgb: u32, a: f32| {
+            let (fx, fy, fw, fh) = if g.v { (x + 2.0 * sc, y + h / 2.0 + (off - long / 2.0) * sc, thick * sc, long * sc) } else { (x + w / 2.0 + (off - long / 2.0) * sc, y + h - (thick + 2.0) * sc, long * sc, thick * sc) };
+            kit.fill_round_rect(fx, fy, fw, fh, thick * sc / 2.0, rgb, a);
+        };
+        let mark = mix(c.muted, c.accent, now.front);
+        match it.tset.style {
+            Style::Tile => foot(0.0, 8.0, 2.0, if slab { c.on_accent } else { c.muted }, 1.0),
+            Style::Windows => foot(0.0, 6.0 + 10.0 * now.front, 3.0, mark, 1.0),
+            Style::Line => foot(0.0, (along as f32 / sc - 4.0) * (0.55 + 0.25 * hover * (1.0 - now.front) + 0.45 * now.front).min(1.0), 2.0, mark, 1.0),
+            Style::Dock => {
+                let n = if it.tset.count { t.windows.len().min(3) } else { 1 };
+                for i in 0..n {
+                    let first = i == 0;
+                    let off = (i as f32 - (n - 1) as f32 / 2.0) * 6.0;
+                    foot(off, 4.0, 4.0, if first { mark } else { c.muted }, 1.0);
+                }
+            }
+        }
+    }
+}
+
+/// The colour of a task's progress.
+fn progress_ink(p: Prog, slab: bool, c: &bs::Colours) -> u32 {
+    match p {
+        Prog::Error => ALARM.load(),
+        Prog::Paused => paused(c),
+        _ if slab => c.on_accent,
+        _ => c.accent,
     }
 }
 
@@ -1944,7 +2173,7 @@ fn task_title(kit: &Kit, it: &Item, t: &crate::model::tasks::Task, x: f32, y: f3
 
 fn paint_widget(kit: &Kit, monitor: Edge, g: &Geo, it: &Item, at: RECT, snap: &BarSnapshot, open: bool) {
     if it.kind == WKind::Tasks {
-        return paint_tasks(kit, g, it, at);
+        return paint_tasks(kit, monitor, g, it, at);
     }
     if g.v {
         return paint_widget_v(kit, monitor, g, it, at, open);
@@ -2290,37 +2519,53 @@ fn draw(
         }
     }
     for s in laid {
+        if let Spot::Workspace { at, ws } = *s {
+            let hover = hover_amount(monitor, HoverKey::Workspace(ws));
+            let moving = pill_moving(monitor, &snap.pills[ws].label);
+            paint_pill(kit, &snap.pills[ws], at, m, hover, moving, look, v, busy.get(ws).copied().unwrap_or(false));
+        }
+    }
+    // What a pointer at an icon puts under it lies under every icon: it is wider than the one it is for. The
+    // picture itself comes last, over its neighbours.
+    let d = crate::shell::dress::now();
+    let touched: Vec<Option<Touch>> = laid.iter().map(|s| touch_of(monitor, s, snap, m, look, v)).collect();
+    for t in touched.iter().flatten() {
+        crate::shell::dress::touch_under(kit, &d, t.face, t.room, t.inks, t.a);
+    }
+    let mut order: Vec<usize> = (0..laid.len()).collect();
+    order.sort_by_key(|i| touched[*i].is_some());
+    for (s, t) in order.into_iter().map(|i| (&laid[i], &touched[i])) {
+        let lifted = |draw: &dyn Fn()| match t {
+            Some(t) => crate::shell::dress::touch(kit, &d, t.face, t.a, draw),
+            None => draw(),
+        };
         match *s {
-            Spot::Workspace { at, ws } => {
-                let hover = hover_amount(monitor, HoverKey::Workspace(ws));
-                let moving = pill_moving(monitor, &snap.pills[ws].label);
-                paint_pill(kit, &snap.pills[ws], at, m, hover, moving, look, v, busy.get(ws).copied().unwrap_or(false));
-            }
-            Spot::Column { at, ws, col, window } => {
+            Spot::Workspace { .. } => {}
+            Spot::Column { at, ws, col, .. } => {
                 let pill = &snap.pills[ws];
-                paint_hover(kit, monitor, HoverKey::Column(window), at, SURFACE.load());
-                if v {
-                    let exe = match &pill.columns[col] {
-                        Pip::Same { exe, .. } => exe.clone(),
-                        Pip::Mixed { exes, .. } => exes.first().cloned().flatten(),
-                    };
-                    paint_icon(kit, &exe, at.left, at.top, m.icon, ink(pill, look));
-                } else {
-                    paint_pip(kit, &pill.columns[col], at.left, at, m, ink(pill, look));
-                }
+                lifted(&|| {
+                    if v {
+                        let exe = match &pill.columns[col] {
+                            Pip::Same { exe, .. } => exe.clone(),
+                            Pip::Mixed { exes, .. } => exes.first().cloned().flatten(),
+                        };
+                        paint_icon(kit, &exe, at.left, at.top, m.icon, ink(pill, look));
+                    } else {
+                        paint_pip(kit, &pill.columns[col], at.left, at, m, ink(pill, look));
+                    }
+                });
             }
             Spot::Float { at, window, .. } => {
-                paint_hover(kit, monitor, HoverKey::Float(window), at, BACKGROUND.load());
                 let exe = snap
                     .floats
                     .iter()
                     .find(|(id, _)| *id == window)
                     .and_then(|(_, e)| e.clone());
-                paint_icon(kit, &exe, at.left, at.top, m.icon, FOREGROUND.load());
+                lifted(&|| paint_icon(kit, &exe, at.left, at.top, m.icon, FOREGROUND.load()));
             }
             Spot::Indicator { at } => {
-                paint_hover(kit, monitor, HoverKey::Indicator, at, BACKGROUND.load());
-                paint_layer(kit, at, layer_progress(monitor, snap.sunken));
+                let p = layer_progress(monitor, snap.sunken);
+                lifted(&|| paint_layer(kit, at, p));
             }
             Spot::Deaf { at } => paint_deaf(kit, at),
             Spot::Tray { at, key } => {
@@ -2330,7 +2575,7 @@ fn draw(
                 let (cx, cy, half) = ((at.left + at.right) as f32 / 2.0, (at.top + at.bottom) as f32 / 2.0, (m.font.min((at.right - at.left) as f32) / 2.0).round());
                 let b = crate::model::frame::Box2::new(cx - half, cy - half, cx + half, cy + half);
                 match item.and_then(|i| i.bgra.map(|p| (i.key, p))) {
-                    Some((key, (w, h, px))) => crate::shell::frame::gfx::image(kit, &format!("tray:{key}@{}", px.as_ptr() as usize), w, h, &px, b, 1.0, None),
+                    Some((key, p)) => crate::shell::widgets::tray_picture(kit, key, &p, b, look.colours.background, look.colours.foreground),
                     None => kit.fill_rect(at.left as f32, at.top as f32, (at.right - at.left) as f32, (((at.bottom - at.top) / 2 - 1).max(2)) as f32, MUTED.load(), 1.0),
                 }
             }
@@ -2363,7 +2608,8 @@ fn draw(
     // gradient that answers. Drawn last, over the icons it is cutting: underneath them
     // it would only fade the pill's own background.
     // (A column has no room for the cut's gradient: its pills just show fewer icons.)
-    for s in laid.iter().filter(|_| !v) {
+    // (Nor on a skin: its pills stand on a body of their own, and the bar's colour on it is a dark slab.)
+    for s in laid.iter().filter(|_| !v && crate::shell::skin::drawing().is_none()) {
         if let Spot::Workspace { at, ws } = *s {
             let pill = &snap.pills[ws];
             let shrunk = shown_columns(pill, step) < pill.columns.len();
@@ -2446,22 +2692,42 @@ fn paint_mark(kit: &Kit, monitor: Edge, top: i32, bottom: i32, m: &Metrics, look
     }
 }
 
-/// A hover square, drawn under whatever paints on top of it - a column's icon, a float's
-/// icon, the indicator's block. `under` is the surface it actually sits on, exactly as
-/// `crate::model::config::Palette::hover` takes its own `under` argument.
-fn paint_hover(kit: &Kit, monitor: Edge, key: HoverKey, at: RECT, under: u32) {
-    let amount = hover_amount(monitor, key);
-    if amount <= 0.001 {
-        return;
+/// The pointer on one icon of the row ([`crate::shell::dress::touch`]).
+struct Touch {
+    /// The picture, without the dots under it.
+    face: Box2,
+    /// From where to where the body it stands on reaches, across the edge's text.
+    room: (f32, f32),
+    /// What it stands on, and what is written there.
+    inks: (u32, u32),
+    a: f32,
+}
+
+/// What of the pointer `s` feels now; `None`: nothing, or it is no icon.
+fn touch_of(monitor: Edge, s: &Spot, snap: &BarSnapshot, m: &Metrics, look: &Look, v: bool) -> Option<Touch> {
+    let band = (look.colours.background, look.colours.accent);
+    let (at, key, inks, dots, alone) = match *s {
+        Spot::Column { at, ws, col, window } => {
+            let pill = &snap.pills[ws];
+            let on = pill.active && look.style.active == ActiveMark::Fill;
+            let dots = !v && matches!(&pill.columns[col], Pip::Same { dots, .. } if *dots > 0);
+            (at, HoverKey::Column(window), if on { (look.colours.accent, look.colours.on_accent) } else { band }, dots, !on)
+        }
+        Spot::Float { at, window, .. } => (at, HoverKey::Float(window), band, false, true),
+        Spot::Indicator { at } => (at, HoverKey::Indicator, band, false, true),
+        _ => return None,
+    };
+    let a = hover_amount(monitor, key);
+    if a <= 0.001 {
+        return None;
     }
-    kit.fill_rect(
-        at.left as f32,
-        at.top as f32,
-        (at.right - at.left) as f32,
-        (at.bottom - at.top) as f32,
-        mix(under, FOREGROUND.load(), 0.07 * amount.clamp(0.0, 1.0)),
-        1.0,
-    );
+    let (l, r, icon) = (at.left as f32, at.right as f32, m.icon as f32);
+    let mid = (at.top + at.bottom) as f32 / 2.0 - if dots { m.dot as f32 } else { 0.0 };
+    let high = icon.min((at.bottom - at.top) as f32);
+    // In a pill that is filled it has the pill; else what the pill lies on, a skin's body being wider than it.
+    let pill = alone && crate::shell::skin::drawing().is_some();
+    let air = (icon / 2.0 + m.air as f32 / 2.0 - (at.bottom - at.top) as f32 / 2.0).max(if pill { m.air as f32 / 2.0 } else { 0.0 }) - 1.0;
+    Some(Touch { face: Box2::new(l, mid - high / 2.0, r, mid + high / 2.0), room: (at.top as f32 - air, at.bottom as f32 + air), inks, a })
 }
 
 /// Whether this pill's own width is still travelling - what earns its label
@@ -2793,6 +3059,10 @@ pub fn step(dt: f32) -> bool {
             settled &= s.settled();
         }
         for (_, s) in anim.slots.iter_mut() {
+            s.step(dt);
+            settled &= s.settled();
+        }
+        for s in anim.tasks.iter_mut().flat_map(|(_, t)| t.all()) {
             s.step(dt);
             settled &= s.settled();
         }

@@ -116,6 +116,17 @@ fn shape(name: &str, filled: bool) -> Option<Vec<P>> {
         ],
         "balance" => vec![Line(12.0, 4.0, 12.0, 20.0), Line(8.0, 20.0, 16.0, 20.0), Line(5.0, 7.0, 19.0, 7.0), Arc(5.5, 12.0, 3.0, 0.0, 180.0), Arc(18.5, 12.0, 3.0, 0.0, 180.0), Line(5.5, 7.0, 3.0, 12.0), Line(5.5, 7.0, 8.0, 12.0), Line(18.5, 7.0, 16.0, 12.0), Line(18.5, 7.0, 21.0, 12.0)],
         "energy_savings_leaf" | "eco" => vec![Arc(13.0, 13.0, 8.0, 180.0, 90.0), Arc(5.0, 5.0, 8.0, 0.0, 90.0), Line(6.0, 18.0, 13.0, 11.0)],
+        "headphones" => vec![Arc(12.0, 12.5, 8.0, 180.0, 180.0), FillRRect(3.0, 12.5, 7.5, 20.0, 1.8), FillRRect(16.5, 12.5, 21.0, 20.0, 1.8)],
+        "hearing_disabled" => vec![RRect(3.0, 6.0, 15.0, 15.0, 1.5), Line(6.5, 18.5, 12.0, 18.5), Line(17.5, 13.0, 22.0, 18.0), Line(22.0, 13.0, 17.5, 18.0)],
+        "center_focus_strong" => vec![
+            Poly(&[(3.5, 8.0), (3.5, 3.5), (8.0, 3.5)], false),
+            Poly(&[(16.0, 3.5), (20.5, 3.5), (20.5, 8.0)], false),
+            Poly(&[(20.5, 16.0), (20.5, 20.5), (16.0, 20.5)], false),
+            Poly(&[(8.0, 20.5), (3.5, 20.5), (3.5, 16.0)], false),
+            Dot(12.0, 12.0, 4.0),
+        ],
+        "shield" => vec![Poly(&[(12.0, 3.0), (19.5, 6.0), (19.5, 12.0), (16.8, 17.2), (12.0, 21.0), (7.2, 17.2), (4.5, 12.0), (4.5, 6.0)], true)],
+        "block" => vec![Circle(12.0, 12.0, 8.4), Line(6.2, 6.2, 17.8, 17.8)],
         "rocket_launch" => vec![
             Poly(&[(9.5, 14.5), (14.0, 6.0), (19.5, 4.5), (18.0, 10.0), (9.5, 14.5)], true),
             Poly(&[(9.5, 14.5), (6.0, 13.5), (9.0, 10.0), (11.5, 10.5)], false),
@@ -128,6 +139,11 @@ fn shape(name: &str, filled: bool) -> Option<Vec<P>> {
 
 const WEDGE: [(f32, f32); 5] = [(12.0, 20.5), (2.2, 8.6), (6.5, 5.2), (17.5, 5.2), (21.8, 8.6)];
 const SPEAKER: [(f32, f32); 6] = [(3.0, 9.0), (7.0, 9.0), (11.5, 4.5), (11.5, 19.5), (7.0, 15.0), (3.0, 15.0)];
+
+/// Whether an icon of this name can be drawn on a machine without the font.
+pub fn known(name: &str) -> bool {
+    shape(name, false).is_some() || gfx::fluent(name).is_some()
+}
 
 /// Draw `name` centred on (`cx`, `cy`) at `size` px (the em); `false` if it has no shape here.
 pub fn draw(kit: &Kit, name: &str, cx: f32, cy: f32, size: f32, rgb: u32, alpha: f32, filled: bool) -> bool {

@@ -1,7 +1,10 @@
 //! The Tasks widget's right-click menu: what each item asks, called directly (pure, no Win32).
 
 use niriwin::model::ids::{MonitorId, WindowId};
-use niriwin::model::tasks::{fold, menu, with_pin, Choice, Eligible, Facts, Group, Placed, Scope, Settings, Task};
+use niriwin::model::automation::{read_habits, Habit, Rules};
+use niriwin::model::bar_widgets::{Kind, Widget, Zone};
+use niriwin::model::menu::{Menu, Row};
+use niriwin::model::tasks::{fold, menu, with_pin, Choice, Eligible, Facts, Group, Placed, Program, Scope, Settings, Task, Tool};
 
 const A: MonitorId = MonitorId(1);
 
@@ -23,46 +26,98 @@ fn labels() -> Vec<String> {
     (1..=10).map(|n| n.to_string()).collect()
 }
 
+/// Every choice of a menu, its pages too, with the words of its row.
+fn all(m: &Menu<Choice>) -> Vec<(String, Choice)> {
+    let mut out = Vec::new();
+    for r in &m.rows {
+        match r {
+            Row::Act { label, act, enabled: true, .. } => out.push((label.clone(), act.clone())),
+            Row::Level { label, act, mute, .. } => out.extend([Some(act.clone()), mute.clone()].into_iter().flatten().map(|a| (label.clone(), a))),
+            Row::Pick { cells, .. } => out.extend(cells.iter().filter(|c| c.enabled).map(|c| (c.name.clone(), c.act.clone()))),
+            Row::More { menu, .. } => out.extend(all(menu)),
+            _ => {}
+        }
+    }
+    out
+}
+fn asks(t: &Task, s: &Settings, p: &Program, here: Option<usize>) -> Vec<(String, Choice)> {
+    all(&menu(t, s, p, &labels(), here))
+}
+fn plain(t: &Task, here: Option<usize>) -> Vec<(String, Choice)> {
+    asks(t, &Settings::default(), &Program::default(), here)
+}
+fn has(m: &[(String, Choice)], label: &str, c: Choice) -> bool {
+    m.contains(&(label.into(), c))
+}
+
 #[test]
 fn a_program_with_two_windows_offers_close_and_close_all() {
-    let t = tasks(&[]);
-    let m = menu(&t[0], &labels(), Some(2));
-    let got: Vec<_> = m.items.iter().map(|i| (i.label.as_str(), i.choice.clone())).collect();
-    assert_eq!(got[0], ("Close window", Choice::Close(WindowId(2))));
-    assert_eq!(got[1], ("Close all windows", Choice::CloseAll(vec![WindowId(2), WindowId(1)])));
-    assert_eq!(got[2], ("Pin to Tasks", Choice::Pin("term.exe".into())));
+    let m = plain(&tasks(&[])[0], Some(2));
+    assert!(has(&m, "Close window", Choice::Close(WindowId(2))));
+    assert!(has(&m, "Close all windows", Choice::CloseAll(vec![WindowId(2), WindowId(1)])));
+    assert!(has(&m, "Pin to Tasks", Choice::Pin("term.exe".into())));
 }
 
 #[test]
 fn one_window_has_no_close_all_and_a_pinned_program_offers_unpin() {
     let t = tasks(&["dlg.exe", "term.exe"]);
-    let m = menu(&t[1], &labels(), None);
-    assert!(m.items.iter().all(|i| i.label != "Close all windows" || t[1].windows.len() > 1));
-    assert!(m.items.iter().any(|i| i.choice == Choice::Unpin("term.exe".into()) && i.label == "Unpin from Tasks"));
+    assert!(!plain(&t[0], None).iter().any(|(l, _)| l == "Close all windows"));
+    assert!(has(&plain(&t[1], None), "Unpin from Tasks", Choice::Unpin("term.exe".into())));
 }
 
 #[test]
 fn move_lists_the_workspaces_and_disables_the_windows_own() {
-    let t = tasks(&[]);
-    let m = menu(&t[0], &labels(), Some(2));
-    assert_eq!(m.moves.len(), 10);
-    assert_eq!(m.moves[4].choice, Choice::Move(WindowId(2), 4));
-    assert!(m.moves.iter().all(|i| i.enabled == (i.choice != Choice::Move(WindowId(2), 2))));
+    let m = plain(&tasks(&[])[0], Some(2));
+    let moves: Vec<usize> = m.iter().filter_map(|(_, c)| if let Choice::Move(WindowId(2), n) = c { Some(*n) } else { None }).collect();
+    assert_eq!(moves, [0, 1, 3, 4, 5, 6, 7, 8, 9]);
 }
 
 #[test]
-fn an_unmanaged_window_has_no_move_and_a_pin_not_running_offers_unpin_alone() {
-    let t = tasks(&[]);
-    assert!(menu(&t[1], &labels(), None).moves.is_empty());
-    let t = tasks(&["gone.exe"]);
-    let m = menu(&t[0], &labels(), None);
-    assert_eq!(m.items.iter().map(|i| i.choice.clone()).collect::<Vec<_>>(), vec![Choice::Unpin("gone.exe".into())]);
-    assert!(m.moves.is_empty());
+fn an_unmanaged_window_has_no_move_and_a_pin_not_running_only_what_a_pin_can() {
+    assert!(!plain(&tasks(&[])[1], None).iter().any(|(_, c)| matches!(c, Choice::Move(..))));
+    let m = plain(&tasks(&["gone.exe"])[0], None);
+    assert_eq!(m.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Open", "Open file location", "Unpin from Tasks"]);
+}
+
+#[test]
+fn a_program_with_a_sound_has_its_slider_and_one_without_has_none() {
+    let t = &tasks(&[])[0];
+    let loud = Program { voice: Some((40, false)), outputs: vec![("a".into(), "Desk".into()), ("b".into(), "Head".into())], output: Some("b".into()), ..Default::default() };
+    let m = asks(t, &Settings::default(), &loud, None);
+    assert!(has(&m, "Volume", Choice::Volume("term.exe".into())) && has(&m, "Volume", Choice::Mute("term.exe".into(), true)));
+    assert!(has(&m, "Desk", Choice::Output("term.exe".into(), Some("a".into()))) && has(&m, "Where everything goes", Choice::Output("term.exe".into(), None)));
+    assert!(!plain(t, None).iter().any(|(_, c)| matches!(c, Choice::Volume(_) | Choice::Output(..))));
+}
+
+#[test]
+fn a_tool_stands_where_the_widget_has_it() {
+    let t = &tasks(&[])[0];
+    let mut w = Widget::new(Kind::Tasks, Zone::Center);
+    let quiet = |w: &Widget| asks(t, &w.task_settings(), &Program::default(), None).iter().any(|(_, c)| matches!(c, Choice::Hold(_, Habit::Quiet, _)));
+    assert!(quiet(&w) && w.task_settings().tools(true).any(|t| t == Tool::Quiet), "both, unless said");
+    assert!(w.set_option("tool-quiet", "hover"));
+    assert!(!quiet(&w) && w.task_settings().tools(true).any(|t| t == Tool::Quiet));
+    assert!(w.set_option("tool-quiet", "menu"));
+    assert!(quiet(&w) && !w.task_settings().tools(true).any(|t| t == Tool::Quiet));
+    for t in Tool::ALL {
+        assert!(w.set_option(Tool::KEYS[t as usize].0, "none"), "{t:?}");
+    }
+    assert_eq!(w.task_settings().tools(true).chain(w.task_settings().tools(false)).count(), 0);
+    let back = Widget::new(Kind::Tasks, Zone::Center);
+    assert_eq!(back.task_settings(), Settings::default(), "the widget's defaults are the model's");
+}
+
+#[test]
+fn a_habit_that_is_on_is_offered_to_be_dropped() {
+    let rules = Rules { habits: read_habits(["term.exe=focus"]), programs: vec![("term.exe".into(), 2)], ..Default::default() };
+    let m = asks(&tasks(&[])[0], &Settings::default(), &Program { rules, ..Default::default() }, None);
+    assert!(has(&m, "Quiet the rest while in front", Choice::Hold("term.exe".into(), Habit::Focus, false)));
+    assert!(has(&m, "Mute in the background", Choice::Hold("term.exe".into(), Habit::Hush, true)));
+    assert!(has(&m, "As it is", Choice::Power("term.exe".into(), None)));
 }
 
 #[test]
 fn the_pin_edit_sets_the_widgets_pins_and_only_a_tasks_widgets() {
-    use niriwin::model::bar_widgets::{Kind, Zone};
     use niriwin::model::config::Config;
     use niriwin::model::settings::{edit, Value};
     use niriwin::model::shell_config::{Side, WidgetEdit, WIDGETS};

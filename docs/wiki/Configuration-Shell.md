@@ -51,6 +51,8 @@ Set `desk = false` in `[shell]` (**Dressed empty desk** in the builder) to leave
 
 ### What else follows the skin
 
+The pointer on a program's icon among the workspaces is answered by each skin in its own way. Programs keep the colours of their icons under every skin; only tray icons are redrawn where they could not be read.
+
 The focus ring, the insertion hint, the tab strips, the overview, the chord sheet, the key tips and the settings window are drawn in the look of the skin that is on, and each skin has its own [window opacity](./Configuration-Layout.md): `inactive-opacity = 90` under `[shell.notch]`. The ring's thickness stays yours (Glass draws it as a tube of coloured glass, half as wide again: a thicker `ring` shows more of the glass). `notch` to `shade` have their own colours for a floating and a sticky window's ring; Amber and Glass use yours.
 
 On `glass`, `shape`, `hairline`, `active`, `pill-radius`, `inactive-fill` and the ground colours of `[shell.tokens]` do nothing; your accent and sizes stay.
@@ -146,7 +148,36 @@ Order: pinned programs first, in pin order (running or not), then the managed wi
 | `item-width` | px, above 0 | A task's maximum width. Absent: the natural width |
 | `count` | `true` (default), `false` | Show the number of a program's windows |
 | `progress` | `bar` (default), `ring` | How an application's progress is drawn on its task |
+| `style` | `tile` (default), `windows`, `dock`, `line` | A filled tile; Windows 11's short pill under the icon; a dock's bare icons, a dot for each window; a line along the foot |
+| `icon-size` | 12 to 48 px, default 17 | The icon's side, as much of it as the band holds |
+| `spacing` | 0 to 24 px, default 0 | Added between two tasks |
+| `zoom` | 100 to 200 %, default 100 | How large the icon under the pointer grows, its neighbours a little |
+| `lively` | `true` (default), `false` | Tasks come, change places and light up in motion; an icon hops while its program starts |
+| `attention` | `glow` (default), `bounce`, `still` | How a program that wants you says so |
+| `minimized` | `veil` (default), `small`, `hide` | The task of a minimized window: dimmed, small, or not listed |
+| `sound` | `true` (default), `false` | A mark on a program that is making a sound, another on a muted one |
+| `preview` | `all` (default), `groups`, `none`, `tools` | What a resting pointer shows: the windows of every task live, of programs with several windows only, nothing, or the program's tools alone |
+| `on-right` | `menu` (default), `close`, `minimize`, `mute` | A right click: the task's menu, or one thing at once. With `Shift` held it is always the menu |
+| `on-active` | `minimize` (default), `cycle`, `nothing` | A click on the task that is in front |
+| `on-group` | `last` (default), `cycle`, `panel` | A click on a program with several windows: the last one used, each in turn, or their previews |
+| `on-middle` | `new` (default), `close`, `minimize` | A middle click |
+| `on-wheel` | `cycle` (default), `volume`, `nothing` | The wheel: the program's windows in turn, or how loud the program is |
 | `pinned` | a list of executable paths | Programs listed first, which launch on a click when they are not running. Absent: none |
+
+**Tools of the program.** Each stands under a resting pointer (`hover`), in the task's menu (`menu`), in `both`, or in `none`:
+
+| Key | Default | What it does |
+|---|---|---|
+| `tool-volume` | `both` | The program's own volume and mute (while it has a sound) |
+| `tool-quiet` | `both` | **Do not disturb**: its task does not flash and its tray icon's messages are not shown. What a program shows through Windows' own notifications is Windows' to switch: **Program > Windows notifications** in the menu opens that page |
+| `tool-hush` | `both` | **Mute in the background**: it is heard only while it is in front |
+| `tool-focus` | `menu` | **Quiet the rest while in front**: Windows' Do not disturb is on while the program is in front, and as it was afterwards |
+| `tool-awake` | `menu` | **Keep the screen on** while it runs |
+| `tool-eco` | `menu` | **Save power in the background**: Windows' efficiency mode while it is not in front |
+| `tool-output` | `menu` (or `none`) | **Sound goes to**: an output of its own, which Windows remembers |
+| `tool-power` | `menu` (or `none`) | The [power mode while the program runs](#what-goes-by-itself) |
+
+What is switched there is kept for the program, whichever widget it was switched on: see [`program-habits`](#what-goes-by-itself).
 
 ```toml
 { kind = "tasks", zone = "center", label = "icon-title", scope = "workspace", item-width = 160, progress = "ring", pinned = ['C:\Windows\explorer.exe'] }
@@ -154,18 +185,19 @@ Order: pinned programs first, in pin order (running or not), then the managed wi
 
 Two Tasks widgets are two instances, with their own settings and pins. The widget takes the usual `look` overrides.
 Progress shows on the task as the application reports it: yellow when paused, red on error, a running bar when indeterminate. A window that flashes for attention makes its task glow in the accent until the window is focused; an application's overlay badge is drawn in the corner of the icon. A program with several windows shows the most urgent state of them.
-When the tasks do not fit, titles drop to icons first, then the rest go into the zone's **+N** pill; that pill is painted but does not open a drawer for the Tasks widget.
+When the tasks do not fit, titles drop to icons first, then the rest go into a **+N** cell; a click on it lists them.
 
 What the widget does with the mouse, unless the widget binds that button itself (a `left`, `right`, `middle`, `wheel-up` or `wheel-down` key of the widget wins):
 
 | Input | Does |
 |---|---|
 | Left click | Lands on the task's last-used window (its workspace and column) and restores it if minimized. On the focused window: minimizes it. On a pinned program that is not running: launches it. For an unmanaged window: brings it to the front |
-| Hover (after the hover delay) | The panel of live thumbnails of the program's windows; a click on a thumbnail lands on that window. With `open = "click"` the panel opens on a click instead |
-| Middle click | Starts a new instance of the program (nothing for a program with no launchable identity) |
-| Right click | The task menu: close window, close all windows of the program, pin / unpin, move to workspace 1..10 (managed windows only) |
-| Wheel | Lands on the program's next / previous window in last-used order |
-| Drag onto a Workspaces pill | Moves the task's last-used window to that workspace; a thumbnail moves exactly its window. The pill may be on another monitor. Unmanaged windows cannot be dragged |
+| Hover (after the hover delay) | The panel of live thumbnails of the program's windows: a click lands on the window, the cross or a middle click closes it. Under them: the program's own volume and mute, a new window, the pin, close all, and its [tools](#tasks). With `open = "click"` a program with several windows opens it on a click instead |
+| Middle click (`on-middle`) | Starts a new instance of the program (nothing for a program with no launchable identity) |
+| Right click (`on-right`) | The task's [menu](#menus): the program's tools, move to workspace 1..10 (managed windows only), minimize or restore, a new window (also as administrator), pin / unpin, the file's folder, end task, close window, close all windows of the program |
+| Wheel (`on-wheel`) | Lands on the program's next / previous window in last-used order |
+| Drag onto another place of the widget | Pins the program there |
+| Drag onto a Workspaces pill | Moves the task's last-used window to that workspace; a thumbnail moves exactly its window. The pill may be on another monitor. Unmanaged windows cannot be sent there |
 
 The settings window warns beside `hide-taskbar` when it is on and no enabled Tasks widget is placed, and offers **Add Tasks widget**, which puts one in the centre zone of the bottom edge (turning the edge into a band if it is off).
 
@@ -216,6 +248,9 @@ A drawer that opens on hover (`dashboard`, `osd`, `utilities`) opens only when t
 | `<drawer>-trigger-area` | `[offset, length]` | For `area`: logical px from the edge's start (left on top and bottom, top on left and right). Default `[0, 0]` |
 | `<drawer>-hover-delay` | 0 to 5000 (ms) | This drawer's own delay. Absent: the shell's |
 | `hover-delay` (in `[shell]`) | 0 to 5000 (ms), default 150 | Wait before a hover drawer or a hover widget panel opens |
+| `hover-grace` (in `[shell]`) | 0 to 5000 (ms), default 300 | How long what the pointer opened stays when the pointer has left it |
+
+What the pointer opened does not go while the pointer comes nearer to it, crosses the strip between it and its band, holds one of its sliders, or is on a menu of one of its things. A click on the widget keeps the panel open until the next click on it or outside. Four times the grace holds once something in it was pressed.
 
 ```toml
 [shell]
@@ -226,6 +261,51 @@ dashboard-hover-delay = 0
 ```
 
 An old file without trigger keys reads as `span`; nothing is written until you change it.
+
+## Quick settings
+
+A click on a tile is its switch; the small arrow at its end opens a page under the tiles.
+
+| Page | What it does |
+|---|---|
+| The output's row | Choose where the sound goes; the volume and mute of every program with a sound |
+| Wi-Fi | The networks in range: join a saved or an open one, type the password of a new one, leave the one you are on. With Windows' location off: the saved ones, and a button to Windows' own list |
+| Bluetooth | The devices in range, looked for while the page is open: press one to pair with it. Connect or let go a paired headset or speaker |
+| Night light, Do not disturb | When they go on by themselves |
+| Power plan | The power mode now, at the plug, on the battery and while a program runs; the plan |
+
+The pencil in the corner chooses the tiles, in the order they are switched on. In the file: `quick-tiles` in `[shell]`, a list of `wifi`, `bluetooth`, `night-light`, `dnd`, `power`, `keep-awake`, `game-mode`, `mic`, `screenshot`, `project`, `cast`, `lock`.
+
+**Windows 11 24H2 and later tell no program which networks are in range while location is off** (Settings > Privacy & security > Location). The page says so; joining a saved network works all the same.
+
+**Pausing, skipping and seeking go through Windows' media service** (`NPSMSvc`), which some clean-up tools switch off. The panel says so and has a button that switches it on, as administrator, after Windows has asked. Without it only the volume can be worked.
+
+A password goes to Windows, which keeps it as it keeps every network's; NiriWin writes it nowhere. A network that does not let us in is forgotten again.
+
+The other panels: the **system monitor** has a graph and the busiest programs (press one twice to end it), the **calendar** a timer, **media** a line to press or drag for another place in the track, the volume of the program that plays and of everything, **power** shut down and hibernate.
+
+## Menus
+
+Every menu of the shell is drawn by the skin that is on: a task's, the list behind **+N**, NiriWin's own in the tray, and the menus of other programs' tray icons. They open off the band they were asked on.
+
+- **On a band, or a widget with no menu of its own**, a right click opens the desk's menu: volume, brightness, Do not disturb, Night light, the screen kept on, the skin (the menu changes its clothes where it stands), the overview, the settings. An action bound to the right button of the widget or its [zone](#zone-bindings) wins.
+- **On another program's tray icon** its own menu is read and shown in the skin, whichever button opens it. With `Shift` held the program's own menu opens; so does the menu of a program that draws it itself and cannot be read.
+- Switches, sliders and choices keep the menu open; everything else closes it.
+- Keyboard: arrows, `Enter`, `Home`, `End`, a first letter; left and right move a slider or a choice and open or leave a page; `Esc` goes back a page, then closes. The wheel over a slider moves it.
+
+## What goes by itself
+
+Keys of `[shell]`, also on **Settings > Shell > Behaviour > By itself**.
+
+| Key | Values | Meaning |
+|---|---|---|
+| `night-light-hours` | `""` (default), `sunset`, `22:00-07:00` | When Night light is on. `sunset` goes by the weather's sunset and sunrise, 20:00 to 07:00 without them |
+| `quiet-hours` | the same | When Do not disturb is on |
+| `power-plugged`, `power-battery` | `leave` (default), `efficiency`, `balanced`, `performance` | The power mode at the plug and on the battery |
+| `power-programs` | `["game.exe=performance"]` | The mode while a program runs; of two the higher. When the last one ends the mode is what it was |
+| `program-habits` | `["chat.exe=quiet+hush", "game.exe=focus"]` | How a program is held: `quiet`, `hush`, `focus`, `awake`, `eco`, as the [tools of its task](#tasks) switch them. NiriWin gives everything back when it exits. A mute a person set or took off is left alone |
+
+A switch is thrown when its rule changes its mind and at no other time: what you set by hand in between stays.
 
 ## The builder
 
@@ -264,6 +344,7 @@ These keys sit directly in `[shell]`:
 Each drawer has a switch and an edge: `<drawer> = true` and `<drawer>-edge = "top"`. Switched off, it no longer comes by itself or by a key; a button of the shell that stands for it (a search field, a clock) still opens it.
 Drawers: `dashboard` (top), `launcher` (bottom), `session` (right), `osd` (right), `notifications` (right), `utilities` (bottom); the edge is where it comes out unless the file says.
 A drawer also has a zone on its edge: `<drawer>-zone = "left" | "center" | "right"` (default `center`, so Utilities and Notifications are centred). A drawer a widget opens aligns to that widget instead.
+A drawer holds the same things under every skin: a skin only draws them its own way.
 By default no drawer is fixed: only a `true` in the file (or placing it on the monitor mock in the settings window) turns one on.
 
 The dashboard's own settings:

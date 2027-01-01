@@ -202,8 +202,8 @@ fn only_a_group_of_several_windows_has_a_panel_which_opens_on_hover_by_default()
     use niriwin::model::bar_widgets::{Kind, Open, Panel};
     let (f, e) = world();
     let t = fold(&f, &e, &set(Group::Program, Scope::Monitor), A);
-    assert_eq!(t[0].panel_key(), Some(3));
-    assert_eq!(t[1].panel_key(), None);
+    assert_eq!(t[0].panel_key(niriwin::model::tasks::Preview::Groups), Some(3));
+    assert_eq!(t[1].panel_key(niriwin::model::tasks::Preview::Groups), None);
     assert_eq!(Kind::Tasks.default_open(), Open::Hover);
     assert!(Kind::Tasks.panel().is_some());
     let a = Panel::Group(3).popout_item();

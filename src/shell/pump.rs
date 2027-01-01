@@ -38,7 +38,7 @@ use crate::model::keytip;
 use crate::model::chord_sheet::{Machine as SheetMachine, Out as SheetOut};
 use crate::model::settings;
 use crate::shell::{
-    bar, carry, chord_sheet, clipboard, config_io, config_ui, curtain, desktop, icon_font, keyboard, keytips, levels, lifecycle, log, monitors, motion,
+    bar, carry, chord_sheet, clipboard, config_io, config_ui, curtain, desktop, icon_font, keyboard, keytips, levels, lifecycle, log, monitors, motion, rustauncher,
     mouse, observe, overview_ui, picker, picture, place, seam, shelf_panel, tab_strip, tray, ui_thread, win, zorder,
 };
 
@@ -394,6 +394,7 @@ impl Pump {
                     self.log.line(&format!("pointer {input:?} (missed by the hook)"));
                     self.dispatch(DomainEvent::Pointer { input, at_ms: now });
                 }
+                rustauncher::tell_look();
                 self.dispatch(DomainEvent::Tick { at_ms: now })
             }
             // The carried column's row, one frame further along. Its own event, because
@@ -462,7 +463,7 @@ impl Pump {
                 // more reach the model than a hook's callback may, so what they caught
                 // waited in a queue; each turns it into overlay events and decides
                 // nothing - not even whether a press that travelled is a drag.
-                for surface in [overview_ui::pump(now), tab_strip::pump(now), bar::pump(now), crate::shell::frame::pump(now), shelf_panel::pump(now), carry::pump(now), clipboard::pump(now)] {
+                for surface in [overview_ui::pump(now), tab_strip::pump(now), bar::pump(now), crate::shell::frame::pump(now), shelf_panel::pump(now), carry::pump(now), clipboard::pump(now), rustauncher::pump(now)] {
                     for event in surface {
                         self.dispatch(event);
                     }
@@ -530,6 +531,7 @@ impl Pump {
                     // Reality authors who holds the foreground; the model authors what
                     // "the column to the left" is counted from.
                     EVENT_SYSTEM_FOREGROUND => {
+                        crate::shell::automation::front_changed();
                         let seen = self.observed(hwnd, now);
                         // **A stale activation is not followed.** Minimizing the focused
                         // window makes Windows activate its z-order pick while the model
@@ -731,7 +733,7 @@ impl Pump {
                 overview_ui::load_wallpaper(picture);
             }
             if palette {
-                palette_from_wallpaper();
+                palette_from_wallpaper(configurator::Intent::FollowPalette);
             }
             if accent {
                 bar_accent_from_wallpaper();
@@ -792,7 +794,7 @@ impl Pump {
             // Decoded off this thread: a 4K picture would stall input for a beat.
             configurator::Act::ReadWallpaper => {
                 self.log.line("config: palette from wallpaper");
-                std::thread::spawn(palette_from_wallpaper);
+                std::thread::spawn(|| palette_from_wallpaper(configurator::Intent::ApplyPalette));
             }
             configurator::Act::SetAutostart(on) => {
                 let ok = tray::set_autostart(on);
@@ -1552,6 +1554,7 @@ impl Pump {
                 }
             }
             PlacementIntent::ClipboardKept(paths) => picture::sweep(&paths),
+            PlacementIntent::Lender { id, forget } => rustauncher::ask(id, forget),
             // The floating layer's place in the stack. The list never holds a foreign
             // topmost window: the model keeps those out, because the bit is not ours.
             PlacementIntent::FloatingLayer {
@@ -1910,9 +1913,9 @@ fn bar_accent_from_wallpaper() {
 }
 
 /// The palette the desktop picture makes, posted to the configurator's queue - any thread.
-fn palette_from_wallpaper() {
+fn palette_from_wallpaper(say: fn(crate::model::config::Palette) -> configurator::Intent) {
     let palette = settings::palette_from_pixels(&config_ui::wallpaper_pixels());
-    config_ui::post(configurator::Intent::ApplyPalette(palette));
+    config_ui::post(say(palette));
 }
 
 #[cfg(test)]

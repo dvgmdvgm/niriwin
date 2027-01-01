@@ -14,7 +14,7 @@ import {
     Theme, Type, Glyph, Keyboard, Button, IconButton, Switch, Slider, CheckBox, Segmented, Dropdown, Field, Chips,
     ChipData, ChipPress, RowLabel, Card, SideMenu, ScrollBar, BottomStrip,
     PresetData, PresetRow, MotionDemo, WorkspaceData, ColumnData, RecordPress, RecordRow,
-    SwatchData, ColourData, SwatchRow, KnobData, KnobRow, RailItem, RailList, CornerEffectTile, FieldBadge, FieldKind, BranchIcon,
+    SwatchData, ColourData, SwatchRow, KnobData, KnobRow, WordData, RailItem, RailList, CornerEffectTile, FieldBadge, FieldKind, BranchIcon,
 } from "components.slint";
 import { OverviewZoomPreview } from "overview_zoom_preview.slint";
 import { HoldRing } from "hold_ring.slint";
@@ -703,7 +703,7 @@ component SettingsPage inherits Rectangle {
 
 export {
     Theme, Keyboard, ChipData, ChipPress, PresetData, WorkspaceData, ColumnData, RecordPress, SwatchData,
-    ColourData, KnobData, RailItem,
+    ColourData, KnobData, WordData, RailItem,
     TokenData, WidgetData, ChipRect, EdgeData, ZoneRow, DrawerData, LibraryData, SkinData,
 }
 
@@ -1093,6 +1093,7 @@ export component ConfigWindow inherits Window {
     in property <image> shell-mock;
     // The shell-wide hover delay in ms.
     in property <string> shell-hover-delay;
+    in property <string> shell-hover-grace;
     // The monitor the mock stands for (logical px) and the width it is shown at.
     in property <int> shell-monitor-w: 1920;
     in property <int> shell-monitor-h: 1080;
@@ -1136,6 +1137,7 @@ export component ConfigWindow inherits Window {
     pure function knob-value(k: [KnobData], i: int, d: float) -> float { i >= 0 && i < k.length ? k[i].value : d }
     pure function token-value(i: int, d: float) -> float { i >= 0 && i < root.bar-tokens.length ? root.bar-tokens[i].value : d }
     in-out property <[KnobData]> behaviour-knobs;
+    in-out property <[WordData]> word-knobs;
     in property <int> frame-units;
     in property <int> frame-skin;
     in property <[SkinData]> skins;
@@ -3264,11 +3266,45 @@ export component ConfigWindow inherits Window {
                                 }
                             }
                         }
+                        HorizontalLayout {
+                            spacing: 24px;
+                            RowLabel { label: "Hover grace"; note: "How long, in ms, what the pointer opened stays when the pointer has left it. It never goes while the pointer is on its way there."; }
+                            VerticalLayout {
+                                alignment: center;
+                                Field {
+                                    label: "Hover grace"; note: "How long, in ms, what the pointer opened stays when the pointer has left it. It never goes while the pointer is on its way there.";
+                                    value: root.shell-hover-grace; unit: "ms"; field-width: 96px;
+                                    committed(v) => { root.typed("shell.hover-grace", v); }
+                                }
+                            }
+                        }
                         for k[i] in root.behaviour-knobs: KnobRow {
                             knob <=> k;
                             add-tasks => { root.tasks-add(); }
                             slid(key, v) => { root.slid(key, v); }
                             switched(key, on) => { root.switched(key, on); }
+                        }
+                    }
+                    if root.shell-part == 2: Card {
+                        title: "By itself";
+                        for w in root.word-knobs: VerticalLayout {
+                            spacing: 8px;
+                            RowLabel { label: w.label; note: w.note; }
+                            if w.options.length > 0: Segmented {
+                                label: w.label;
+                                note: w.note;
+                                options: w.options;
+                                current: w.current;
+                                chosen(i) => { root.chosen(w.key, i); }
+                                named(n) => { root.named(w.key, n); }
+                            }
+                            if w.options.length == 0: Field {
+                                label: w.label;
+                                note: w.note;
+                                value: w.value;
+                                field-width: 420px;
+                                committed(v) => { root.typed(w.key, v); }
+                            }
                         }
                     }
 

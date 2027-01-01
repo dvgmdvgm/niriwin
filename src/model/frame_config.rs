@@ -44,13 +44,15 @@
 
 use toml_edit::Item;
 
+use crate::model::automation;
 use crate::model::skin::Skin;
 use crate::model::tray_place::{self, Tray};
 
 /// The `[frame]` keys that are the shell's own and keep their name under `[shell]`.
-pub const SHELL_WIDE: [&str; 13] = [
+pub const SHELL_WIDE: [&str; 20] = [
     "skin", "rounding", "smoothing", "scale", "win-opens-launcher", "dangerous-actions", "hide-taskbar", "brightness-schedule",
-    "brightness-auto", "tray-pinned", "tray-hidden", "tray-order", "step",
+    "brightness-auto", "tray-pinned", "tray-hidden", "tray-order", "step", "night-light-hours", "quiet-hours", "power-plugged",
+    "power-battery", "power-programs", "program-habits", "quick-tiles",
 ];
 
 /// The Frame look's keys, retired with it: read silently (any value), never kept, never written.
@@ -115,6 +117,10 @@ pub struct FrameConfig {
     /// ([`crate::model::brightness`]; written by its own window, not the settings table).
     pub brightness_schedule: [u32; crate::model::brightness::PERIODS],
     pub brightness_auto: bool,
+    /// What is switched by itself.
+    pub rules: crate::model::automation::Rules,
+    /// The tiles of quick settings, in order ([`crate::model::tiles`]); `None`: the shell's own.
+    pub tiles: Option<Vec<String>>,
     /// Which tray icons the bar shows.
     pub tray: Tray,
 }
@@ -143,6 +149,8 @@ impl Default for FrameConfig {
             units: UNITS[0].to_string(),
             brightness_schedule: crate::model::brightness::DEFAULT_SCHEDULE,
             brightness_auto: false,
+            rules: Default::default(),
+            tiles: None,
             tray: Tray::default(),
         }
     }
@@ -203,6 +211,13 @@ impl FrameConfig {
                 .map(|u| self.units = u.to_string()),
             "brightness-schedule" => crate::model::brightness::parse(value).map(|s| self.brightness_schedule = s),
             "brightness-auto" => value.as_bool().map(|b| self.brightness_auto = b),
+            "night-light-hours" => text.and_then(automation::Hours::parse).map(|h| self.rules.night = h),
+            "quiet-hours" => text.and_then(automation::Hours::parse).map(|h| self.rules.quiet = h),
+            "power-plugged" => text.and_then(automation::mode).map(|m| self.rules.plugged = m),
+            "power-battery" => text.and_then(automation::mode).map(|m| self.rules.battery = m),
+            "power-programs" => names().map(|n| self.rules.programs = automation::read_programs(n.iter().map(String::as_str))),
+            "program-habits" => names().map(|n| self.rules.habits = automation::read_habits(n.iter().map(String::as_str))),
+            "quick-tiles" => names().map(|n| self.tiles = Some(crate::model::tiles::known(n))),
             "tray-mode" => text.and_then(tray_place::Mode::parse).map(|m| self.tray.mode = m),
             "tray-pinned" => names().map(|n| self.tray.pinned = n),
             "tray-hidden" => names().map(|n| self.tray.hidden = n),

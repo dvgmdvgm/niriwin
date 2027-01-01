@@ -13,16 +13,16 @@ use windows::Win32::Graphics::Gdi::{
     TextOutW, HDC, HGDIOBJ, LOGFONTW, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    HTTRANSPARENT, HWND_TOPMOST, LWA_COLORKEY, MA_NOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_SHOWNOACTIVATE,
+    SWP_SHOWWINDOW,
+    DefWindowProcW, DestroyWindow, SetLayeredWindowAttributes,
+    HTTRANSPARENT, LWA_COLORKEY, MA_NOACTIVATE, SWP_ASYNCWINDOWPOS,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT,
 };
 
 use crate::model::chord_sheet::Sheet;
 use crate::model::config::{mix, Palette};
 use crate::model::geom::Rect;
-use crate::shell::overlay;
+use crate::shell::{overlay, zorder};
 
 const CLASS: windows::core::PCWSTR = w!("NiriWinChordSheet");
 
@@ -69,8 +69,7 @@ pub fn show(sheet: &Sheet, monitor: Rect, palette: &Palette) {
     };
     unsafe {
         let _ = SetLayeredWindowAttributes(h, COLORREF(KEY), 0, LWA_COLORKEY);
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), at.0, at.1, at.2, at.3, SWP_NOACTIVATE);
-        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        zorder::put(h, zorder::Tier::Sheet, Some(at), SWP_SHOWWINDOW);
     }
     *lock(&WINDOW) = Some((h.0 as isize, monitor));
 }
@@ -80,9 +79,7 @@ pub fn show(sheet: &Sheet, monitor: Rect, palette: &Palette) {
 /// thread, and a send to the pump's window from there could wait on the pump.
 pub fn lift() {
     if let Some((h, _)) = *lock(&WINDOW) {
-        let _ = unsafe {
-            SetWindowPos(HWND(h as *mut _), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
-        };
+        zorder::put(HWND(h as *mut _), zorder::Tier::Sheet, None, SWP_ASYNCWINDOWPOS);
     }
 }
 

@@ -2341,3 +2341,29 @@ fn a_title_exception_latches_while_its_untitled_parent_stays_live() {
     assert_eq!(out.floating, Some(false), "parent live");
     assert_eq!(out.titled.floating, Some(true), "exception latched");
 }
+
+/// The workspace is switched away before the window took the rule's size: parked by that
+/// smaller size, the rest of it stood on the desktop.
+#[test]
+fn a_float_a_rule_makes_smaller_parks_off_the_desktop_at_its_own_size() {
+    let mut b = Bench::pair();
+    b.configure(
+        r#"
+        [[window-rule]]
+        floating = true
+        floating-size = "300x200"
+        match = { class-equals = "MediaPlayerPip" }
+        "#,
+    );
+    b.observe_on(1, pip_pos(), MON);
+    let out = b.verb(Action::FocusWorkspace(1));
+    let target = out.iter().rev().find_map(|i| match i {
+        PlacementIntent::Batch(batch) => batch.entries().iter().find(|e| e.id == WindowId(1)).map(|e| e.target),
+        _ => None,
+    });
+    let Some(Target::MoveOnly { x, y }) = target else {
+        panic!("a float of a hidden workspace must be parked, got {target:?}");
+    };
+    let r = Rect::new(x, y, observed().w, observed().h);
+    assert!(!r.intersects(&BOTH), "parked at {r:?}, on {BOTH:?}");
+}

@@ -2166,3 +2166,103 @@ fn a_click_on_a_task_lands_on_its_window_on_another_workspace() {
     assert_eq!(b.bars[&MON].tasks.current, vec![(MON, 0)], "{out:?}");
     assert_eq!(b.bars[&MON].tasks.focused, Some(WindowId(1)));
 }
+
+/// The rectangle the model asks a window back at, if it asks.
+fn asked_back(out: &[PlacementIntent], id: u64) -> Option<Rect> {
+    out.iter().find_map(|i| match i {
+        PlacementIntent::PlacementRestore { id: w, rect } if w.0 == id => Some(*rect),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_click_on_the_task_of_a_minimized_window_alone_in_its_column_brings_it_back() {
+    let mut b = Bench::new();
+    b.born(1, EDITOR, 0.0, 1);
+    b.born(2, TERM, 500.0, 2);
+    b.focus(2, 3);
+    b.settle(10);
+    b.feed(DomainEvent::MinimizedChanged { id: WindowId(2), minimized: true, at_ms: 20 });
+    let out = b.spot(BarSpot::Window(WindowId(2)), 40);
+    let r = asked_back(&out, 2).unwrap_or_else(|| panic!("nothing asked the window back: {out:?}"));
+    assert!(r.w > 0.0 && r.h > 0.0, "{r:?}");
+    assert_eq!(b.bars[&MON].tasks.focused, Some(WindowId(2)));
+}
+
+#[test]
+fn a_click_on_the_task_of_the_only_window_brings_it_back_from_another_workspace() {
+    let mut b = Bench::new();
+    b.born(1, EDITOR, 0.0, 1);
+    b.focus(1, 2);
+    b.settle(10);
+    b.feed(DomainEvent::MinimizedChanged { id: WindowId(1), minimized: true, at_ms: 20 });
+    let out = b.layout.switch_workspace(MON, true, 30);
+    b.absorb(&out);
+    let out = b.spot(BarSpot::Window(WindowId(1)), 40);
+    assert!(asked_back(&out, 1).is_some(), "{out:?}");
+}
+
+#[test]
+fn a_click_on_the_task_of_a_minimized_floating_window_brings_it_back() {
+    let mut b = Bench::new();
+    b.born(1, EDITOR, 0.0, 1);
+    b.focus(1, 2);
+    b.settle(10);
+    b.press(Action::ToggleWindowFloating, 12);
+    b.feed(DomainEvent::MinimizedChanged { id: WindowId(1), minimized: true, at_ms: 20 });
+    let out = b.spot(BarSpot::Window(WindowId(1)), 40);
+    assert!(asked_back(&out, 1).is_some(), "{out:?}");
+}
+
+// -------------------------------------------------------------------------------------
+// The launcher's history in place of ours (ADR 0028)
+// -------------------------------------------------------------------------------------
+
+use niriwin::model::lent::LENT;
+
+/// The launcher's history as the shell hands it over: `n` its id there, `lead` of them newer than its coming.
+fn lent(b: &mut Bench, items: &[(u64, &str)], lead: usize) -> Vec<PlacementIntent> {
+    let items = items.iter().map(|(n, t)| niriwin::model::events::ShelfItem { id: n | LENT, load: text(t) }).collect();
+    b.feed(DomainEvent::ClipboardLent { lent: Some((items, lead)), at_ms: 60 })
+}
+
+fn names(p: &ShelfPanel) -> Vec<&str> {
+    p.clipboard.iter().map(|c| c.name.as_str()).collect()
+}
+
+#[test]
+fn the_launchers_history_takes_the_place_of_ours_and_loses_nothing_on_either_way() {
+    let mut b = shelved(vec![]);
+    history(&mut b, 25);
+    copied(&mut b, text("shared"));
+    copied(&mut b, text("while away"));
+    lent(&mut b, &[(3, "three"), (2, "shared"), (1, "one")], 0);
+    let list = clip_open(&mut b);
+    assert_eq!(names(&list), ["while away", "three", "shared", "one"], "ours that it lacks are the newest there are");
+    let list = list_of(&lent(&mut b, &[(4, "new"), (3, "three"), (2, "shared"), (1, "one")], 1)).unwrap().expect("open");
+    assert_eq!(names(&list), ["new", "while away", "three", "shared", "one"], "what is copied from now on comes before them");
+    assert!(lent(&mut b, &[(4, "new"), (3, "three"), (2, "shared"), (1, "one")], 1).is_empty(), "read again, nothing new");
+    assert!(b.feed(DomainEvent::ClipboardLent { lent: None, at_ms: 70 }).is_empty(), "it went: what was shown stays");
+    let list = list_of(&copied(&mut b, text("after"))).unwrap().expect("open");
+    assert_eq!(names(&list), ["after", "new", "while away", "three", "shared", "one"]);
+}
+
+#[test]
+fn a_lent_entry_thrown_away_or_used_here_is_so_there_too() {
+    let mut b = shelved(vec![]);
+    history(&mut b, 25);
+    lent(&mut b, &[(3, "three"), (2, "two")], 0);
+    clip_open(&mut b);
+    let out = click(&mut b, OverlaySurface::Shelf(ShelfSpot::Card(2 | LENT)));
+    assert!(out.iter().any(|i| matches!(i, PlacementIntent::PutOnClipboard(l) if *l == text("two"))));
+    assert!(out.iter().any(|i| matches!(i, PlacementIntent::Lender { id: 2, forget: false })), "{out:?}");
+    let out = click(&mut b, OverlaySurface::Shelf(ShelfSpot::Remove(3 | LENT)));
+    assert!(out.iter().any(|i| matches!(i, PlacementIntent::Lender { id: 3, forget: true })), "{out:?}");
+    assert_eq!(names(&list_of(&out).unwrap().expect("open")), ["two"]);
+}
+
+#[test]
+fn with_history_off_nothing_is_lent() {
+    let mut b = shelved(vec![]);
+    assert!(lent(&mut b, &[(1, "one")], 0).is_empty());
+}

@@ -147,6 +147,8 @@ pub enum Intent {
     /// A palette made from the wallpaper ([`settings::palette_from_pixels`]), handed in by
     /// the pump and written like a palette tile, Revert included.
     ApplyPalette(Palette),
+    /// The palette of a wallpaper being followed: nobody pressed anything, so it is no draft.
+    FollowPalette(Palette),
     /// The pointer is on a tile (`Some`) or on none (`None`). Every axis previews on the
     /// real windows (story 30); nothing is counted.
     PreviewPreset(Option<(PresetAxis, usize)>),
@@ -356,6 +358,15 @@ impl Session {
                 Effect { changed: self.write_axis(cfg, *axis, &next), ..Effect::default() }
             }
             Intent::FromWallpaper => act(Act::ReadWallpaper),
+            // Noted as an edit, it would leave the session a draft and no `Keep` would be saved.
+            Intent::FollowPalette(palette) => {
+                let changed = std::mem::replace(&mut cfg.palette, *palette) != *palette;
+                // Following switched on in the window and not saved yet: Cancel still has the old colours.
+                if self.saved.follow_wallpaper {
+                    self.saved.palette = *palette;
+                }
+                Effect { changed, ..Effect::default() }
+            }
             Intent::ApplyPalette(palette) => {
                 let mut next = cfg.clone();
                 self.undo.press_palette(*palette, &mut next);

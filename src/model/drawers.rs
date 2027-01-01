@@ -113,6 +113,42 @@ struct Band {
 const EDGE_DEEP: f32 = 2.0;
 const EDGE_ENDS: f32 = 8.0;
 
+/// **The pointer has left something it had opened** ([`Drawers::left`]): since when it neither is on it nor
+/// comes nearer, and how near it has come, px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Leaving {
+    since: f64,
+    near: f32,
+}
+
+/// Which hover-opened thing a [`Leaving`] is of: a drawer of its edge, or the panel of a widget.
+const PANEL: usize = 3;
+
+/// How long the pointer rests on another part of a widget before its panel shows that one instead, ms: on the
+/// way up to a thumbnail it brushes past its neighbours.
+const SWITCH_MS: f64 = 130.0;
+
+/// A hand that pressed something in there is at work: it may wander off this many times as long.
+const AT_WORK: f64 = 4.0;
+
+/// How far `p` is from `b`, 0 inside it.
+fn distance(b: &Box2, (x, y): (f32, f32)) -> f32 {
+    (b.l - x).max(x - b.r).max(0.0).hypot((b.t - y).max(y - b.b).max(0.0))
+}
+
+/// **A drawer's ground**: `b` with its `slack`, and the strip between it and its edge. A panel may stand off
+/// its band; what the pointer crosses on the way there belongs to it.
+fn ground(b: &Box2, hole: &Box2, side: Side, slack: f32) -> Box2 {
+    let mut g = b.grow(slack);
+    match side {
+        Side::Top => g.t = g.t.min(hole.t),
+        Side::Bottom => g.b = g.b.max(hole.b),
+        Side::Left => g.l = g.l.min(hole.l),
+        Side::Right => g.r = g.r.max(hole.r),
+    }
+    g
+}
+
 /// Where the pointer must be for each hover rule, in device pixels. The painter fills it
 /// from the drawers' real sizes every frame they change.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,6 +161,8 @@ pub struct Zones {
     pub osd: Box2,
     /// The utilities drawer's rectangle when out.
     pub utilities: Box2,
+    /// Where the drawer of a widget's panel rests; empty until it was painted once.
+    pub widget: Box2,
     /// `border.rounding`: hover tests widen a drawer by this on each side.
     pub slack: f32,
 }
@@ -162,6 +200,17 @@ pub struct Drawers {
     /// Where along its edge each hover drawer opens, device px ([`Drawers::set_triggers`]);
     /// `None`: anywhere.
     ranges: [Option<(f32, f32)>; 16],
+    /// ms a drawer the pointer opened outlives the pointer's leaving it ([`Drawers::left`]).
+    pub grace: f64,
+    /// Nothing the pointer opened goes: a slider is held, a menu of one of its things is up.
+    pub held: bool,
+    /// Something in what the pointer opened was pressed.
+    at_work: bool,
+    /// A drawer has come out since the shell last looked: its windows go over whatever else is always on top.
+    pub came: bool,
+    leaving: [Option<Leaving>; 4],
+    /// The widget (and the part of it, 0: all) whose panel a press just sent away, the pointer still on it: it does not come again by itself.
+    quiet: Option<(Side, usize, u64)>,
     wait: Option<Wait>,
     /// The drawers past the popout, in [`KINDS`] order.
     more: [Drawer; 10],
@@ -178,6 +227,8 @@ enum Waiter {
     Drawer(Kind),
     /// A hover widget's panel: its edge and place in the edge's list.
     Panel(Side, usize),
+    /// Another part of the widget whose panel is out.
+    Part(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +261,12 @@ impl Drawers {
             triggers: [Trigger::Span; 16],
             areas: [(0.0, 0.0); 16],
             ranges: [None; 16],
+            grace: 0.0,
+            held: false,
+            at_work: false,
+            came: false,
+            leaving: [None; 4],
+            quiet: None,
             wait: None,
             more: [d; 10],
             bands: [Band { hides: false, shown: Anim::new(1.0, M_DEFAULT_SPATIAL).with_scale(anim_scale), wait: None }; 4],
@@ -353,6 +410,10 @@ impl Drawers {
             }
         }
         let out = self.motions.map_or(M_DEFAULT_SPATIAL, |m| m.0);
+        if k != Kind::Osd {
+            self.at_work = false;
+        }
+        self.came |= !self.get(k).is_open();
         let d = self.get_mut(k);
         d.why = Some(why);
         d.shown.go_with(1.0, out, now);
@@ -425,9 +486,72 @@ impl Drawers {
         }
     }
 
+    /// **The panel that is out may show another part** (`None`: the pointer is on none, or on its own).
+    pub fn part_ready(&mut self, part: Option<u64>, now: f64) -> bool {
+        match part {
+            Some(p) => self.held(Waiter::Part(p), SWITCH_MS.min(self.grace), now),
+            None => {
+                self.cancel(|w| matches!(w, Waiter::Part(_)));
+                false
+            }
+        }
+    }
+
+    /// The panel of what the pointer is `on` was sent away by a press on it.
+    pub fn hush(&mut self, on: (Side, usize, u64)) {
+        self.quiet = Some(on);
+    }
+
+    /// Whether the panel of what the pointer is `on` now was sent away by a press, the pointer not having left
+    /// it since.
+    pub fn hushed(&mut self, on: Option<(Side, usize, u64)>) -> bool {
+        if self.quiet != on {
+            self.quiet = None;
+        }
+        self.quiet.is_some()
+    }
+
+    /// Something the pointer opened was pressed in.
+    pub fn pressed(&mut self) {
+        self.at_work = true;
+    }
+
+    /// **Whether what the pointer opened goes**, the pointer at `at` and off it: not while it is `held`, not
+    /// while the pointer comes nearer to `body`, and then not for [`Drawers::grace`] ms.
+    fn left(&mut self, i: usize, on: bool, at: Option<(f32, f32)>, body: &Box2, now: f64) -> bool {
+        if on {
+            self.leaving[i] = None;
+            return false;
+        }
+        let far = at.map_or(f32::INFINITY, |p| distance(body, p));
+        if self.held {
+            // Watched all the same: let go of with the pointer elsewhere, nothing else would say so.
+            self.leaving[i] = Some(Leaving { since: now, near: far });
+            return false;
+        }
+        let l = self.leaving[i].get_or_insert(Leaving { since: now, near: far });
+        if far < l.near - 1.0 {
+            *l = Leaving { since: now, near: far };
+        }
+        let gone = now - l.since >= self.grace * if self.at_work { AT_WORK } else { 1.0 };
+        if gone {
+            self.leaving[i] = None;
+            self.at_work = false;
+        }
+        gone
+    }
+
+    /// **Whether a widget's panel the pointer opened goes**: the pointer at `at`, `on` its widget or its drawer or
+    /// on neither. The drawer rests at `z.widget` on `side`, painted there yet or on its way.
+    pub fn panel_left(&mut self, on: bool, side: Side, at: Option<(f32, f32)>, z: &Zones, now: f64) -> bool {
+        let fresh = z.widget.is_empty() && self.grace > 0.0;
+        let on = on || fresh || at.is_some_and(|(x, y)| ground(&z.widget, &z.hole, side, z.slack).contains(x, y));
+        self.left(PANEL, on, at, &z.widget, now)
+    }
+
     /// Whether a panel's wait has run out: the shell asks [`panel_ready`](Self::panel_ready) again.
     pub fn panel_due(&self, now: f64) -> bool {
-        self.wait.is_some_and(|w| matches!(w.who, Waiter::Panel(..)) && now >= w.since + w.delay)
+        self.wait.is_some_and(|w| matches!(w.who, Waiter::Panel(..) | Waiter::Part(_)) && now >= w.since + w.delay)
     }
 
     /// **The trigger ranges, from where the drawers rest** (`z`), the monitor's size and the px
@@ -477,6 +601,7 @@ impl Drawers {
             }
         }
         self.hover_delay = s.hover_delay;
+        self.grace = s.hover_grace;
         self.by_edge = true;
         for (b, e) in self.bands.iter_mut().zip(&s.edges) {
             if b.hides != e.hides() {
@@ -508,6 +633,13 @@ impl Drawers {
     pub fn close(&mut self, k: Kind, now: f64) {
         let own: Motion = if k == Kind::Popout { M_EMPHASIZED } else { M_DEFAULT_SPATIAL };
         let m = self.motions.map_or(own, |m| m.1);
+        // The next one that opens is not left yet.
+        match k {
+            Kind::Dashboard => self.leaving[0] = None,
+            Kind::Osd => self.leaving[1] = None,
+            Kind::Utilities => self.leaving[2] = None,
+            _ => self.leaving[PANEL] = None,
+        }
         let d = self.get_mut(k);
         d.why = None;
         d.shown.go_with(0.0, m, now);
@@ -557,37 +689,47 @@ impl Drawers {
     /// **The pointer moved** to (`x`, `y`), or left the monitor (`None`). Applies the hover
     /// rules: open on entering a drawer's edge zone, close a hovered drawer on leaving it.
     pub fn pointer(&mut self, at: Option<(f32, f32)>, z: &Zones, now: f64) {
-        let inside = |b: &Box2, slack: f32| at.is_some_and(|(x, y)| b.grow(slack).contains(x, y));
+        let edges = self.edges;
+        let inside = |k: Kind, b: &Box2| at.is_some_and(|(x, y)| ground(b, &z.hole, edges[index(k)], z.slack).contains(x, y));
         // Dashboard: the top band above it (and the drawer itself once out).
         let over_dash_edge = !self.hovers_by_edge(Kind::Dashboard) && at.is_some_and(|(x, y)| {
             y < z.hole.t.max(2.0) && x >= z.dashboard.l - z.slack && x < z.dashboard.r + z.slack
         });
-        let over_dash = over_dash_edge || (self.dashboard.shown.target() > 0.0 && inside(&z.dashboard, z.slack)) || self.on_edge(Kind::Dashboard);
-        self.hover_rule(Kind::Dashboard, over_dash_edge, over_dash, now);
+        let over_dash = over_dash_edge || (self.dashboard.shown.target() > 0.0 && inside(Kind::Dashboard, &z.dashboard)) || self.on_edge(Kind::Dashboard);
+        self.hover_rule(Kind::Dashboard, over_dash_edge, over_dash, at, &z.dashboard, now);
         // OSD: the right band within its height.
         let over_osd_edge = !self.hovers_by_edge(Kind::Osd) && at.is_some_and(|(x, y)| x >= z.hole.r && y >= z.osd.t - z.slack && y < z.osd.b + z.slack);
-        let over_osd = over_osd_edge || (self.osd.shown.target() > 0.0 && inside(&z.osd, z.slack)) || self.on_edge(Kind::Osd);
+        let over_osd = over_osd_edge || (self.osd.shown.target() > 0.0 && inside(Kind::Osd, &z.osd)) || self.on_edge(Kind::Osd);
         if !self.utilities.is_open() {
-            self.hover_rule(Kind::Osd, over_osd_edge, over_osd, now);
+            self.hover_rule(Kind::Osd, over_osd_edge, over_osd, at, &z.osd, now);
         }
         // Utilities: the bottom band near the bottom-right corner.
         let over_util_edge = !self.hovers_by_edge(Kind::Utilities) && at.is_some_and(|(x, y)| y >= z.hole.b - z.slack && x >= z.utilities.l - z.slack && x >= z.hole.r - z.utilities.w() - z.slack);
-        let over_util = over_util_edge || (self.utilities.shown.target() > 0.0 && inside(&z.utilities, z.slack)) || self.on_edge(Kind::Utilities);
-        self.hover_rule(Kind::Utilities, over_util_edge, over_util, now);
+        let over_util = over_util_edge || (self.utilities.shown.target() > 0.0 && inside(Kind::Utilities, &z.utilities)) || self.on_edge(Kind::Utilities);
+        self.hover_rule(Kind::Utilities, over_util_edge, over_util, at, &z.utilities, now);
         // A key-opened drawer the pointer has visited closes when the pointer leaves it.
         if let Some(Why::Asked { visited }) = self.dashboard.why {
             if over_dash && !visited {
                 self.dashboard.why = Some(Why::Asked { visited: true });
-            } else if !over_dash && visited {
+            } else if visited && self.left(0, over_dash, at, &z.dashboard, now) {
                 self.close(Kind::Dashboard, now);
             }
         }
     }
 
-    fn hover_rule(&mut self, k: Kind, edge: bool, over: bool, now: f64) {
+    fn hover_rule(&mut self, k: Kind, edge: bool, over: bool, at: Option<(f32, f32)>, body: &Box2, now: f64) {
+        let i = match k {
+            Kind::Dashboard => 0,
+            Kind::Osd => 1,
+            _ => 2,
+        };
         match self.get(k).why {
             None if edge => self.open(k, Why::Hover, now),
-            Some(Why::Hover) if !over => self.close(k, now),
+            Some(Why::Hover) => {
+                if self.left(i, over, at, body, now) {
+                    self.close(k, now);
+                }
+            }
             Some(Why::Event { .. }) if over => self.get_mut(k).why = Some(Why::Hover),
             _ => {}
         }
@@ -633,6 +775,8 @@ impl Drawers {
     /// or crossing the desktop into it while it still slides, must be seen.
     pub fn watching(&self) -> bool {
         KINDS.iter().any(|k| matches!(self.get(*k).why, Some(Why::Hover)))
+            // A panel its widget's hover opened is only watched while the pointer is off it.
+            || self.leaving[PANEL].is_some()
             || matches!(self.dashboard.why, Some(Why::Asked { visited: true }))
     }
 
@@ -653,6 +797,7 @@ mod tests {
             dashboard: Box2::new(560.0, 32.0, 1410.0, 520.0),
             osd: Box2::new(1840.0, 400.0, 1910.0, 700.0),
             utilities: Box2::new(1480.0, 800.0, 1910.0, 1070.0),
+            widget: Box2::default(),
             slack: 25.0,
         }
     }
@@ -720,6 +865,120 @@ mod tests {
         assert!(d.wants_keyboard());
         d.dismiss(2.0);
         assert!(!d.wants_keyboard());
+    }
+
+    /// The panel of a skin that stands 18 px off its band, 20 px of slack round it: the gap between.
+    fn standing_off() -> Zones {
+        let mut z = zones();
+        z.dashboard = Box2::new(560.0, 80.0, 1410.0, 520.0);
+        z.widget = Box2::new(200.0, 100.0, 500.0, 300.0);
+        z.slack = 4.0;
+        z
+    }
+
+    #[test]
+    fn the_strip_between_a_drawer_and_its_edge_is_the_drawers() {
+        let mut d = Drawers::new(1.0);
+        d.grace = 300.0;
+        let z = standing_off();
+        d.pointer(Some((900.0, 10.0)), &z, 0.0);
+        d.pointer(Some((900.0, 60.0)), &z, 10.0);
+        d.pointer(Some((900.0, 60.0)), &z, 9000.0);
+        assert!(d.dashboard.is_open(), "resting in the gap, it stays");
+    }
+
+    #[test]
+    fn a_drawer_outlives_the_pointer_by_the_grace_and_a_pointer_that_comes_back_keeps_it() {
+        let mut d = Drawers::new(1.0);
+        d.grace = 300.0;
+        let z = zones();
+        d.pointer(Some((900.0, 10.0)), &z, 0.0);
+        d.pointer(Some((900.0, 700.0)), &z, 100.0);
+        d.pointer(None, &z, 390.0);
+        assert!(d.dashboard.is_open() && d.watching());
+        d.pointer(Some((900.0, 300.0)), &z, 395.0);
+        d.pointer(Some((900.0, 700.0)), &z, 1000.0);
+        d.pointer(Some((900.0, 700.0)), &z, 1299.0);
+        assert!(d.dashboard.is_open(), "the count began anew");
+        d.pointer(Some((900.0, 700.0)), &z, 1300.0);
+        assert!(!d.dashboard.is_open());
+    }
+
+    #[test]
+    fn a_slow_hand_on_its_way_to_a_panel_never_loses_it() {
+        let mut d = Drawers::new(1.0);
+        d.grace = 300.0;
+        let mut z = standing_off();
+        // Far to the side of the panel, in the desktop: 4 px every 200 ms, nearer each time.
+        z.widget = Box2::new(200.0, 600.0, 500.0, 800.0);
+        for i in 0..60 {
+            let at = Some((900.0 - 4.0 * i as f32, 400.0));
+            assert!(!d.panel_left(false, Side::Top, at, &z, 200.0 * i as f64), "step {i}");
+        }
+        // It stops: the grace, and away.
+        assert!(!d.panel_left(false, Side::Top, Some((664.0, 400.0)), &z, 12_000.0));
+        assert!(d.watching(), "off its panel it is watched");
+        assert!(d.panel_left(false, Side::Top, Some((664.0, 400.0)), &z, 12_200.0));
+        assert!(!d.watching());
+    }
+
+    #[test]
+    fn a_held_slider_a_menu_or_a_panel_not_painted_yet_lets_nothing_go() {
+        let mut d = Drawers::new(1.0);
+        d.grace = 1.0;
+        let mut z = zones();
+        d.pointer(Some((900.0, 10.0)), &z, 0.0);
+        d.held = true;
+        d.pointer(Some((900.0, 900.0)), &z, 5000.0);
+        assert!(d.dashboard.is_open());
+        d.held = false;
+        d.pointer(Some((900.0, 900.0)), &z, 5001.0);
+        d.pointer(Some((900.0, 900.0)), &z, 5002.0);
+        assert!(!d.dashboard.is_open(), "let go of, it goes");
+        z.widget = Box2::new(200.0, 100.0, 500.0, 300.0);
+        d.held = true;
+        assert!(!d.panel_left(false, Side::Top, Some((900.0, 900.0)), &z, 5500.0));
+        assert!(d.watching(), "a menu closed far from its panel: the pointer is still looked for");
+        d.held = false;
+        assert!(d.panel_left(false, Side::Top, Some((900.0, 900.0)), &z, 5502.0));
+        z.widget = Box2::default();
+        assert!(!d.panel_left(false, Side::Top, Some((900.0, 900.0)), &z, 6000.0), "an empty rest: it has only just been asked for");
+    }
+
+    #[test]
+    fn a_hand_that_pressed_something_may_wander_off_longer() {
+        let mut d = Drawers::new(1.0);
+        d.grace = 300.0;
+        let z = zones();
+        d.pointer(Some((900.0, 10.0)), &z, 0.0);
+        d.pressed();
+        d.pointer(Some((100.0, 900.0)), &z, 1000.0);
+        d.pointer(Some((100.0, 900.0)), &z, 2100.0);
+        assert!(d.dashboard.is_open());
+        d.pointer(Some((100.0, 900.0)), &z, 2200.0);
+        assert!(!d.dashboard.is_open());
+    }
+
+    #[test]
+    fn a_panel_sent_away_by_a_press_waits_for_the_pointer_to_leave_its_widget() {
+        let mut d = Drawers::new(1.0);
+        d.hush((Side::Top, 2, 7));
+        assert!(d.hushed(Some((Side::Top, 2, 7))) && d.hushed(Some((Side::Top, 2, 7))));
+        assert!(!d.hushed(Some((Side::Top, 2, 8))), "another task of the same widget");
+        assert!(!d.hushed(Some((Side::Top, 2, 7))), "it was left");
+        d.hush((Side::Top, 2, 0));
+        assert!(!d.hushed(None) && !d.hushed(Some((Side::Top, 2, 0))));
+    }
+
+    #[test]
+    fn passing_over_a_neighbour_does_not_change_what_a_panel_shows() {
+        let mut d = Drawers::new(1.0);
+        d.grace = 300.0;
+        assert!(!d.part_ready(Some(7), 0.0));
+        assert!(!d.part_ready(Some(8), 100.0), "another neighbour: its own wait");
+        assert!(!d.part_ready(None, 150.0));
+        assert!(!d.part_ready(Some(8), 160.0) && !d.panel_due(280.0));
+        assert!(d.panel_due(290.0) && d.part_ready(Some(8), 290.0));
     }
 
     #[test]

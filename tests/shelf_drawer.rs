@@ -266,12 +266,44 @@ fn columns_wider_than_the_drawer_scroll_sideways_and_the_last_one_becomes_reacha
     assert!(p.max_hscroll > 0.0, "the columns overflow");
     assert!(p.items.iter().any(|i| matches!(i.draw, shelf_ui::Draw::HBar { .. })), "a scroll bar says so");
     assert!(media_head(&p).r > p.w - 12.0, "the last column is out of sight at first");
-    shelf_ui::scroll(-120 * 20, true);
+    shelf_ui::scroll(-120 * 20, true, 0.0, 0.0);
     let p = shelf_ui::plan();
     let h = media_head(&p);
     assert!(h.r <= p.w - 12.0 + 0.5 && h.l >= 12.0, "{h:?} in {}", p.w);
-    shelf_ui::scroll(120 * 20, true);
+    shelf_ui::scroll(120 * 20, true, 0.0, 0.0);
     assert!(media_head(&shelf_ui::plan()).r > p.w - 12.0, "and back");
+    shelf_ui::set_work(1920.0, 1080.0);
+}
+
+#[test]
+fn the_wheel_scrolls_only_the_column_under_it_and_stops_at_that_columns_end() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v = view(MonitorId(1));
+    // Work height 600 shows about four rows: both columns overflow, the text one further.
+    v.cards = (0..20).map(|i| card(100 + i, ShelfGroup::Text, &format!("t{i}"), "")).collect();
+    v.cards.extend((0..10).map(|i| card(200 + i, ShelfGroup::Links, &format!("l{i}"), "")));
+    up(v);
+    shelf_ui::set_work(1920.0, 600.0);
+    let cards = |group: ShelfGroup| -> Vec<(String, Box2)> {
+        let of = |i: shelf_ui::Item| matches!(&i.draw, shelf_ui::Draw::Card { card, .. } if card.group == group).then_some((i.name, i.b));
+        shelf_ui::plan().items.into_iter().filter_map(of).collect()
+    };
+    let (text, links) = (cards(ShelfGroup::Text), cards(ShelfGroup::Links));
+    let on = |b: Box2| (b.l + 30.0, b.t + 30.0);
+    let ((tx, ty), (lx, ly)) = (on(text[0].1), on(links[0].1));
+    shelf_ui::scroll(-120, false, lx, ly);
+    assert_eq!(cards(ShelfGroup::Text), text, "the text stays");
+    assert_eq!(cards(ShelfGroup::Links)[0].0, "l1", "a notch is one row");
+    // Far past the end: the shorter column stops on its own last card, and turns back at once.
+    shelf_ui::scroll(-120 * 50, false, lx, ly);
+    let end = cards(ShelfGroup::Links);
+    assert_eq!(end.last().unwrap().0, "l9");
+    assert!(end.len() >= 4, "no empty space under the last card: {end:?}");
+    shelf_ui::scroll(-120 * 2, false, tx, ty);
+    assert_eq!(cards(ShelfGroup::Links), end, "the links stay");
+    assert_eq!(cards(ShelfGroup::Text)[0].0, "t2");
+    shelf_ui::scroll(-120, false, 0.0, 0.0);
+    assert_eq!(cards(ShelfGroup::Links), end, "off the columns the wheel moves none");
     shelf_ui::set_work(1920.0, 1080.0);
 }
 

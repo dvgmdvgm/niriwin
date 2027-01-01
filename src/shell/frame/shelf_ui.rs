@@ -74,8 +74,8 @@ pub struct Plan {
     pub w: f32,
     pub h: f32,
     pub items: Vec<Item>,
-    /// How far the columns scroll.
-    pub max_scroll: f32,
+    /// How far each column scrolls, by its group.
+    pub max_scroll: Scrolls,
     pub max_hscroll: f32,
 }
 
@@ -100,6 +100,9 @@ impl Plan {
         out
     }
 }
+
+/// One number a column, by `ShelfGroup as usize`: each scrolls on its own.
+type Scrolls = [f32; 6];
 
 const COL_W: f32 = 260.0;
 const COL_GAP: f32 = 8.0;
@@ -136,7 +139,7 @@ struct State {
     view: Option<ShelfPanel>,
     open: bool,
     tab: u8,
-    scroll: f32,
+    scroll: Scrolls,
     hscroll: f32,
     /// The monitor's size, logical px: the drawer is never higher than 60 % of it.
     work: (f32, f32),
@@ -152,7 +155,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     view: None,
     open: false,
     tab: 0,
-    scroll: 0.0,
+    scroll: [0.0; 6],
     hscroll: 0.0,
     work: (1920.0, 1080.0),
     flash: None,
@@ -176,7 +179,7 @@ pub fn set_view(view: Option<ShelfPanel>) {
         Some(v) => {
             if !s.open {
                 s.tab = (v.opens_on == OpensOn::Clipboard) as u8;
-                s.scroll = 0.0;
+                s.scroll = [0.0; 6];
                 s.hscroll = 0.0;
                 s.lasso = None;
             }
@@ -248,8 +251,8 @@ fn name_of(c: &ShelfCard) -> String {
     c.name.clone()
 }
 
-fn build(view: Option<&ShelfPanel>, tab: u8, (scroll, hscroll): (f32, f32), work: (f32, f32)) -> Plan {
-    let Some(v) = view else { return Plan { w: 0.0, h: 0.0, items: Vec::new(), max_scroll: 0.0, max_hscroll: 0.0 } };
+fn build(view: Option<&ShelfPanel>, tab: u8, (scroll, hscroll): (Scrolls, f32), work: (f32, f32)) -> Plan {
+    let Some(v) = view else { return Plan { w: 0.0, h: 0.0, items: Vec::new(), max_scroll: [0.0; 6], max_hscroll: 0.0 } };
     let pad = 12.0;
     let clipboard = tab == 1 && !v.clipboard.is_empty();
     let shown = if clipboard { &v.clipboard } else { &v.cards };
@@ -282,8 +285,10 @@ fn build(view: Option<&ShelfPanel>, tab: u8, (scroll, hscroll): (f32, f32), work
     let list_room = (0.6 * work.1 - top - HEAD - pad - bar).max(0.0);
     let list_h = tallest.min(list_room);
     let h = if shown.is_empty() { top + EMPTY_H + pad + bar } else { top + HEAD + list_h + pad + hbar + bar };
-    let max_scroll = (tallest - list_h).max(0.0);
-    let scroll = scroll.clamp(0.0, max_scroll);
+    let mut max_scroll = [0.0; 6];
+    for (g, cs) in &cols {
+        max_scroll[*g as usize] = (height_of(*g, cs.len()) - list_h).max(0.0);
+    }
     let mut items: Vec<Item> = Vec::new();
     let mut put = |b: Box2, clip: Option<Box2>, name: &str, hit: Option<Hit>, draw: Draw| items.push(Item { b, clip, name: name.into(), hit, draw });
 
@@ -303,6 +308,7 @@ fn build(view: Option<&ShelfPanel>, tab: u8, (scroll, hscroll): (f32, f32), work
         put(Box2::new(pad, top, w - pad, top + EMPTY_H), None, "", None, Draw::Empty);
     }
     for (ci, (group, cs)) in cols.iter().enumerate() {
+        let scroll = scroll[*group as usize].clamp(0.0, max_scroll[*group as usize]);
         let x0 = pad + ci as f32 * (COL_W + COL_GAP) - hs;
         let sight = Box2::new(pad, top, w - pad, top + HEAD + list_h);
         put(Box2::new(x0, top, x0 + COL_W, top + 28.0), Some(sight), "", Some(Hit::Shelf(Ctl::Header)), Draw::Head { group: *group, name: group_name(*group).into(), count: cs.len() });
@@ -652,7 +658,7 @@ pub fn click(c: Ctl) {
         Ctl::Tab(i) => {
             let mut s = lock();
             s.tab = i;
-            s.scroll = 0.0;
+            s.scroll = [0.0; 6];
         }
         Ctl::Check(id) => {
             let mut ids = selected();
@@ -710,16 +716,26 @@ pub fn release(c: Ctl, x: f32, y: f32) {
     }
 }
 
-/// The wheel: the columns scroll together, up and down or (`sideways`) left and right.
-pub fn scroll(delta: i32, sideways: bool) {
+/// The column whose list is seen at (`x`, `y`) in the drawer's logical px.
+fn column_at(p: &Plan, x: f32, y: f32) -> Option<ShelfGroup> {
+    p.items.iter().find_map(|i| match i.draw {
+        Draw::Lasso(g) if i.b.intersect(&i.clip.unwrap_or(i.b)).contains(x, y) => Some(g),
+        _ => None,
+    })
+}
+
+/// The wheel at (`x`, `y`) in the drawer's logical px: the column there scrolls up and down and
+/// the others stay, or (`sideways`) all of them go left and right.
+pub fn scroll(delta: i32, sideways: bool, x: f32, y: f32) {
     let p = plan();
     {
         let mut s = lock();
         let step = delta as f32 / 120.0 * 60.0;
         if sideways {
             s.hscroll = (s.hscroll - step).clamp(0.0, p.max_hscroll);
-        } else {
-            s.scroll = (s.scroll - step).clamp(0.0, p.max_scroll);
+        } else if let Some(g) = column_at(&p, x, y) {
+            let g = g as usize;
+            s.scroll[g] = (s.scroll[g] - step).clamp(0.0, p.max_scroll[g]);
         }
     }
     crate::shell::frame::repaint_all();
@@ -729,11 +745,7 @@ pub fn scroll(delta: i32, sideways: bool) {
 pub fn lasso_start(x: f32, y: f32) {
     let mut s = lock();
     let p = build(s.view.as_ref(), s.tab, (s.scroll, s.hscroll), s.work);
-    let col = p.items.iter().find_map(|i| match i.draw {
-        Draw::Lasso(g) if i.b.intersect(&i.clip.unwrap_or(i.b)).contains(x, y) => Some(g),
-        _ => None,
-    });
-    s.lasso = col.map(|g| (x, y, x, y, false, g));
+    s.lasso = column_at(&p, x, y).map(|g| (x, y, x, y, false, g));
 }
 
 /// The press moved: travelled, it is a marquee, and the cards it touches replace the tab's

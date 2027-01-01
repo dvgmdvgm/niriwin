@@ -59,7 +59,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA,
+    DefWindowProcW, SetLayeredWindowAttributes, SetWindowLongPtrW, GetClassNameW, GetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WS_EX_TOPMOST,
     MA_NOACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WS_EX_NOREDIRECTIONBITMAP,
 };
@@ -239,6 +239,13 @@ pub(crate) fn create() -> Option<HWND> {
     )
 }
 
+/// Whether `h` is a tab strip's window.
+pub(crate) fn is(h: HWND) -> bool {
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetClassNameW(h, &mut buf) } as usize;
+    unsafe { CLASS.as_wide() == &buf[..n] }
+}
+
 /// **The click-through pair, grown and dropped on demand** (`spec.md` §9, ticket
 /// `look/21`): `catching = true` is [`overlay::EX_CATCHING`], the strip's baseline and
 /// the one overlay family member that starts without the pass-through pair; `false`
@@ -255,7 +262,9 @@ pub(crate) fn set_catching(hwnd: HWND, catching: bool) {
         (overlay::EX_CLICK_THROUGH | WS_EX_NOREDIRECTIONBITMAP).0
     };
     unsafe {
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        // Whether it is always on top is its place in the stack, and that is `SetWindowPos`'s alone.
+        let top = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_TOPMOST.0 | top) as isize);
         if !catching {
             let _ = SetLayeredWindowAttributes(
                 hwnd,

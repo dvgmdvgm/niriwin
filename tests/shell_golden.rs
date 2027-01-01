@@ -154,7 +154,7 @@ fn bar_data() -> niriwin::shell::bar_data::Data {
         layouts: Some(vec![("EN".into(), "English".into())]),
         game_mode: None,
         dnd: None,
-        night_light: None,
+        night_light: None, ..Default::default()
     }
 }
 

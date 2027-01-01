@@ -89,7 +89,8 @@ pub fn paint(p: &mut P) {
         p.region.push(all);
         p.hits.push((all, Hit::Away));
     }
-    let z = p.roomy();
+    // The cards' 1112 by 560, with the air a form stands in.
+    let z = p.fit(1148.0, 596.0);
     p.zoom(z, |p| opened(p, &k, main, find, power));
 }
 
@@ -113,19 +114,20 @@ fn cards(p: &mut P, k: &Book, on: bool) {
     let all = p.place(Kind::Dashboard, 1112.0, 560.0, 18.0);
     let (l, t) = (all.l, all.t);
     type Draw = fn(&mut P, &Book, Box2);
-    let list: [(Box2, f32, Draw); 7] = [
+    let list: [(Box2, f32, Draw); 8] = [
         (b(l, t, 218.0, 212.0), -7.0, me),
         (b(l + 236.0, t, 346.0, 118.0), 5.0, time),
         (b(l + 236.0, t + 136.0, 346.0, 152.0), -5.0, sky),
         (b(l + 600.0, t, 190.0, 288.0), 7.0, levels),
         (b(l, t + 230.0, 218.0, 330.0), 6.0, switches),
-        (b(l + 236.0, t + 306.0, 554.0, 254.0), 3.0, song),
+        (b(l + 236.0, t + 306.0, 314.0, 254.0), 3.0, song),
         (b(l + 808.0, t, 304.0, 560.0), -4.0, side),
+        (b(l + 568.0, t + 306.0, 222.0, 254.0), 5.0, month),
     ];
     for (i, (x, lean, draw)) in list.into_iter().enumerate() {
         let (mx, my) = ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
         // Later cards wait a little: the spring starts on its own beat.
-        let go = if on { p.held(["c0", "c1", "c2", "c3", "c4", "c5", "c6"][i], true, i as f64 * 38.0) } else { p.held(["c0", "c1", "c2", "c3", "c4", "c5", "c6"][i], false, 0.0) };
+        let go = p.held(["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"][i], on, i as f64 * 38.0);
         let s = p.yes("card", i, go, if go { (250.0, 0.52) } else { (760.0, 1.0) });
         p.scene((s * 1.6).clamp(0.0, 1.0), 1.0 + 0.22 * (1.0 - s), mx, my, |p| {
             p.tilt(lean * (1.0 - s), mx, my, |p| {
@@ -195,7 +197,6 @@ fn sky(p: &mut P, k: &Book, x: Box2) {
 
 fn levels(p: &mut P, k: &Book, x: Box2) {
     sticker(p, k, x, k.paper);
-    use super::super::Slider;
     let both = p.has_brightness();
     let w = if both { (x.w() - 46.0) / 2.0 } else { x.w() - 32.0 };
     for (i, (s, g, rgb)) in [(Slider::Volume, "volume_up", k.b), (Slider::Brightness, "light_mode", k.r)].into_iter().take(1 + both as usize).enumerate() {
@@ -232,36 +233,45 @@ fn switches(p: &mut P, k: &Book, x: Box2) {
 
 fn song(p: &mut P, k: &Book, x: Box2) {
     sticker(p, k, x, k.paper);
-    let q = b(x.l + 22.0, x.t + 27.0, 200.0, 200.0);
-    p.rr(b(q.l + 4.0, q.t + 4.0, 202.0, 202.0), 14.0, k.line, 1.0);
+    let q = b(x.l + 20.0, x.t + 20.0, 84.0, 84.0);
+    p.rr(b(q.l + 4.0, q.t + 4.0, 86.0, 86.0), 14.0, k.line, 1.0);
     p.rr(q.grow(2.0), 14.0, k.line, 1.0);
     p.cover(q, 12.0);
-    let l = q.r + 26.0;
-    let w = x.r - 22.0 - l;
+    let (l, w) = (x.l + 20.0, x.w() - 40.0);
     let m = p.media();
     let (title, artist) = m.as_ref().map_or(("Nothing is playing".to_string(), "Start something".to_string()), |m| (m.title.clone(), m.artist.clone()));
-    p.text(&title, b(l, x.t + 30.0, w, 30.0), (F, 20.0, 800), Align::Start, k.ink, 1.0);
-    p.text(&artist, b(l, x.t + 60.0, w, 24.0), (F, 14.0, 500), Align::Start, k.dim, 1.0);
+    p.text(&title, Box2::new(q.r + 20.0, x.t + 30.0, x.r - 16.0, x.t + 58.0), (F, 16.0, 800), Align::Start, k.ink, 1.0);
+    p.text(&artist, Box2::new(q.r + 20.0, x.t + 58.0, x.r - 16.0, x.t + 82.0), (F, 13.0, 500), Align::Start, k.dim, 1.0);
     // The track as beads: played, and to come; they stand as tall as the sound is.
     let n = (w / 11.0) as usize;
     let done = (n as f32 * p.played()) as usize;
     let s = p.sound(n);
     for (i, v) in s.into_iter().enumerate() {
-        let h = 7.0 + 27.0 * v;
-        p.rr(b(l + i as f32 * 11.0, x.t + 118.0 - h / 2.0, 7.0, h), 3.5, if i <= done { k.ink } else { k.well }, 1.0);
+        let h = 7.0 + 17.0 * v;
+        p.rr(b(l + i as f32 * 11.0, x.t + 134.0 - h / 2.0, 7.0, h), 3.5, if i <= done { k.ink } else { k.well }, 1.0);
     }
     if let Some((a, z)) = m.as_ref().and_then(|m| Some((m.position?, m.length?))) {
-        let f = |v: f64| format!("{}:{:02}", v as u64 / 60, v as u64 % 60);
-        p.text(&f(a), b(l, x.t + 140.0, 80.0, 20.0), (F, 12.5, 600), Align::Start, k.dim, 1.0);
-        p.text(&f(z), b(l + w - 80.0, x.t + 140.0, 80.0, 20.0), (F, 12.5, 600), Align::End, k.dim, 1.0);
+        let f = crate::shell::frame::panels::mmss;
+        p.text(&f(a), b(l, x.t + 148.0, 80.0, 20.0), (F, 12.5, 600), Align::Start, k.dim, 1.0);
+        p.text(&f(z), b(l + w - 80.0, x.t + 148.0, 80.0, 20.0), (F, 12.5, 600), Align::End, k.dim, 1.0);
     }
+    p.seeks(b(l, x.t + 120.0, w, 28.0));
     let playing = m.is_some_and(|m| m.playing);
     let cx = l + w / 2.0;
-    let y = x.b - 72.0;
+    let y = x.b - 64.0;
     for (i, (g, h, dx, bw, rgb)) in [("skip_previous", Ctl::Previous, -84.0, 42.0, k.sheet), (if playing { "pause" } else { "play_arrow" }, Ctl::PlayPause, -34.0, 68.0, k.a), ("skip_next", Ctl::Next, 42.0, 42.0, k.sheet)].into_iter().enumerate() {
         let at = button(p, k, 30 + i, b(cx + dx, y, bw, 44.0), rgb, Some(Hit::Panel(h)), false);
         p.ico(g, (at.l + at.r) / 2.0, (at.t + at.b) / 2.0, 24.0, if i == 1 { k.on } else { k.ink }, true);
     }
+}
+
+fn month(p: &mut P, k: &Book, x: Box2) {
+    sticker(p, k, x, k.paper);
+    let k = *k;
+    p.calendar(Box2::new(x.l + 12.0, x.t + 12.0, x.r - 12.0, x.b - 10.0), (F, 12.5), (k.ink, k.dim, k.on), move |p, x, y| {
+        p.rr(b(x - 13.0, y - 12.0, 26.0, 24.0), 7.0, k.line, 1.0);
+        p.rr(b(x - 11.5, y - 10.5, 23.0, 21.0), 5.5, k.a, 1.0);
+    });
 }
 
 /// The machine in blocks, and what has come in.
@@ -355,47 +365,67 @@ fn volume(p: &mut P, k: &Book) {
     if t < 0.01 {
         return;
     }
-    let (g, v, line, l) = p.osd();
-    let x = p.place(Kind::Osd, 416.0, 58.0, 20.0);
-    let x = p.back(Kind::Osd, x, 150.0 * (1.0 - t));
-    p.tilt(4.0 * (1.0 - t), (x.l + x.r) / 2.0, x.t + 29.0, |p| {
+    let o = p.osd();
+    let x = p.place(Kind::Osd, 456.0, o.deep(46.0) + 12.0, 20.0);
+    let x = p.back(Kind::Osd, x, if matches!(p.side(Kind::Osd), Side::Left | Side::Right) { 500.0 } else { x.h() + 90.0 } * (1.0 - t));
+    let (cx, cy) = ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
+    p.tilt(4.0 * (1.0 - t), cx, cy, |p| {
         p.solid(x);
         sticker(p, k, x, k.paper);
-        p.ico(g, x.l + 32.0, x.t + 29.0, 23.0, k.ink, true);
-        if let Some(s) = &line {
-            p.text(s, b(x.l + 60.0, x.t, 340.0, 58.0), (F, 16.0, 700), Align::Start, k.ink, 1.0);
+        if let Some((g, line)) = &o.notice {
+            p.ico(g, x.l + 32.0, x.t + 29.0, 23.0, k.ink, true);
+            p.text(line, b(x.l + 60.0, x.t, x.w() - 76.0, 58.0), (F, 16.0, 700), Align::Start, k.ink, 1.0);
             return;
         }
-        for i in 0..20 {
-            let q = b(x.l + 58.0 + i as f32 * 14.4, x.t + 18.0, 11.6, 22.0);
-            p.rr(q, 3.5, k.line, 1.0);
-            p.rr(q.grow(-1.5), 2.5, if (i as f32) < v * 20.0 - 0.01 { if i > 16 { k.r } else { k.b } } else { k.well }, 1.0);
+        for (i, (s, l, g, v)) in o.levels.iter().enumerate() {
+            let y = x.t + 6.0 + i as f32 * 46.0;
+            p.ico(g, x.l + 32.0, y + 23.0, 23.0, k.ink, true);
+            let rgb = |i| if *s == Slider::Brightness { k.y } else if i > 16 { k.r } else { k.b };
+            for i in 0..20 {
+                let q = b(x.l + 58.0 + i as f32 * 14.4, y + 12.0, 11.6, 22.0);
+                p.rr(q, 3.5, k.line, 1.0);
+                p.rr(q.grow(-1.5), 2.5, if (i as f32) < v * 20.0 - 0.01 { rgb(i) } else { k.well }, 1.0);
+            }
+            let rail = b(x.l + 58.0, y + 4.0, 288.0, 38.0);
+            p.hit(rail, Hit::Level(*l, p.px(&rail)));
+            p.text(&format!("{:.0}", v * 100.0), b(x.l + 350.0, y, 48.0, 46.0), (F, 20.0, 800), Align::Center, k.ink, 1.0);
+            if *s == Slider::Brightness {
+                let at = button(p, k, 95, b(x.r - 52.0, y + 7.0, 34.0, 32.0), if o.schedule { k.y } else { k.sheet }, Some(Hit::BrightnessSchedule), o.schedule);
+                p.ico("schedule", (at.l + at.r) / 2.0, (at.t + at.b) / 2.0, 18.0, if o.schedule { k.on } else { k.ink }, false);
+            }
         }
-        let rail = b(x.l + 58.0, x.t + 10.0, 288.0, 38.0);
-        p.hit(rail, Hit::Level(l, p.px(&rail)));
-        p.text(&format!("{:.0}", v * 100.0), b(x.r - 62.0, x.t, 48.0, 58.0), (F, 20.0, 800), Align::Center, k.ink, 1.0);
+        if o.schedule {
+            p.schedule(b(x.l + 12.0, x.t + 6.0 + o.levels.len() as f32 * 46.0, x.w() - 16.0, SCHEDULE.1));
+        }
     });
-    p.mark(b(x.l - 16.0, x.t - 24.0, 450.0, 118.0));
+    p.mark(x.grow(24.0));
 }
 
 fn letter(p: &mut P, k: &Book) {
-    let n = if p.open(Kind::Dashboard) { None } else { p.note() };
-    let t = p.yes("note", 0, n.is_some(), if n.is_some() { (210.0, 0.56) } else { (420.0, 1.0) });
-    let Some(n) = n.filter(|_| t > 0.01) else { return };
-    let x = p.place(Kind::Notifications, 380.0, 82.0, 18.0);
-    let x = p.back(Kind::Notifications, x, if matches!(p.side(Kind::Notifications), Side::Left | Side::Right) { 440.0 } else { 160.0 } * (1.0 - t));
-    let (cx, cy) = ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
-    p.tilt(lerp(11.0, -1.6, t), cx, cy, |p| {
-        p.solid(x);
-        p.hit(x, Hit::Notif(n.id));
-        sticker(p, k, x, k.paper);
-        let at = button(p, k, 90, b(x.l + 15.0, x.t + 14.0, 52.0, 52.0), k.g, None, false);
-        p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), at, (F, 24.0, 800), Align::Center, k.on, 1.0);
-        p.text(&n.summary, b(x.l + 84.0, x.t + 14.0, 230.0, 26.0), (F, 15.5, 800), Align::Start, k.ink, 1.0);
-        p.text(&n.body, b(x.l + 84.0, x.t + 40.0, 240.0, 24.0), (F, 13.0, 500), Align::Start, k.dim, 1.0);
-        let c = b(x.r - 44.0, x.t + 25.0, 32.0, 32.0);
-        p.hit(c, Hit::NotifClose(n.id));
-        p.ico("close", c.l + 16.0, c.t + 16.0, 17.0, k.dim, false);
-    });
-    p.mark(x.grow(24.0));
+    let feel = (210.0, 0.56);
+    let notes = if p.open(Kind::Dashboard) { Vec::new() } else { p.letters(82.0, 16.0, feel) };
+    if notes.is_empty() {
+        return;
+    }
+    let all = p.place(Kind::Notifications, 380.0, column(&notes, 16.0), 18.0);
+    let far = if matches!(p.side(Kind::Notifications), Side::Left | Side::Right) { 440.0 } else { 160.0 };
+    for (i, l) in notes.iter().enumerate() {
+        let (n, t) = (&l.n, l.come);
+        let x = p.back(Kind::Notifications, l.at(all), far * (1.0 - t));
+        // One leans one way, the next the other.
+        let lean = if i % 2 == 0 { -1.6 } else { 1.2 };
+        p.tilt(lerp(11.0, lean, t), (x.l + x.r) / 2.0, (x.t + x.b) / 2.0, |p| {
+            p.solid(x);
+            p.hit(x, Hit::Notif(n.id));
+            sticker(p, k, x, k.paper);
+            let at = button(p, k, 90, b(x.l + 15.0, x.t + 14.0, 52.0, 52.0), k.g, None, false);
+            p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), at, (F, 24.0, 800), Align::Center, k.on, 1.0);
+            p.text(&n.summary, b(x.l + 84.0, x.t + 14.0, 230.0, 26.0), (F, 15.5, 800), Align::Start, k.ink, 1.0);
+            p.says(l, b(x.l + 84.0, x.t + 40.0, 240.0, 24.0), (F, 13.0, 500), k.dim, 1.0);
+            let c = b(x.r - 44.0, x.t + 25.0, 32.0, 32.0);
+            p.hit(c, Hit::NotifClose(n.id));
+            p.ico("close", c.l + 16.0, c.t + 16.0, 17.0, k.dim, false);
+        });
+        p.mark(x.grow(24.0));
+    }
 }

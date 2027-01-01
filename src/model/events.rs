@@ -317,6 +317,10 @@ pub enum DomainEvent {
     /// The clipboard changed to this text or set of files. Sent only while clipboard
     /// history is on, and never for content an application marked private.
     ClipboardChanged { load: LoadItem, at_ms: u64 },
+    /// **The clipboard history of the launcher beside us**, whole, each time it changes ([`crate::model::lent`]):
+    /// the shelf shows it in place of our own. `lead` of `items` come before what we kept while it was away.
+    /// `None`: the launcher is gone; what was shown stays, and is ours from here on.
+    ClipboardLent { lent: Option<(Vec<ShelfItem>, usize)>, at_ms: u64 },
     /// Monitor topology or DPI changed - and startup, which is the same event with
     /// nothing before it. Also covers sleep, RDP, user switch and scale changes: all
     /// of them are a resync, never an exit.
@@ -405,6 +409,7 @@ impl DomainEvent {
             | DomainEvent::CarryOutEnded { at_ms, .. }
             | DomainEvent::ShelfSelect { at_ms, .. }
             | DomainEvent::ClipboardChanged { at_ms, .. }
+            | DomainEvent::ClipboardLent { at_ms, .. }
             | DomainEvent::Topology { at_ms, .. }
             | DomainEvent::DesktopChanged { at_ms, .. }
             | DomainEvent::Tick { at_ms }

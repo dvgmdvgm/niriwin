@@ -537,6 +537,10 @@ fn moved_off_default(id: &str, kind: Kind, now: &Val) -> Value {
         // rather than pass quietly.
         Kind::Line if id == "keyboard.keytip-alphabet" => Value::Text("jkl".to_string()),
         // The bar's colour tokens take a colour or a palette word; its widget list, a list.
+        Kind::Line if id.ends_with("-hours") => Value::Text("22:00-07:30".into()),
+        Kind::Line if id == "frame.power-programs" => Value::Text("game.exe=performance".into()),
+        Kind::Line if id == "frame.program-habits" => Value::Text("game.exe=focus+awake".into()),
+        Kind::Line if id == "frame.quick-tiles" => Value::Text("dnd, wifi".into()),
         Kind::Line if id == "bar.widgets" => Value::Text("[ { kind = \"clock\", zone = \"left\" } ]".to_string()),
         Kind::Line if id.starts_with("bar.") => Value::Text("#0A0B0C".to_string()),
         Kind::Line => Value::Text("1/2, full".to_string()),
@@ -554,10 +558,10 @@ fn every_writable_key_is_drawn_edited_saved_and_read_back() {
     let shipped = Config::default();
     let keys = configurator::saved_keys();
     // 58, the bar's preset, widget list and twenty-two style tokens (ADR 0008), and the
-    // twenty-one `[frame]` keys (the pill's count and the tray's mode are
+    // twenty-seven `[frame]` keys (the pill's count and the tray's mode are
     // settings of a widget now), the six hot-corner effects, and the two
     // `window.active-opacity` / `window.inactive-opacity` keys.
-    assert_eq!(keys.len(), 109, "the writable schema");
+    assert_eq!(keys.len(), 116, "the writable schema");
     let mut seen: Vec<&str> = Vec::new();
     for id in &keys {
         assert!(!seen.contains(&&**id), "{id} is declared twice");

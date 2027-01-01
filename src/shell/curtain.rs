@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF};
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmGetCompositionTimingInfo, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWM_TNP_OPACITY,
@@ -50,7 +50,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetShellWindow, SWP_NOZORDER, GetWindowRect, MsgWaitForMultipleObjectsEx, PeekMessageW,
     PostThreadMessageW, SetLayeredWindowAttributes, SetWindowPos,
-    IsWindowVisible, ShowWindow, TranslateMessage, HWND_TOPMOST, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
+    IsWindowVisible, ShowWindow, TranslateMessage, GetWindow, GW_HWNDNEXT, HWND_NOTOPMOST, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
     QS_ALLINPUT, SWP_NOACTIVATE, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
     OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, WS_EX_NOREDIRECTIONBITMAP,
@@ -805,9 +805,12 @@ struct StripWin {
     /// Where the window was last put (`x, y, w, h`), so a frame that changes nothing writes
     /// nothing; `None` until first placed.
     at: Option<(i32, i32, i32, i32)>,
-    /// The window region last set (window-local `left, right`), `None` for no region: a ride
-    /// cut by the curtain keeps the window as wide as its column and clips it with this.
-    cut: Option<(i32, i32)>,
+    /// The window region last set: what of the window shows (window-local `left, right`), less what
+    /// lies over it. `None` for no region: a ride cut by the curtain keeps the window as wide as its
+    /// column and clips it with this.
+    cut: Option<StripCut>,
+    /// It stands over the curtain, in the topmost band, and not under its window.
+    up: bool,
     /// The monitor's effective DPI, last read - the scale the one constant of the language
     /// this surface carries (the 8 DIP corner, `spec.md` §9) is converted by. Kept here
     /// rather than re-read on every [`Command::StripPaint`], which names no monitor.
@@ -870,8 +873,9 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
     let mut accent = (overlay::accent(), overlay::floating_ring(), overlay::sticky_ring(), dress::now(), overview_ui::wallpaper_turn());
     // The hot corner's flash, while one plays: its own window, dropped when it runs out.
     let mut flash: Option<crate::shell::corner_flash::Flash> = None;
+    let mut menu = crate::shell::menu::Painted::default();
     loop {
-        let (cmds, was_moving) = take_commands(&live, &overviews, crate::shell::bar::visible(), flash.is_some());
+        let (cmds, was_moving) = take_commands(&live, &overviews, crate::shell::bar::visible(), flash.is_some() || crate::shell::menu::restless());
         let had_commands = !cmds.is_empty();
         for cmd in once_a_frame(cmds) {
             if let Command::CornerFlash { monitor, bounds, corner, effects } = cmd {
@@ -1095,6 +1099,7 @@ fn render_thread(dir: PathBuf, tx: mpsc::Sender<Result<String, String>>) {
         if flash.as_ref().is_some_and(|f| !crate::shell::corner_flash::draw(&gpu, f)) {
             flash = None;
         }
+        timed("menu", || crate::shell::menu::pass(&gpu, &mut menu, dt));
         let chrome = overview_ui::step(dt);
         for (monitor, o) in overviews.iter_mut() {
             if overview_frame(&mut o.tiles, std::mem::take(&mut o.dirty), chrome, dt) {
@@ -1341,7 +1346,7 @@ fn apply(
                 unsafe {
                     let _ = SetWindowPos(l.drag, None, work.0, work.1, work.2, work.3, SWP_NOACTIVATE | SWP_NOZORDER);
                     for h in [l.curtain, l.flight] {
-                        let _ = SetWindowPos(h, None, area.0, area.1, area.2, area.3, SWP_NOACTIVATE);
+                        let _ = SetWindowPos(h, None, area.0, area.1, area.2, area.3, SWP_NOACTIVATE | SWP_NOZORDER);
                     }
                 }
             }
@@ -1371,21 +1376,10 @@ fn apply(
                 l.up = true;
                 l.lead = Some(asked);
                 paint_curtain(gpu, l);
-                // The frame's rounded corners lie inside the work area: the curtain opens just
-                // beneath the frame (clear everywhere else there), never over it, not for a frame.
-                let under = crate::shell::frame::picture(monitor);
-                // Placed and shown by one call: a hidden window shown after its placement goes to
-                // the top of the topmost band (measured, `seam.rs`), over the frame again.
-                unsafe {
-                    match under {
-                        Some(p) => {
-                            let _ = SetWindowPos(l.curtain, Some(p), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                        }
-                        None => {
-                            let _ = ShowWindow(l.curtain, SW_SHOWNA);
-                        }
-                    }
-                }
+                // The strips first: they come up from their windows to stand over the curtain, which
+                // then opens beneath them and the frame, never over either, not for a frame.
+                strips.iter_mut().filter(|((m, _), _)| *m == monitor).for_each(|(_, s)| lift_strip(s, l));
+                zorder::put(l.curtain, zorder::Tier::Curtain, None, SWP_SHOWWINDOW);
                 show_flight_ring(gpu, l);
                 // The chord sheet stays over the switch it is held for.
                 crate::shell::chord_sheet::lift();
@@ -1425,11 +1419,7 @@ fn apply(
             // exactly the ring's own timing, one column over. It snaps back to the
             // model's own rectangle and catches the mouse again.
             for s in strips.iter_mut().filter(|((m, _), _)| *m == monitor).map(|(_, s)| s) {
-                s.fresh = false;
-                set_strip_catching(s, true);
-                set_strip_cut(s, None);
-                // Unconditional: the settle also re-asserts the window's place in the stack.
-                put_strip(s, s.rest, true);
+                rest_strip(s);
             }
         }
         Command::Hints { monitor, hints } => {
@@ -2091,11 +2081,14 @@ fn show_drag_thumb(l: &mut Live, hint: &OverlayHint, tune: Tunings) {
     l.drag_thumb = Some(DragThumb { id, thumbs, motion, grip, look, pushed: None, flight: None, leave: None, told: false });
     let work = l.work;
     unsafe {
-        // Directly above the curtain, and below the seam, which is placed above this window; over
-        // overview (topmost, the curtain lowered) at the top of the band, below the seam.
-        let above = if l.over_overview { HWND_TOPMOST } else { l.curtain };
-        let _ = SetWindowPos(l.drag, Some(above), work.0, work.1, work.2, work.3, SWP_NOACTIVATE);
-        let _ = ShowWindow(l.drag, SW_SHOWNA);
+        // Right by the curtain, and below the seam, which is placed above this window; over
+        // overview (topmost, the curtain lowered) above it, below the seam.
+        if l.over_overview {
+            zorder::put(l.drag, zorder::Tier::Carried, Some(work), SWP_SHOWWINDOW);
+        } else {
+            let _ = SetWindowPos(l.drag, Some(l.curtain), work.0, work.1, work.2, work.3, SWP_NOACTIVATE);
+            let _ = ShowWindow(l.drag, SW_SHOWNA);
+        }
     }
 }
 
@@ -2106,13 +2099,13 @@ fn raise_over_overview(l: &mut Live) {
     unsafe {
         let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         if l.drag_thumb.is_some() {
-            let _ = SetWindowPos(l.drag, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+            zorder::put(l.drag, zorder::Tier::Carried, None, Default::default());
             if l.mark_at.is_some() {
                 let _ = SetWindowPos(l.mark, Some(l.drag), 0, 0, 0, 0, keep);
             }
         }
         if IsWindowVisible(l.seam).as_bool() {
-            let _ = SetWindowPos(l.seam, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+            zorder::put(l.seam, zorder::Tier::Carried, None, Default::default());
         }
     }
 }
@@ -2354,13 +2347,12 @@ fn place_hint(gpu: &Gpu, l: &mut Live) {
             // Directly above the carried picture's dress, else the curtain, and no higher: what a
             // foreign topmost window does with the space above us is not ours to override.
             // Over overview (topmost, and not the curtain's neighbour) it goes to the top of the band.
-            let below = match (l.over_overview, l.drag_thumb.is_some()) {
-                (true, _) => HWND_TOPMOST,
-                (_, true) => l.mark,
-                _ => l.curtain,
-            };
-            let _ = SetWindowPos(l.seam, Some(below), x, y, w, h, SWP_NOACTIVATE);
-            let _ = ShowWindow(l.seam, SW_SHOWNA);
+            if l.over_overview {
+                zorder::put(l.seam, zorder::Tier::Carried, Some((x, y, w, h)), SWP_SHOWWINDOW);
+            } else {
+                let _ = SetWindowPos(l.seam, Some(if l.drag_thumb.is_some() { l.mark } else { l.curtain }), x, y, w, h, SWP_NOACTIVATE);
+                let _ = ShowWindow(l.seam, SW_SHOWNA);
+            }
         },
         _ => unsafe {
             let _ = ShowWindow(l.seam, SW_HIDE);
@@ -2507,17 +2499,7 @@ fn travel_ring(gpu: &Gpu, l: &mut Live) {
 /// stays where it was, under the curtain, until the settle.
 fn show_flight_ring(gpu: &Gpu, l: &mut Live) {
     travel_ring(gpu, l);
-    unsafe {
-        let _ = SetWindowPos(
-            l.flight,
-            Some(crate::shell::frame::picture(l.monitor).unwrap_or(HWND_TOPMOST)),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
+    zorder::put(l.flight, zorder::Tier::Flight, None, SWP_SHOWWINDOW);
 }
 
 /// **The ring as a tube of glass** ([`crate::shell::skin::ring`]) on a surface whose corner is at `corner` on the
@@ -2662,7 +2644,8 @@ fn show_ring(gpu: &Gpu, l: &mut Live, hint: Option<(WindowId, Rect, f64, bool, b
     // a frame drawn on top of it.
     let anchor = match l.up {
         true => l.curtain,
-        false => crate::shell::win::hwnd_of(id),
+        // Its column's tab strip lies there as well, over the ring's line.
+        false => unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok().filter(|h| crate::shell::tab_strip::is(*h)).unwrap_or(hwnd),
     };
     unsafe {
         let _ = SetWindowPos(
@@ -2731,7 +2714,7 @@ fn place_strips(
             };
             strips.insert(
                 key,
-                StripWin { hwnd, content: Content::default(), gone: false, surface, size: (w, h), rest: (0, 0, 0, 0), at: None, cut: None, dpi: 96, catching: true, fresh: true },
+                StripWin { hwnd, content: Content::default(), gone: false, surface, size: (w, h), rest: (0, 0, 0, 0), at: None, up: false, cut: None, dpi: 96, catching: true, fresh: true },
             );
         }
         let s = strips.get_mut(&key).expect("created above");
@@ -2749,21 +2732,16 @@ fn place_strips(
         // While this monitor's curtain is already up, [`travel_strips`] owns the position of
         // a strip that has one - placing it here too would fight that frame loop for one
         // frame and lose it anyway. One never placed is put at its rectangle before it is shown.
-        let riding = live.get(&monitor).is_some_and(|l| l.up);
-        if !riding {
-            s.fresh = false;
-            set_strip_catching(s, true);
-            set_strip_cut(s, None);
-        } else if s.fresh {
-            // Clear from its first frame; the ride brings it up ([`travel_strips`]).
-            set_strip_catching(s, false);
-            crate::shell::tab_strip::set_alpha(s.hwnd, 0);
-        }
-        if !riding || s.at.is_none() {
-            put_strip(s, (x, y, w, h), false);
-        }
-        unsafe {
-            let _ = ShowWindow(s.hwnd, SW_SHOWNA);
+        match live.get(&monitor).filter(|l| l.up) {
+            None => rest_strip(s),
+            Some(l) => {
+                if s.fresh {
+                    // Clear from its first frame; the ride brings it up ([`travel_strips`]).
+                    set_strip_catching(s, false);
+                    crate::shell::tab_strip::set_alpha(s.hwnd, 0);
+                }
+                lift_strip(s, l);
+            }
         }
         crate::shell::tab_strip::paint(gpu, &s.surface, w, h, s.dpi, &s.content);
     }
@@ -2787,28 +2765,91 @@ fn set_strip_catching(s: &mut StripWin, catching: bool) {
     crate::shell::tab_strip::set_catching(s.hwnd, catching);
 }
 
-/// Put the window at `r` (`x, y, w, h`) unless it is already there; `force` writes anyway.
-fn put_strip(s: &mut StripWin, r: (i32, i32, i32, i32), force: bool) {
-    if !force && s.at == Some(r) {
+/// Put the window at `r` (`x, y, w, h`) unless it is already there; its depth is not touched.
+fn put_strip(s: &mut StripWin, r: (i32, i32, i32, i32)) {
+    if s.at == Some(r) {
         return;
     }
     s.at = Some(r);
     unsafe {
-        let _ = SetWindowPos(s.hwnd, Some(HWND_TOPMOST), r.0, r.1, r.2, r.3, SWP_NOACTIVATE);
+        let _ = SetWindowPos(s.hwnd, None, r.0, r.1, r.2, r.3, SWP_NOACTIVATE | SWP_NOZORDER);
     }
 }
 
-/// Clip the window to `cut` (window-local `left, right`), `None` for the whole of it; written
-/// only when it changes. The system owns the region once it is set.
-fn set_strip_cut(s: &mut StripWin, cut: Option<(i32, i32)>) {
+/// **A strip at rest lies right under the window whose tab is shown** (ADR 0027), where the ring does: a strip
+/// is its column's, and what covers the column - a float, a dialog, the shell, a menu - covers it too.
+/// Nothing of the column reaches into the strip's band, so "under" hides none of it. Written only when it is
+/// somewhere else.
+fn rest_strip(s: &mut StripWin) {
+    s.fresh = false;
+    set_strip_catching(s, true);
+    set_strip_cut(s, None);
+    let window = s.content.visible.map(crate::shell::win::hwnd_of);
+    let lies = window.and_then(|w| unsafe { GetWindow(w, GW_HWNDNEXT) }.ok());
+    if s.up || s.at != Some(s.rest) || lies != Some(s.hwnd) {
+        let (x, y, w, h) = s.rest;
+        (s.at, s.up) = (Some(s.rest), false);
+        unsafe {
+            // A window that is gone is no anchor: the strip goes in a moment too.
+            let _ = SetWindowPos(s.hwnd, Some(window.filter(|w| IsWindowVisible(*w).as_bool()).unwrap_or(HWND_NOTOPMOST)), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+}
+
+/// **The curtain is up, or about to be**: the strip stands over it, where it can be seen, and less whatever
+/// picture on the curtain lies over its column's.
+fn lift_strip(s: &mut StripWin, l: &Live) {
+    let at = s.at.unwrap_or(s.rest);
+    s.at = Some(at);
+    set_strip_cut(s, strip_cut((0, at.2), &strip_covers(l, s.content.visible, at), (at.2, at.3)));
+    if !s.up {
+        s.up = true;
+        zorder::put(s.hwnd, zorder::Tier::Strip, Some(at), SWP_SHOWWINDOW);
+    }
+}
+
+/// What the pictures over `visible`'s cover of a strip at `at`, in its own pixels. [`Live::stand_ins`] is kept
+/// bottom first.
+fn strip_covers(l: &Live, visible: Option<WindowId>, at: (i32, i32, i32, i32)) -> Vec<(i32, i32, i32, i32)> {
+    let Some(i) = visible.and_then(|id| l.stand_ins.iter().position(|s| s.id == id)) else { return Vec::new() };
+    l.stand_ins[i + 1..]
+        .iter()
+        .filter(|s| s.thumb != 0)
+        .filter_map(|s| {
+            let (x, y, w, h) = s.spring.rect();
+            let (x0, y0, x1, y1) = ((x - at.0).max(0), (y - at.1).max(0), (x + w - at.0).min(at.2), (y + h - at.1).min(at.3));
+            (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+        })
+        .collect()
+}
+
+/// What of a strip shows: from where to where along it, and the rectangles (left, top, right, bottom) taken out.
+pub type StripCut = ((i32, i32), Vec<(i32, i32, i32, i32)>);
+
+/// The region of a strip `size` big that shows along `span`, with `covers` over it; `None`: the whole of it.
+pub fn strip_cut(span: (i32, i32), covers: &[(i32, i32, i32, i32)], size: (i32, i32)) -> Option<StripCut> {
+    (span != (0, size.0) || !covers.is_empty()).then(|| (span, covers.to_vec()))
+}
+
+/// Clip the window to `cut`, `None` for the whole of it; written only when it changes. The system owns the
+/// region once it is set.
+fn set_strip_cut(s: &mut StripWin, cut: Option<StripCut>) {
     if s.cut == cut {
         return;
     }
-    s.cut = cut;
     unsafe {
-        let rgn = cut.map(|(l, r)| CreateRectRgn(l, 0, r, s.rest.3));
+        let rgn = cut.as_ref().map(|((l, r), covers)| {
+            let whole = CreateRectRgn(*l, 0, *r, s.rest.3);
+            for (x0, y0, x1, y1) in covers {
+                let hole = CreateRectRgn(*x0, *y0, *x1, *y1);
+                CombineRgn(Some(whole), Some(whole), Some(hole), RGN_DIFF);
+                let _ = DeleteObject(hole.into());
+            }
+            whole
+        });
         SetWindowRgn(s.hwnd, rgn, true);
     }
+    s.cut = cut;
 }
 
 /// **The strip's whole ride**, one frame at a time: wherever the stand-in of a strip's visible
@@ -2832,8 +2873,9 @@ fn travel_strips(monitor: MonitorId, l: &Live, strips: &mut Strips) {
         } else if s.fresh {
             crate::shell::tab_strip::set_alpha(s.hwnd, strip_alpha(l.stand_ins.iter().filter_map(|si| si.fade.as_ref())));
         }
-        set_strip_cut(s, (!catching && (cl, cr) != (0, w)).then_some((cl, cr)));
-        put_strip(s, (x, y, w, s.rest.3), false);
+        let at = (x, y, w, s.rest.3);
+        set_strip_cut(s, strip_cut((cl, cr), &strip_covers(l, s.content.visible, at), (w, s.rest.3)));
+        put_strip(s, at);
     }
 }
 
@@ -2948,15 +2990,7 @@ fn create(gpu: &Gpu, monitor: MonitorId, work: (i32, i32, i32, i32)) -> Option<L
                 LWA_ALPHA,
             );
         }
-        let _ = SetWindowPos(
-            curtain,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        zorder::put(curtain, zorder::Tier::Curtain, None, Default::default());
         // One colour or none: a pixel of it, stretched. Two screens of nothing at the size of a 1440p
         // work area were 56 MB of the card's memory a monitor.
         let surface = gpu.surface(Kind::Curtain, curtain, 1, 1).ok()?;

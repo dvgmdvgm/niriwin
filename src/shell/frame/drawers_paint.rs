@@ -32,7 +32,7 @@ pub fn sizes(st: &mut State, idx: usize, s: f32, now: f64) -> Sizes {
     if m.drawers.osd.shown.target() <= 0.0 {
         m.schedule_open = false;
     }
-    let schedule_open = m.schedule_open;
+    let (schedule_open, noticed) = (m.schedule_open, crate::shell::frame::notice(m).is_some());
     let n = notifs::list();
     let nh = if n.is_empty() || !st.settings.notifications {
         0.0
@@ -44,7 +44,8 @@ pub fn sizes(st: &mut State, idx: usize, s: f32, now: f64) -> Sizes {
         dashboard,
         launcher,
         session: (112.0 * s, 510.0 * s),
-        osd: ((62.0 + if schedule_open { SCHEDULE_W } else { 0.0 }) * s, 386.0 * s),
+        // (A notice is a line: the sliders' column is too narrow for any.)
+        osd: if noticed { (300.0 * s, 56.0 * s) } else { ((62.0 + if schedule_open { SCHEDULE_W } else { 0.0 }) * s, 386.0 * s) },
         utilities: (430.0 * s, 262.0 * s),
         notifications: (430.0 * s, nh),
     }
@@ -64,11 +65,16 @@ const THUMBS: usize = 6;
 pub fn popout_size(item: Option<u64>, side: Side) -> (f32, f32) {
     match item {
         Some(k) if k & crate::model::bar_widgets::GROUP_ITEM != 0 => {
-            let n = crate::shell::task_windows::group(k ^ crate::model::bar_widgets::GROUP_ITEM).1.len().min(THUMBS) as f32;
-            if matches!(side, Side::Left | Side::Right) {
-                (216.0, 16.0 + 158.0 * n)
+            let key = k ^ crate::model::bar_widgets::GROUP_ITEM;
+            let shown = crate::shell::task_windows::shown(key);
+            let n = crate::shell::task_windows::group(key).1.len().min(THUMBS) as f32;
+            let foot = FOOT + if shown.habits.is_empty() { 0.0 } else { HABITS };
+            if !shown.pictures {
+                (TOOLS_WIDE, 32.0 + NAMED - 6.0 + foot)
+            } else if matches!(side, Side::Left | Side::Right) {
+                (216.0, 16.0 + 158.0 * n + foot)
             } else {
-                (16.0 + 240.0 * n, 200.0)
+                (16.0 + 240.0 * n, 200.0 + foot)
             }
         }
         Some(1) => (400.0, 320.0),
@@ -90,7 +96,7 @@ pub fn paint(ctx: &mut Ctx, st: &mut State, idx: usize, p: &Placed) {
         (Kind::Dashboard, _) => dash::paint(ctx, st, idx, p.rest),
         (Kind::Launcher, _) => launcher_ui::paint(ctx, st, p.rest),
         (Kind::Session, _) => session(ctx, st, p.rest),
-        (Kind::Osd, _) => osd(ctx, p.rest, st.mons[idx].schedule_open),
+        (Kind::Osd, _) => osd(ctx, p.rest, &st.mons[idx]),
         (Kind::Utilities, _) => utilities(ctx, p.rest),
         (Kind::Notifications, _) => notifications(ctx, p.rest),
         (Kind::Popout, _) => {
@@ -189,6 +195,20 @@ pub fn slider_value(s: Slider) -> f32 {
     }
 }
 
+/// What stands on a slider: the sun, or the speaker as loud as it is.
+pub fn slider_glyph(s: Slider) -> &'static str {
+    if s == Slider::Brightness {
+        return "brightness_6";
+    }
+    let fresh = MUTE.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, at)| crate::shell::frame::now_ms() - at < 1500.0);
+    let muted = fresh.map_or_else(|| crate::shell::bar_data::current().volume.is_some_and(|(_, m)| m), |(m, _)| m);
+    match slider_value(s) {
+        v if muted || v <= 0.0 => "volume_off",
+        v if v < 0.5 => "volume_down",
+        _ => "volume_up",
+    }
+}
+
 pub fn set_slider(s: Slider, v: f32) {
     let v = v.clamp(0.0, 1.0);
     HELD.lock().unwrap_or_else(|e| e.into_inner())[s as usize] = Some((v, crate::shell::frame::now_ms()));
@@ -199,21 +219,17 @@ pub fn set_slider(s: Slider, v: f32) {
     crate::shell::frame::repaint_all();
 }
 
-fn osd(ctx: &mut Ctx, r: Box2, open: bool) {
-    let c = ctx.c;
-    if let Some((glyph, line)) = crate::shell::frame::NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        let (cx, cy) = ((r.l + r.r) / 2.0, r.t + ctx.px(30.0));
-        ctx.icon(glyph, cx, cy, 14.0, c.on_surface);
-        let f = ctx.font(Face::Sans, 10.0, 400);
-        ctx.text(&line, Box2::new(r.l, cy + ctx.px(20.0), r.r, cy + ctx.px(60.0)), f, Align::Center, c.on_surface_variant);
+fn osd(ctx: &mut Ctx, r: Box2, m: &crate::shell::frame::Mon) {
+    let (c, open) = (ctx.c, m.schedule_open);
+    if let Some((glyph, line)) = crate::shell::frame::notice(m) {
+        ctx.icon(glyph, r.l + ctx.px(28.0), (r.t + r.b) / 2.0, 14.0, c.on_surface);
+        ctx.text(&line, Box2::new(r.l + ctx.px(52.0), r.t, r.r - ctx.px(14.0), r.b), ctx.font(Face::Sans, 11.5, 400), Align::Start, c.on_surface);
         return;
     }
     let w = ctx.px(30.0);
     let h = ctx.px(150.0);
     let x0 = r.l + ctx.px(16.0) - ctx.px(1.0);
-    let has_brightness = crate::shell::bar_data::current().brightness.flatten().is_some();
-    let sliders: Vec<Slider> = if has_brightness { vec![Slider::Volume, Slider::Brightness] } else { vec![Slider::Volume, Slider::Brightness] };
-    for (i, s) in sliders.iter().enumerate() {
+    for (i, s) in [Slider::Volume, Slider::Brightness].iter().enumerate() {
         let t = r.t + ctx.px(15.0) + i as f32 * (h + ctx.px(12.0));
         let b = Box2::new(x0, t, x0 + w, t + h);
         let v = slider_value(*s);
@@ -223,21 +239,7 @@ fn osd(ctx: &mut Ctx, r: Box2, open: bool) {
         gfx::fill_rrect(ctx.kit, Box2::new(b.l, fill_top, b.r, b.b), w / 2.0, c.secondary, 1.0);
         let hc = fill_top + w / 2.0;
         gfx::fill_circle(ctx.kit, (b.l + b.r) / 2.0, hc, w / 2.0, c.inverse_surface, 1.0);
-        let glyph = match s {
-            Slider::Volume => {
-                let fresh = MUTE.lock().unwrap_or_else(|e| e.into_inner()).filter(|(_, at)| crate::shell::frame::now_ms() - at < 1500.0);
-                let muted = fresh.map_or_else(|| crate::shell::bar_data::current().volume.is_some_and(|(_, m)| m), |(m, _)| m);
-                if muted || v <= 0.0 {
-                    "volume_off"
-                } else if v < 0.5 {
-                    "volume_down"
-                } else {
-                    "volume_up"
-                }
-            }
-            Slider::Brightness => "brightness_6",
-        };
-        ctx.icon(glyph, (b.l + b.r) / 2.0, hc, 10.0, c.inverse_on_surface);
+        ctx.icon(slider_glyph(*s), (b.l + b.r) / 2.0, hc, 10.0, c.inverse_on_surface);
         ctx.hit(b, Hit::Slider(*s, Box2::new(b.l + ctx.dx, b.t + ctx.dy, b.r + ctx.dx, b.b + ctx.dy)));
     }
     // Under the brightness slider: the schedule, opened beside the sliders.
@@ -257,7 +259,7 @@ fn osd(ctx: &mut Ctx, r: Box2, open: bool) {
 const SCHEDULE_W: f32 = 290.0;
 
 /// The brightness schedule: the "Automatic" switch, then a slider per period of the day.
-fn schedule(ctx: &mut Ctx, r: Box2) {
+pub fn schedule(ctx: &mut Ctx, r: Box2) {
     use crate::model::brightness as b;
     use crate::shell::frame::panels::Level;
     let c = ctx.c;
@@ -387,20 +389,15 @@ fn popout(ctx: &mut Ctx, st: &State, idx: usize, r: Box2) {
             let name = d.network.flatten();
             let head = match (&name, nets.len()) {
                 (Some(n), _) => format!("Connected to {n}"),
+                (None, k) if k > 0 && crate::shell::sysinfo::current().wifi_hidden => format!("{k} networks saved"),
                 (None, 0) => "No networks available".to_string(),
                 (None, k) => format!("{k} networks available"),
             };
             ctx.text(&head, line(1.3), small, Align::Start, c.on_surface_variant);
             for (i, n) in nets.iter().take(6).enumerate() {
                 let b = Box2::new(inner.l, inner.t + ctx.px(68.0 + 34.0 * i as f32), inner.r, inner.t + ctx.px(98.0 + 34.0 * i as f32));
-                let glyph = match n.signal {
-                    75..=100 => "wifi",
-                    50..=74 => "network_wifi_3_bar",
-                    25..=49 => "network_wifi_2_bar",
-                    _ => "network_wifi_1_bar",
-                };
-                ctx.icon(glyph, b.l + ctx.px(10.0), (b.t + b.b) / 2.0, 12.0, if n.connected { c.primary } else { c.on_surface });
-                ctx.text(&n.ssid, Box2::new(b.l + ctx.px(28.0), b.t, b.r - ctx.px(40.0), b.b), f, Align::Start, if n.connected { c.primary } else { c.on_surface });
+                ctx.icon(sys_link::wifi_glyph(n), b.l + ctx.px(10.0), (b.t + b.b) / 2.0, 12.0, if n.connected { ctx.accent_ink() } else { c.on_surface });
+                ctx.text(&n.ssid, Box2::new(b.l + ctx.px(28.0), b.t, b.r - ctx.px(40.0), b.b), f, Align::Start, if n.connected { ctx.accent_ink() } else { c.on_surface });
                 ctx.state_layer(b, ctx.px(15.0), &Hit::WifiNetwork(i));
                 ctx.hit(b, Hit::WifiNetwork(i));
                 if n.secured {
@@ -420,12 +417,14 @@ fn popout(ctx: &mut Ctx, st: &State, idx: usize, r: Box2) {
             ctx.text(&format!("{} devices paired ({connected} connected)", devs.len()), line(1.3), small, Align::Start, c.on_surface_variant);
             for (i, dv) in devs.iter().take(6).enumerate() {
                 let b = Box2::new(inner.l, inner.t + ctx.px(68.0 + 34.0 * i as f32), inner.r, inner.t + ctx.px(98.0 + 34.0 * i as f32));
-                ctx.icon("bluetooth", b.l + ctx.px(10.0), (b.t + b.b) / 2.0, 12.0, if dv.connected { c.primary } else { c.on_surface });
+                ctx.icon("bluetooth", b.l + ctx.px(10.0), (b.t + b.b) / 2.0, 12.0, if dv.connected { ctx.accent_ink() } else { c.on_surface });
                 ctx.text(&dv.name, Box2::new(b.l + ctx.px(28.0), b.t, b.r, b.b), f, Align::Start, c.on_surface);
+                ctx.state_layer(b, ctx.px(15.0), &Hit::BtDevice(i));
+                ctx.hit(b, Hit::BtDevice(i));
             }
             let ob = Box2::new(inner.r - ctx.px(110.0), inner.b - ctx.px(26.0), inner.r, inner.b);
             ctx.state_layer(ob, ctx.px(13.0), &Hit::OpenSettings("ms-settings:bluetooth"));
-            ctx.text("Open settings", ob, small, Align::End, c.primary);
+            ctx.text("Open settings", ob, small, Align::End, ctx.accent_ink());
             ctx.hit(ob, Hit::OpenSettings("ms-settings:bluetooth"));
         }
         Some(4) => {
@@ -484,7 +483,7 @@ fn popout(ctx: &mut Ctx, st: &State, idx: usize, r: Box2) {
                 let cy = (b.t + b.b) / 2.0;
                 let ink = if item.enabled { c.on_surface } else { c.outline };
                 if item.checked {
-                    ctx.icon("check", b.l + ctx.px(14.0), cy, 11.0, c.primary);
+                    ctx.icon("check", b.l + ctx.px(14.0), cy, 11.0, ctx.accent_ink());
                 }
                 ctx.text(&item.text, Box2::new(b.l + ctx.px(30.0), b.t, b.r - ctx.px(24.0), b.b), f, Align::Start, ink);
                 if item.submenu {
@@ -504,11 +503,27 @@ fn popout(ctx: &mut Ctx, st: &State, idx: usize, r: Box2) {
 
 // ------------------------------------------------------------------------------ a task group's panel
 
+/// The line under a group's windows, logical px: its sound, and what can be done with the program.
+const FOOT: f32 = 34.0;
+/// The line of its habits under that; a panel of the tools alone: its width, and the program's name over them.
+const HABITS: f32 = 32.0;
+const TOOLS_WIDE: f32 = 264.0;
+const NAMED: f32 = 34.0;
+
 /// The accepted canvas's panel: a row (a column on a vertical edge) of cells, each the window's
 /// icon and title over its live picture (a minimized one: its icon, veiled), the hovered one lit.
 fn thumbnails(ctx: &mut Ctx, st: &State, idx: usize, inner: Box2, key: u64) {
     let c = ctx.c;
     let (exe, windows) = crate::shell::task_windows::group(key);
+    let shown = crate::shell::task_windows::shown(key);
+    if !shown.pictures {
+        let icon = Box2::new(inner.l, inner.t, inner.l + ctx.px(26.0), inner.t + ctx.px(26.0));
+        crate::shell::widgets::program_icon(ctx.kit, ctx.s * 26.0 / 19.0, exe.as_deref(), icon, c.on_surface_variant);
+        let name = exe.as_deref().map(crate::model::procs::titled).or(windows.first().map(|w| w.title.clone())).unwrap_or_default();
+        ctx.text(&name, Box2::new(icon.r + ctx.px(8.0), icon.t, inner.r, icon.b), ctx.font(Face::Sans, 12.5, 600), Align::Start, c.on_surface);
+        let below = inner.t + ctx.px(NAMED);
+        return foot(ctx, st, idx, Box2::new(inner.l, below, inner.r, below + ctx.px(28.0)), key, exe.as_deref(), windows.len());
+    }
     let vertical = st.mons[idx].widget.as_ref().is_some_and(|w| matches!(w.side, Side::Left | Side::Right));
     let (cw, ch) = if vertical { (192.0, 150.0) } else { (232.0, 176.0) };
     let (shot_w, shot_h) = if vertical { (180.0, 112.0) } else { (220.0, 138.0) };
@@ -524,7 +539,10 @@ fn thumbnails(ctx: &mut Ctx, st: &State, idx: usize, inner: Box2, key: u64) {
         let icon = Box2::new(row.l, row.t + ctx.px(2.0), row.l + ctx.px(16.0), row.t + ctx.px(18.0));
         crate::shell::widgets::program_icon(ctx.kit, ctx.s * 16.0 / 19.0, exe.as_deref(), icon, c.on_surface_variant);
         let ink = if ctx.hovered(&hit) { c.on_surface } else { c.on_surface_variant };
-        ctx.text(&w.title, Box2::new(row.l + ctx.px(24.0), row.t, row.r, row.b), font, Align::Start, ink);
+        let close = Hit::ThumbClose(key, i);
+        let cross = Box2::new(row.r - ctx.px(20.0), row.t, row.r, row.b);
+        let near = ctx.hovered(&hit) || ctx.hovered(&close);
+        ctx.text(&w.title, Box2::new(row.l + ctx.px(24.0), row.t, if near { cross.l - ctx.px(4.0) } else { row.r }, row.b), font, Align::Start, ink);
         let shot = Box2::new(cell.l + pad, row.b + pad, cell.l + pad + ctx.px(shot_w), row.b + pad + ctx.px(shot_h));
         gfx::fill_rrect(ctx.kit, shot, ctx.px(6.0), c.surface_container, 1.0);
         if w.minimized {
@@ -536,7 +554,90 @@ fn thumbnails(ctx: &mut Ctx, st: &State, idx: usize, inner: Box2, key: u64) {
             crate::shell::frame::thumb::want(st.mons[idx].id, st.mons[idx].picture_hwnd(), source, Box2::new(shot.l + ctx.dx, shot.t + ctx.dy, shot.r + ctx.dx, shot.b + ctx.dy));
         }
         ctx.hit(cell, hit);
+        // The cross answers over its window, and is drawn where the pointer can want it.
+        ctx.hit(cross, close.clone());
+        if near {
+            if ctx.hovered(&close) {
+                gfx::fill_rrect(ctx.kit, cross, ctx.px(5.0), c.error, 1.0);
+            }
+            ctx.icon("close", (cross.l + cross.r) / 2.0, (cross.t + cross.b) / 2.0, 10.0, if ctx.hovered(&close) { c.on_error } else { c.on_surface_variant });
+        }
     }
+    let n = windows.len().min(THUMBS) as f32;
+    let below = if vertical { inner.t - ctx.px(4.0) + (ch + gap) * n } else { inner.t - ctx.px(4.0) + ch + ctx.px(6.0) };
+    foot(ctx, st, idx, Box2::new(inner.l, below, inner.r, below + ctx.px(28.0)), key, exe.as_deref(), windows.len());
+}
+
+/// The line under them: how loud the program is where it has a sound, then another window of it, its pin, and
+/// all of it closed.
+fn foot(ctx: &mut Ctx, st: &State, idx: usize, row: Box2, key: u64, exe: Option<&str>, windows: usize) {
+    let c = ctx.c;
+    let Some(exe) = exe else { return };
+    let pinned = st.mons[idx].widget.as_ref().and_then(|w| st.settings.shell.edge(w.side).widgets.get(w.index)).is_some_and(|w| w.pinned.iter().any(|p| p.eq_ignore_ascii_case(exe)));
+    let side = row.h();
+    let mut x = row.r;
+    let mut buttons = vec![(Hit::GroupPin(key), "keep", pinned), (Hit::GroupNew(key), "add", false)];
+    if windows > 1 {
+        buttons.insert(0, (Hit::GroupClose(key), "close", false));
+    }
+    for (hit, glyph, on) in buttons {
+        let b = Box2::new(x - side, row.t, x, row.b);
+        if on {
+            gfx::fill_rrect(ctx.kit, b, ctx.px(8.0), c.primary, 0.22);
+        }
+        ctx.state_layer(b, ctx.px(8.0), &hit);
+        ctx.icon(glyph, (b.l + b.r) / 2.0, (b.t + b.b) / 2.0, 11.0, if on { ctx.accent_ink() } else { c.on_surface_variant });
+        ctx.hit(b, hit);
+        x -= side + ctx.px(2.0);
+    }
+    let shown = crate::shell::task_windows::shown(key);
+    habits(ctx, Box2::new(row.l, row.b + ctx.px(4.0), row.r, row.b + ctx.px(HABITS)), key, exe, &shown.habits);
+    if !shown.volume {
+        return;
+    }
+    let Some(v) = crate::shell::bar_data::current().voices.into_iter().find(|v| v.is(exe)) else { return };
+    let hit = Hit::GroupMute(key);
+    let b = Box2::new(row.l, row.t, row.l + side, row.b);
+    ctx.state_layer(b, ctx.px(8.0), &hit);
+    ctx.icon(if v.muted { "volume_off" } else { "volume_up" }, (b.l + b.r) / 2.0, (b.t + b.b) / 2.0, 11.0, if v.muted { c.outline } else { c.on_surface });
+    ctx.hit(b, hit);
+    let track = Box2::new(b.r + ctx.px(8.0), row.t, x - ctx.px(6.0), row.b);
+    if track.w() > ctx.px(30.0) {
+        crate::shell::dress::slider(ctx.kit, &crate::shell::dress::now(), track, v.level as f32 / 100.0, !v.muted, ctx.s);
+        let at = Box2::new(track.l + ctx.dx, track.t + ctx.dy, track.r + ctx.dx, track.b + ctx.dy);
+        ctx.hit(track, Hit::Level(crate::shell::frame::panels::Level::Voice(key), at));
+    }
+}
+
+/// How the program is held: a button to a habit, and in words the one that is pointed at.
+fn habits(ctx: &mut Ctx, row: Box2, key: u64, exe: &str, tools: &[crate::model::tasks::Tool]) {
+    let c = ctx.c;
+    let side = row.h();
+    let mut x = row.l;
+    // In words: the one pointed at, else those that are on.
+    let mut said = String::new();
+    let mut held: Vec<&str> = Vec::new();
+    for t in tools {
+        let Some(h) = t.habit() else { continue };
+        let on = crate::shell::automation::holds(exe, h);
+        let hit = Hit::GroupHold(key, h);
+        let b = Box2::new(x, row.t, x + side, row.b);
+        if on {
+            gfx::fill_rrect(ctx.kit, b, ctx.px(8.0), c.primary, 1.0);
+            held.push(t.title());
+        }
+        ctx.state_layer(b, ctx.px(8.0), &hit);
+        ctx.icon(t.icon(), (b.l + b.r) / 2.0, (b.t + b.b) / 2.0, 11.0, if on { c.on_primary } else { c.on_surface_variant });
+        if ctx.hovered(&hit) {
+            said = format!("{}: {}", t.title(), if on { "on" } else { "off" });
+        }
+        ctx.hit(b, hit);
+        x += side + ctx.px(4.0);
+    }
+    if said.is_empty() {
+        said = held.join(", ");
+    }
+    ctx.text(&said, Box2::new(x + ctx.px(4.0), row.t, row.r, row.b), ctx.font(Face::Sans, 10.0, 400), Align::Start, c.on_surface_variant);
 }
 
 // ------------------------------------------------------------------------------ the tray's curtain
@@ -600,7 +701,7 @@ fn curtain(ctx: &mut Ctx, st: &State, inner: Box2) {
         let size = ctx.px(18.0);
         let d = Box2::new(row.l + ctx.px(6.0), cy - size / 2.0, row.l + ctx.px(6.0) + size, cy + size / 2.0);
         match &item.bgra {
-            Some((iw, ih, px)) => gfx::image(ctx.kit, &format!("tray:{}@{}", item.key, px.as_ptr() as usize), *iw, *ih, px, d, 1.0, None),
+            Some(p) => crate::shell::widgets::tray_picture(ctx.kit, item.key, p, d, c.surface, c.on_surface),
             None => ctx.icon("apps", (d.l + d.r) / 2.0, cy, 12.0, c.secondary),
         }
         let first = item.tip.lines().next().unwrap_or("").trim();
@@ -715,7 +816,8 @@ fn notifications(ctx: &mut Ctx, r: Box2) {
         let small = ctx.font(Face::Sans, 10.0, 400);
         let tl = b.l + ctx.px(56.0);
         let (sw, _) = gfx::measure(ctx.kit, &n.summary, f);
-        let sumw = sw.min(b.r - tl - ctx.px(70.0));
+        // (A pixel more than it measures, or its last letters go for an ellipsis.)
+        let sumw = (sw + 1.0).min(b.r - tl - ctx.px(70.0));
         ctx.text(&n.summary, Box2::new(tl, b.t + ctx.px(8.0), tl + sumw, b.t + ctx.px(28.0)), f, Align::Start, c.on_surface);
         ctx.text(&format!(" • {}", notifs::age(n.born, now)), Box2::new(tl + sumw, b.t + ctx.px(8.0), b.r - ctx.px(30.0), b.t + ctx.px(28.0)), small, Align::Start, c.outline);
         let body = Box2::new(tl, b.t + ctx.px(27.0), b.r - ctx.px(12.0), if n.expanded { b.b - ctx.px(8.0) } else { b.t + ctx.px(47.0) });
@@ -791,6 +893,11 @@ pub fn act(id: crate::model::ids::MonitorId, hit: &Hit, button: Button) -> bool 
                 }
             }
         }
+        (Hit::BtDevice(i), Button::Left) => {
+            if let Some(d) = sys_link::bt_devices().get(*i) {
+                crate::shell::sysinfo::bt_connect(d, !d.connected);
+            }
+        }
         (Hit::OpenSettings(uri), Button::Left) => {
             crate::shell::sources::open(uri);
         }
@@ -811,10 +918,52 @@ pub fn act(id: crate::model::ids::MonitorId, hit: &Hit, button: Button) -> bool 
             }
             crate::shell::bar_panel::close();
         }
+        // Closed windows leave the panel by themselves; the last one takes it along.
+        (Hit::ThumbClose(key, i), Button::Left) | (Hit::Thumb(key, i), Button::Middle) => {
+            let windows = crate::shell::task_windows::group(*key).1;
+            if let Some(w) = windows.get(*i) {
+                crate::shell::place::close(w.id);
+            }
+            if windows.len() < 2 {
+                crate::shell::bar_panel::close();
+            }
+        }
+        (Hit::GroupMute(key), Button::Left) => {
+            if let Some(v) = crate::shell::task_windows::group(*key).0.and_then(|e| crate::shell::bar_data::current().voices.into_iter().find(|v| v.is(&e))) {
+                command(Command::VoiceMute(v.exe, !v.muted));
+            }
+        }
+        (Hit::GroupHold(key, h), Button::Left) => {
+            if let Some(exe) = crate::shell::task_windows::group(*key).0 {
+                crate::shell::automation::hold(&exe, *h, !crate::shell::automation::holds(&exe, *h));
+            }
+        }
+        (Hit::GroupNew(key), Button::Left) => {
+            let (exe, windows) = crate::shell::task_windows::group(*key);
+            let t = crate::model::tasks::Task { exe, windows, focused: false, current: false, pinned: false };
+            crate::shell::bar_panel::close();
+            if let Some(r) = crate::model::tasks::new_instance(&t) {
+                crate::shell::frame::run_task(id, r);
+            }
+        }
+        (Hit::GroupPin(key), Button::Left) => {
+            let at = crate::shell::frame::state().mons.iter().find(|m| m.id == id).and_then(|m| m.open_widget().map(|w| (w.side, w.index)));
+            if let (Some((side, index)), Some(exe)) = (at, crate::shell::task_windows::group(*key).0) {
+                let (flat, pins) = crate::shell::frame::widget_flat(side, index);
+                let on = !pins.iter().any(|p| p.eq_ignore_ascii_case(&exe));
+                crate::shell::task_menu::set_pins(flat, crate::model::tasks::with_pin(&pins, &exe, on));
+            }
+        }
+        (Hit::GroupClose(key), Button::Left) => {
+            for w in crate::shell::task_windows::group(*key).1 {
+                crate::shell::place::close(w.id);
+            }
+            crate::shell::bar_panel::close();
+        }
         (Hit::TrayMenu(key, i), Button::Left) => {
-            // A submenu stays the program's own: its native menu opens as a right click does.
+            // What opens further does so in the icon's own menu.
             if crate::shell::tray_menu::items(*key).get(*i).is_some_and(|m| m.submenu) {
-                crate::shell::frame::tray_link::click(*key, Button::Right, 0.0, 0.0);
+                crate::shell::frame::tray_click(id, *key, None, Button::Right);
             } else {
                 crate::shell::tray_menu::invoke(*key, *i);
             }

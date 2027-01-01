@@ -22,6 +22,8 @@ pub struct Weather {
     pub high_c: f32,
     pub low_c: f32,
     pub area: String,
+    /// The minutes of the day the sun rises and sets.
+    pub sun: Option<(u32, u32)>,
 }
 
 /// A j1 reply as the card reads it; `None` for anything else (an error page, a cut-off body).
@@ -52,6 +54,7 @@ pub fn parse(text: &str) -> Option<Weather> {
         high_c: num(today, "maxtempC")?,
         low_c: num(today, "mintempC")?,
         area: root.get("nearest_area").and_then(|a| a.at(0)).and_then(|a| text_of(a, "areaName")).unwrap_or_default(),
+        sun: minutes("sunrise").zip(minutes("sunset")),
     })
 }
 
@@ -106,24 +109,26 @@ pub fn uptime(secs: u64) -> String {
 
 // ------------------------------------------------------------------------------- JSON
 
-/// Just enough JSON for a j1 reply. shortcut: numbers are kept as text and `\u` escapes
-/// outside the BMP are replaced; a reply that needs more is still `None`, never a panic.
-enum Json {
+/// Just enough JSON for a j1 reply and a line of [`crate::model::lent`]. shortcut: `\u` escapes outside
+/// the BMP are replaced; a text that needs more is still `None`, never a panic.
+pub(crate) enum Json {
     Text(String),
+    Num(f64),
+    Yes,
     Other,
     List(Vec<Json>),
     Map(BTreeMap<String, Json>),
 }
 
 impl Json {
-    fn parse(text: &str) -> Option<Json> {
+    pub(crate) fn parse(text: &str) -> Option<Json> {
         let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0 };
         let v = p.value()?;
         p.ws();
         (p.i == p.s.len()).then_some(v)
     }
 
-    fn get(&self, k: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, k: &str) -> Option<&Json> {
         match self {
             Json::Map(m) => m.get(k),
             _ => None,
@@ -137,7 +142,14 @@ impl Json {
         }
     }
 
-    fn str(&self) -> Option<&str> {
+    pub(crate) fn num(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn str(&self) -> Option<&str> {
         match self {
             Json::Text(s) => Some(s),
             _ => None,
@@ -218,7 +230,10 @@ impl Parser<'_> {
                 if self.i == start {
                     return None;
                 }
-                Json::Other
+                match std::str::from_utf8(&self.s[start..self.i]).ok()? {
+                    "true" => Json::Yes,
+                    w => w.parse().map_or(Json::Other, Json::Num),
+                }
             }
         };
         self.depth -= 1;

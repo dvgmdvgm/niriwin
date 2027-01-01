@@ -102,6 +102,8 @@ fn main() {
     // The safety net, before a single window is moved: the watchdog that brings
     // everything back if we die, the window that hears the session end, and one
     // stateless scan for whatever a previous run left off the desktop (issue 11 §2).
+    // On this thread, which is the one that pumps.
+    niriwin::shell::menu::prepare();
     lifecycle::spawn_watchdog();
     lifecycle::install_session_window(&mut log);
     tray::install(&mut log);

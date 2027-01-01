@@ -208,6 +208,8 @@ pub fn clean_exit(reason: &str) {
     // with (ticket 28).
     // Our Shell_TrayWnd goes before the taskbar comes back: icons go to Explorer again.
     crate::shell::tray_host::stop();
+    // Whom a habit muted or held back speaks and runs again.
+    crate::shell::automation::release();
     // The Frame shell moved Windows' volume flyout off screen (ADR 0009 §11): back it goes.
     crate::shell::osd_hook::restore();
     if bar::deregister() {
@@ -370,6 +372,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             crate::shell::monitors::forget();
             RESYNC.store(msg, Ordering::Relaxed);
             DefWindowProcW(hwnd, msg, w, l)
+        }
+        _ if msg == crate::shell::rustauncher::up() => {
+            crate::shell::rustauncher::look_again();
+            LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, w, l),
     }

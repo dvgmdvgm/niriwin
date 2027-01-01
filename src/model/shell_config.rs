@@ -158,6 +158,8 @@ impl Trigger {
 /// The shell-wide hover delay, ms: the default and the legal range.
 pub const HOVER_DELAY_DEFAULT: f64 = 150.0;
 pub const HOVER_DELAY: (f32, f32) = (0.0, 5000.0);
+/// ms what the pointer opened outlives the pointer's leaving it (`hover-grace`); the same range.
+pub const HOVER_GRACE_DEFAULT: f64 = 300.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drawer {
@@ -181,6 +183,7 @@ pub struct ShellSettings {
     pub drawers: [Drawer; 6],
     /// ms a pointer rests before a hover drawer or hover panel opens.
     pub hover_delay: f64,
+    pub hover_grace: f64,
     pub preset: Preset,
     pub tokens: BarStyle,
     /// Whether a workspace with no window is dressed (ADR 0021), where the skin has a dress for it.
@@ -257,6 +260,7 @@ pub struct ShellFile {
     pub drawer_trigger_area: [Option<(f64, f64)>; 6],
     pub drawer_hover_delay: [Option<f64>; 6],
     pub hover_delay: Option<f64>,
+    pub hover_grace: Option<f64>,
     pub desk: Option<bool>,
 }
 
@@ -280,6 +284,7 @@ impl ShellFile {
         each(&mut self.drawer_trigger_area, &other.drawer_trigger_area);
         each(&mut self.drawer_hover_delay, &other.drawer_hover_delay);
         self.hover_delay = self.hover_delay.or(other.hover_delay);
+        self.hover_grace = self.hover_grace.or(other.hover_grace);
         self.desk = self.desk.or(other.desk);
     }
 }
@@ -348,6 +353,7 @@ pub fn resolve(cfg: &Config) -> ShellSettings {
         edges,
         drawers,
         hover_delay: file.hover_delay.unwrap_or(HOVER_DELAY_DEFAULT),
+        hover_grace: file.hover_grace.unwrap_or(HOVER_GRACE_DEFAULT),
         preset: cfg.bar_preset,
         tokens: cfg.bar_style.clone(),
         desk: file.desk.unwrap_or(true),
@@ -695,6 +701,8 @@ impl Config {
             delay_of(value).map(|n| f.drawer_hover_delay[i] = Some(n)).is_some()
         } else if key == "hover-delay" {
             delay_of(value).map(|n| f.hover_delay = Some(n)).is_some()
+        } else if key == "hover-grace" {
+            delay_of(value).map(|n| f.hover_grace = Some(n)).is_some()
         } else if key == "desk" {
             value.as_bool().map(|b| f.desk = Some(b)).is_some()
         } else if let (Some(side), Some(e)) = (Side::parse(key).filter(|_| key == key.to_ascii_lowercase()), value.as_table_like()) {
@@ -775,7 +783,7 @@ pub fn keys() -> Vec<String> {
     for d in DRAWERS {
         out.extend(["", "-edge", "-zone", "-trigger", "-trigger-area", "-hover-delay"].map(|k| format!("shell.{d}{k}")));
     }
-    out.extend(["shell.hover-delay", "shell.desk"].map(String::from));
+    out.extend(["shell.hover-delay", "shell.hover-grace", "shell.desk"].map(String::from));
     for s in SIDES {
         out.extend(["state", "thickness", "auto-hide", "widgets"].map(|k| format!("shell.{}.{k}", s.word())));
         for z in bar_widgets::ZONE_WORDS {
@@ -802,6 +810,7 @@ enum Slot {
     DrawerArea(usize),
     DrawerDelay(usize),
     HoverDelay,
+    HoverGrace,
     Desk,
     State(Side),
     Thickness(Side),
@@ -825,6 +834,9 @@ fn slot(id: &str) -> Option<Slot> {
     }
     if rest == "hover-delay" {
         return Some(Slot::HoverDelay);
+    }
+    if rest == "hover-grace" {
+        return Some(Slot::HoverGrace);
     }
     if rest == "desk" {
         return Some(Slot::Desk);
@@ -862,6 +874,7 @@ pub fn file_value(cfg: &Config, id: &str) -> Option<String> {
         Slot::DrawerArea(i) => f.drawer_trigger_area[i].map(spell_area),
         Slot::DrawerDelay(i) => f.drawer_hover_delay[i].map(|n| n.to_string()),
         Slot::HoverDelay => f.hover_delay.map(|n| n.to_string()),
+        Slot::HoverGrace => f.hover_grace.map(|n| n.to_string()),
         Slot::Desk => f.desk.map(|b| b.to_string()),
         Slot::State(s) => f.state[s as usize].map(|x| quoted(x.word())),
         Slot::Thickness(s) => f.thickness[s as usize].map(|n| n.to_string()),
@@ -882,6 +895,7 @@ pub fn resolved_value(cfg: &Config, id: &str) -> Option<String> {
         Slot::DrawerArea(i) => Some(spell_area(r.drawers[i].trigger_area)),
         Slot::DrawerDelay(i) => r.drawers[i].hover_delay.map(|n| n.to_string()),
         Slot::HoverDelay => Some(r.hover_delay.to_string()),
+        Slot::HoverGrace => Some(r.hover_grace.to_string()),
         Slot::Desk => Some(r.desk.to_string()),
         Slot::State(s) => Some(quoted(r.edge(s).state.word())),
         Slot::Thickness(s) => r.edge(s).thickness.map(|n| n.to_string()),
@@ -922,6 +936,7 @@ pub fn edit(cfg: &mut Config, id: &str, text: &str) -> bool {
         }
         Slot::DrawerDelay(i) => text.trim().parse::<f64>().ok().filter(|n| crate::model::frame_config::in_range(*n, HOVER_DELAY)).map(|n| f.drawer_hover_delay[i] = Some(n)).is_some(),
         Slot::HoverDelay => text.trim().parse::<f64>().ok().filter(|n| crate::model::frame_config::in_range(*n, HOVER_DELAY)).map(|n| f.hover_delay = Some(n)).is_some(),
+        Slot::HoverGrace => text.trim().parse::<f64>().ok().filter(|n| crate::model::frame_config::in_range(*n, HOVER_DELAY)).map(|n| f.hover_grace = Some(n)).is_some(),
         Slot::State(s) => EdgeState::parse(text).map(|x| f.state[s as usize] = Some(x)).is_some(),
         Slot::Thickness(s) => {
             let n = text.trim().parse::<f64>().ok().filter(|n| crate::model::frame_config::in_range(*n, THICKNESS));
@@ -1115,7 +1130,7 @@ pub fn kind_of(id: &str) -> Option<crate::model::settings::Kind> {
         Slot::DrawerZone(_) => Kind::Choice(&bar_widgets::ZONE_WORDS),
         Slot::DrawerTrigger(_) => Kind::Choice(&TRIGGER_WORDS),
         Slot::DrawerArea(_) => Kind::Line,
-        Slot::DrawerDelay(_) | Slot::HoverDelay => Kind::Number,
+        Slot::DrawerDelay(_) | Slot::HoverDelay | Slot::HoverGrace => Kind::Number,
         Slot::State(_) => Kind::Choice(&STATE_WORDS),
         Slot::Thickness(_) => Kind::Pixels,
         Slot::Widgets(_) | Slot::Zone(..) => Kind::Line,

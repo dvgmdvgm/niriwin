@@ -1181,6 +1181,26 @@ mod pick {
 }
 
 #[test]
+fn a_followed_wallpaper_is_nobodys_draft_so_a_choice_is_still_saved() {
+    use niriwin::model::settings::{palette_from_pixels, Value};
+    let mut cfg = Config::default();
+    cfg.follow_wallpaper = true;
+    let mut session = Session::new(&cfg);
+    // A dark picture with an orange part: not the shipped palette.
+    let mut picture = vec![0x10_18_30; 800];
+    picture.extend([0xF0_80_20; 200]);
+    let palette = palette_from_pixels(&picture);
+    let effect = session.apply(&mut cfg, &Intent::FollowPalette(palette));
+    assert!(effect.changed && !effect.save);
+    assert_eq!((cfg.palette, session.snapshot(&cfg).dirty), (palette, 0));
+    assert!(session.apply(&mut cfg, &Intent::Keep("frame.skin", Value::Chosen("glass"))).save);
+    // Cancel after a draft goes back to the colours being followed, not to those of the start.
+    session.apply(&mut cfg, &gap("24"));
+    session.apply(&mut cfg, &Intent::Cancel);
+    assert_eq!(cfg.palette, palette);
+}
+
+#[test]
 fn a_choice_made_on_the_shell_is_saved_at_once_but_never_takes_a_draft_with_it() {
     use niriwin::model::skin::Skin;
     let skin = |w| Intent::Keep("frame.skin", Value::Chosen(w));

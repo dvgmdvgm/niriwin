@@ -217,6 +217,7 @@ pub fn spread(cfg: &Config) {
     // it the one surface a palette edit left in the old theme.
     overview_ui::set_colors(&desk);
     clipboard::set_enabled(cfg.shelf.clipboard_history);
+    crate::shell::rustauncher::set_wanted(cfg.shelf.clipboard_history, cfg.shelf.clipboard_size);
 
     // The top bar's switch, its height and the roles it paints with. At startup it lands
     // before the first topology, so the first application-bar registration is already the
@@ -231,6 +232,8 @@ pub fn spread(cfg: &Config) {
     // The tray host and the taskbar rule for the other layouts.
     crate::shell::taskbar::follow(cfg);
     crate::shell::brightness::configure(&cfg.frame);
+    crate::shell::automation::configure(&cfg.frame.rules);
+    crate::shell::bar_panel::configure_tiles(cfg.frame.tiles.clone());
 }
 
 /// **The one act that writes the file**, and the whole of the I/O around it: read the

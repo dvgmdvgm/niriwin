@@ -1958,6 +1958,17 @@ export component SwatchRow inherits VerticalLayout {
     }
 }
 
+// One setting of the table that is a word of several, or a line that is typed.
+export struct WordData {
+    key: string,
+    label: string,
+    note: string,
+    // None: it is typed.
+    options: [string],
+    current: int,
+    value: string,
+}
+
 // One plain setting from the table - a switch or a slider - with its words. Rows made from
 // the table (`model::settings::entries`) rather than written out: the label and note come
 // with the data, so they cannot drift.

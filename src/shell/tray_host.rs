@@ -504,7 +504,10 @@ unsafe fn copydata(w: WPARAM, l: LPARAM) -> LRESULT {
         1 => match tray_wire::parse_notify(bytes) {
             Some(d) => {
                 let accepted = apply(&d);
-                let mut copy = tray_wire::without_info(bytes);
+                // With nobody here to show a balloon it is Explorer's to show.
+                // One that is held quiet shows none at all.
+                let quiet = || crate::shell::automation::holds(&exe_of(HWND(handle(d.hwnd))), crate::model::automation::Habit::Quiet);
+                let mut copy = if crate::shell::frame::notifs::taken() || quiet() { tray_wire::without_info(bytes) } else { bytes.to_vec() };
                 let fwd = COPYDATASTRUCT { dwData: 1, cbData: copy.len() as u32, lpData: copy.as_mut_ptr() as *mut _ };
                 forward(WM_COPYDATA, w, LPARAM(&fwd as *const _ as isize));
                 LRESULT(accepted as isize)

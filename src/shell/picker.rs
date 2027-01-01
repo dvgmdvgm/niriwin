@@ -37,13 +37,13 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM}
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, GetSystemMetrics, LoadCursorW, SetCursor, SetLayeredWindowAttributes,
-    SetWindowPos, ShowWindow, HWND_TOPMOST, IDC_CROSS, LWA_ALPHA, MA_NOACTIVATE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    ShowWindow, IDC_CROSS, LWA_ALPHA, MA_NOACTIVATE, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_SHOWWINDOW, SW_HIDE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_SETCURSOR,
 };
 
 use crate::model::attrs::Identity;
-use crate::shell::{overlay, win};
+use crate::shell::{overlay, win, zorder};
 
 /// The crosshair window once made; made on first use, on the pump's thread, and kept.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -60,7 +60,7 @@ pub fn start() -> Option<HWND> {
         let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
         // Re-measured each time: a monitor may have come or gone since the last pick.
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        zorder::put(hwnd, zorder::Tier::Picker, Some((x, y, w, h)), SWP_SHOWWINDOW);
         crosshair();
     }
     Some(hwnd)

@@ -58,7 +58,7 @@ impl Dress {
         self.skin != Skin::Amber
     }
 
-    fn face(&self) -> Face {
+    pub fn face(&self) -> Face {
         match self.skin {
             Skin::Notch | Skin::Shade => Face::Sans,
             Skin::Showcase => Face::Rubik,
@@ -139,6 +139,23 @@ fn hard_shadow(kit: &Kit, x: Box2, r: f32, d: f32, rgb: u32, a: f32) {
     let Some(g) = gfx::geometry(kit, &body, false) else { return };
     let Some(rest) = gfx::outside(kit, &g, x.r + d + 1.0, x.b + d + 1.0) else { return };
     gfx::layer(kit, a, Some(&rest), || rr(kit, Box2::new(x.l + d, x.t + d, x.r + d, x.b + d), r, rgb, 1.0));
+}
+
+/// What the worn skin lays on its ground, for a program that dresses itself the same ([`crate::shell::rustauncher`]):
+/// a card there, and the line round things.
+pub struct Surface {
+    pub card: u32,
+    pub line: u32,
+}
+
+pub fn surface() -> Surface {
+    let d = now();
+    let (card, line) = match d.skin {
+        Skin::Showcase => (showcase::CARD2, showcase::CARD),
+        Skin::Stickers => (stickers::page(look::is_night()).sheet, d.line()),
+        _ => (gfx::mix(d.c.ground, d.c.ink, 0.10), gfx::mix(d.c.ground, d.c.ink, 0.18)),
+    };
+    Surface { card, line }
 }
 
 // ------------------------------------------------------------------------------ the ring
@@ -560,7 +577,10 @@ pub fn rim(kit: &Kit, d: &Dress, side: Side, x: Box2, u: f32) {
 
 /// **The body of a drawer that comes out of an edge** in a skin of its own.
 pub fn drawer(kit: &Kit, d: &Dress, x: Box2, u: f32) {
-    let r = drawer_corner(d.skin) * u;
+    sheet(kit, d, x, drawer_corner(d.skin) * u, u);
+}
+
+fn sheet(kit: &Kit, d: &Dress, x: Box2, r: f32, u: f32) {
     if d.skin == Skin::Stickers {
         rr(kit, Box2::new(x.l + 6.0 * u, x.t + 6.0 * u, x.r + 6.0 * u, x.b + 6.0 * u), r, d.line(), 1.0);
         rr(kit, x.grow(2.0 * u), r + 2.0 * u, d.line(), 1.0);
@@ -601,6 +621,293 @@ pub fn drawer_corner(skin: Skin) -> f32 {
         Skin::Stickers => 14.0,
         Skin::Showcase | Skin::Shade => 32.0,
         _ => 24.0,
+    }
+}
+
+// ------------------------------------------------------------------------------ a pointer on an icon
+
+/// Out past the mark and back to it: how a thing touched answers.
+fn spring_out(a: f32) -> f32 {
+    let x = a.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.6 * x * x * x + 1.6 * x * x
+}
+
+/// **What the pointer on a program's icon puts under it**, `a` of it there: `face` is the picture, `room` from
+/// where to where the body it stands on reaches, `inks` that body's colour and what is written there. It is
+/// this shell's own matter, and never a frame round the icon.
+pub fn touch_under(kit: &Kit, d: &Dress, face: Box2, room: (f32, f32), (ground, ink): (u32, u32), a: f32) {
+    let u = unit();
+    let (cx, cy, k) = ((face.l + face.r) / 2.0, (face.t + face.b) / 2.0, spring_out(a));
+    // Round an icon a circle, round a column of several a capsule.
+    let halo = |air: f32| {
+        // Round the dots under it too: its middle is the body's.
+        let mid = (room.0 + room.1) / 2.0;
+        let r = (face.h() / 2.0 + air * u + (mid - cy).abs()).min((room.1 - room.0) / 2.0) * k;
+        let w = (face.w() - face.h()).max(0.0) / 2.0 + r;
+        Box2::new(cx - w, mid - r, cx + w, mid + r)
+    };
+    match d.skin {
+        // The accent's stripe, as under a task.
+        Skin::Amber => {
+            let (half, foot) = (face.w() * 0.36 * k, room.1 - 0.5 * u);
+            rr(kit, Box2::new(cx - half, foot - 2.0 * u, cx + half, foot), u, ink, a);
+        }
+        // A lens laid over the glass.
+        Skin::Glass => {
+            let x = halo(4.0);
+            rr(kit, x, x.h() / 2.0, 0xFF_FF_FF, 0.20 * a);
+            lit_line(kit, x.grow(-u), x.h() / 2.0 - u, u, 0.9 * a, a);
+        }
+        // The notch, small, in the foot it rises from.
+        Skin::Notch => {
+            let (half, foot) = (face.w() * 0.30 * k, room.1 + u);
+            let o = cut(Side::Bottom, foot, cx - half, cx + half, 4.0 * u * a, 3.0 * u, 2.0 * u);
+            gfx::fill_outline(kit, &o, ink, a);
+        }
+        Skin::Drops => {
+            let x = halo(3.5);
+            rr(kit, x, x.h() / 2.0, gfx::mix(ground, ink, 0.34), a);
+        }
+        Skin::Showcase => {
+            let (x, rgb) = (halo(5.0), gfx::mix(ground, ink, 0.48));
+            if x.w() - x.h() > 1.0 {
+                rr(kit, x, x.h() / 2.0, rgb, a);
+            } else {
+                gfx::layer(kit, a, None, || petals(kit, cx, (x.t + x.b) / 2.0, x.h() / 2.0, 9.0, 0.10, (1.0 - a) * 1.6, rgb));
+            }
+        }
+        // It is a sticker, and comes half off.
+        Skin::Stickers => {
+            let x = halo(2.5);
+            let (r, line) = (6.0 * u, d.line());
+            gfx::layer(kit, a, None, || {
+                gfx::turned(kit, -7.0 * k, 1.0, (0.0, 0.0), (cx, cy), || {
+                    hard_shadow(kit, x, r, 2.0 * u, line, 1.0);
+                    rr(kit, x, r, line, 1.0);
+                    rr(kit, x.grow(-1.5 * u), r - 1.5 * u, stickers::page(look::is_night()).sheet, 1.0);
+                });
+            });
+        }
+        // The one light in the shade.
+        Skin::Shade => {
+            let x = halo(4.0);
+            for (o, k) in [(0.0, 0.16), (-2.0, 0.14), (-4.0, 0.14)] {
+                rr(kit, x.grow(o * u), x.h(), ink, k * a);
+            }
+        }
+    }
+}
+
+/// **The icon itself under the pointer**: `draw` a little nearer, each shell in its own way.
+pub fn touch(kit: &Kit, d: &Dress, face: Box2, a: f32, draw: impl FnOnce()) {
+    let (k, u) = (spring_out(a), unit());
+    let (grow, up, turn) = match d.skin {
+        Skin::Amber => (0.12, 0.0, 0.0),
+        Skin::Glass => (0.14, 0.0, 0.0),
+        Skin::Notch => (0.04, 2.0, 0.0),
+        Skin::Drops => (0.08, 0.0, 0.0),
+        Skin::Showcase => (0.0, 0.0, 0.0),
+        Skin::Stickers => (0.0, 0.0, -7.0),
+        Skin::Shade => (0.06, 0.0, 0.0),
+    };
+    gfx::turned(kit, turn * k, 1.0 + grow * k, (0.0, -up * u * k), ((face.l + face.r) / 2.0, (face.t + face.b) / 2.0), draw);
+}
+
+// ------------------------------------------------------------------------------ a menu
+
+/// The corner of a menu, logical px.
+pub fn menu_corner(skin: Skin) -> f32 {
+    match skin {
+        Skin::Amber => 8.0,
+        Skin::Stickers => 13.0,
+        Skin::Showcase => 22.0,
+        Skin::Notch => 16.0,
+        _ => 18.0,
+    }
+}
+
+/// How far past its body a menu throws anything, logical px.
+pub const MENU_AIR: f32 = 34.0;
+
+/// **What a menu stands on**: the drawers' body in this skin. `behind`: what is under it, small and out of
+/// focus, for glass.
+pub fn menu(kit: &Kit, d: &Dress, x: Box2, behind: Option<(&Small, Box2)>, u: f32) {
+    let r = menu_corner(d.skin) * u;
+    match d.skin {
+        Skin::Amber => {
+            kit.shadow(x.l, x.t, x.w(), x.h(), r, 9.0 * u, (0.0, 4.0 * u), 0, 0.38);
+            rr(kit, x, r, d.c.ground, 1.0);
+            round_line(kit, x.grow(-u), r - u, u, gfx::mix(d.c.ground, d.c.ink, 0.18), 1.0);
+        }
+        Skin::Glass => {
+            // Its shade is seen round it and never through it.
+            let mut o = Outline::new();
+            rounded(&mut o, &x, r);
+            let far = MENU_AIR * 2.0 * u;
+            if let Some(rest) = gfx::geometry(kit, &o, false).and_then(|g| gfx::outside(kit, &g, x.r + far, x.b + far)) {
+                gfx::layer(kit, 1.0, Some(&rest), || kit.shadow(x.l, x.t, x.w(), x.h(), r, 11.0 * u, (0.0, 5.0 * u), 0, 0.42));
+            }
+            if let Some((s, at)) = behind {
+                gfx::clip_rrect(kit, x, r, || gfx::image(kit, &s.key, s.w, s.h, &s.px, at, 1.0, None));
+            }
+            rr(kit, x, r, d.c.ground, if behind.is_some() { 0.52 } else { 0.94 });
+            rr(kit, x, r, 0xFF_FF_FF, 0.07);
+            lit_line(kit, x.grow(-u), r - u, u, 0.9, 1.0);
+        }
+        _ => sheet(kit, d, x, r, u),
+    }
+}
+
+/// What is written on a row: its words, its icon, what is quiet there.
+#[derive(Clone, Copy)]
+pub struct Inks {
+    pub ink: u32,
+    pub icon: u32,
+    pub quiet: u32,
+}
+
+/// The inks of a row that is not pointed at.
+pub fn row_inks(d: &Dress) -> Inks {
+    Inks { ink: d.c.ink, icon: if d.skin == Skin::Stickers { d.c.ink } else { d.c.accent }, quiet: d.c.dim }
+}
+
+/// **The row that is pointed at**, `a` of it there, its icon's middle at `icon`; `alarm`: what it does cannot
+/// be taken back. The inks to write on it come back.
+pub fn pointed(kit: &Kit, d: &Dress, x: Box2, icon: f32, alarm: Option<u32>, a: f32, u: f32) -> Inks {
+    let c = &d.c;
+    let hot = alarm.unwrap_or(c.accent);
+    let plain = Inks { ink: alarm.unwrap_or(c.ink), icon: hot, quiet: c.dim };
+    let cy = (x.t + x.b) / 2.0;
+    match d.skin {
+        // The accent's own stripe, as on a bar's tile.
+        Skin::Amber => {
+            rr(kit, x, 4.0 * u, gfx::mix(c.ground, hot, 0.16), a);
+            rr(kit, b(x.l, cy - 8.0 * u, 2.5 * u, 16.0 * u), 1.25 * u, hot, a);
+            plain
+        }
+        Skin::Glass => {
+            let r = 11.0 * u;
+            rr(kit, x, r, if alarm.is_some() { hot } else { 0xFF_FF_FF }, if alarm.is_some() { 0.62 } else { 0.17 } * a);
+            lit_line(kit, x.grow(-u), r - u, u, 0.75 * a, 1.0);
+            // Red on a blurred red is not read: the row is red, its words are not.
+            Inks { ink: c.ink, icon: if alarm.is_some() { c.ink } else { hot }, quiet: c.dim }
+        }
+        // A cut in its side, as the notch is one in the screen's.
+        Skin::Notch => {
+            rr(kit, x, 9.0 * u, 0xFF_FF_FF, 0.09 * a);
+            let o = cut(Side::Left, x.l - 8.0 * u, cy - 7.0 * u, cy + 7.0 * u, 5.0 * u, 3.0 * u, 2.5 * u);
+            gfx::fill_outline(kit, &o, hot, a);
+            plain
+        }
+        // The icon is a drop the row runs together with.
+        Skin::Drops => {
+            rr(kit, x, x.h() / 2.0, gfx::mix(c.ground, hot, 0.26), a);
+            gfx::fill_circle(kit, icon, cy, 15.0 * u, hot, a);
+            Inks { ink: c.ink, icon: c.on, quiet: c.dim }
+        }
+        Skin::Showcase => {
+            rr(kit, x, x.h() / 2.0, showcase::CARD, a);
+            petals(kit, icon, cy, 14.5 * u * a, 9.0, 0.09, (1.0 - a) * 1.6, if alarm.is_some() { c.ink } else { c.accent });
+            Inks { ink: c.ink, icon: c.on, quiet: gfx::mix(c.dim, c.ink, 0.5) }
+        }
+        Skin::Stickers => {
+            let (r, line, up) = (8.0 * u, d.line(), 2.5 * u * a);
+            gfx::layer(kit, a, None, || {
+                rr(kit, x, r, line, 1.0);
+                let y = Box2::new(x.l - up, x.t - up, x.r - up, x.b - up);
+                rr(kit, y, r, line, 1.0);
+                rr(kit, y.grow(-1.5 * u), r - 1.5 * u, if alarm.is_some() { stickers::page(look::is_night()).r } else { c.accent }, 1.0);
+            });
+            Inks { ink: c.on, icon: c.on, quiet: gfx::mix(c.on, c.accent, 0.25) }
+        }
+        // Everything is in the shade but this.
+        Skin::Shade => {
+            rr(kit, x, x.h() / 2.0, if alarm.is_some() { hot } else { c.ink }, a);
+            Inks { ink: c.on, icon: c.on, quiet: gfx::mix(c.on, c.ink, 0.3) }
+        }
+    }
+}
+
+/// **A slider**: its groove along the middle of `x`, `frac` of it filled; `live`: it is not muted.
+pub fn slider(kit: &Kit, d: &Dress, x: Box2, frac: f32, live: bool, u: f32) {
+    let c = &d.c;
+    let cy = (x.t + x.b) / 2.0;
+    let at = x.l + x.w() * frac;
+    let fill = if live { c.accent } else { c.dim };
+    let line = |thick: f32| (Box2::new(x.l, cy - thick * u / 2.0, x.r, cy + thick * u / 2.0), Box2::new(x.l, cy - thick * u / 2.0, at.max(x.l + thick * u), cy + thick * u / 2.0));
+    match d.skin {
+        Skin::Stickers => {
+            let (whole, part) = line(12.0);
+            rr(kit, whole.grow(1.5 * u), 7.5 * u, d.line(), 1.0);
+            rr(kit, whole, 6.0 * u, stickers::page(look::is_night()).sheet, 1.0);
+            rr(kit, part, 6.0 * u, fill, 1.0);
+            gfx::fill_circle(kit, at, cy, 9.0 * u, d.line(), 1.0);
+            gfx::fill_circle(kit, at, cy, 7.0 * u, c.ground, 1.0);
+        }
+        // What is played runs in waves, what is muted lies still.
+        Skin::Showcase => {
+            let (_, part) = line(4.0);
+            rr(kit, Box2::new(at + 8.0 * u, part.t, x.r, part.b), 2.0 * u, c.ink, 0.22);
+            let (high, long) = (if live { 3.0 * u } else { 0.0 }, 22.0 * u);
+            let y = |px: f32| cy + ((px - x.l) / long * std::f32::consts::TAU).sin() * high;
+            let mut px = x.l;
+            while px + 2.0 * u < at - 8.0 * u {
+                gfx::line(kit, px, y(px), px + 2.0 * u, y(px + 2.0 * u), 4.0 * u, fill, 1.0, true);
+                px += 2.0 * u;
+            }
+            petals(kit, at, cy, 9.0 * u, 9.0, 0.10, frac * 3.0, fill);
+        }
+        Skin::Amber => {
+            let (whole, part) = line(4.0);
+            rr(kit, whole, 2.0 * u, c.ink, 0.20);
+            rr(kit, part, 2.0 * u, fill, 1.0);
+            // As in its panels.
+            gfx::fill_circle(kit, at.clamp(x.l + 6.0 * u, (x.r - 6.0 * u).max(x.l + 6.0 * u)), cy, 6.0 * u, c.ink, 1.0);
+        }
+        Skin::Drops => {
+            let (whole, part) = line(6.0);
+            rr(kit, whole, 3.0 * u, c.ink, 0.16);
+            rr(kit, part, 3.0 * u, fill, 1.0);
+            // The line swells into the drop that hangs on it.
+            let mut o: Outline = vec![Cmd::Move(at - 15.0 * u, cy - 3.0 * u), Cmd::Line(at, cy - 8.0 * u), Cmd::Line(at, cy + 8.0 * u), Cmd::Line(at - 15.0 * u, cy + 3.0 * u)];
+            o.push(Cmd::Close);
+            if at - x.l > 15.0 * u {
+                gfx::fill_outline(kit, &o, fill, 1.0);
+            }
+            gfx::fill_circle(kit, at, cy, 8.5 * u, fill, 1.0);
+            gfx::fill_circle(kit, at, cy, 3.5 * u, c.ground, 1.0);
+        }
+        _ => {
+            let (whole, part) = line(8.0);
+            rr(kit, whole, 4.0 * u, if d.skin == Skin::Glass { 0xFF_FF_FF } else { c.ink }, 0.18);
+            rr(kit, part, 4.0 * u, fill, 1.0);
+            if d.skin == Skin::Glass {
+                lit_line(kit, whole.grow(-0.5 * u), 3.5 * u, u, 0.5, 1.0);
+            }
+            gfx::fill_circle(kit, at, cy, 8.0 * u, c.ink, 1.0);
+        }
+    }
+}
+
+/// **A switch**: `on` runs from 0 to 1 while it is thrown; `ink`: what is written on the row it stands on.
+pub fn switch(kit: &Kit, d: &Dress, x: Box2, on: f32, ink: u32, u: f32) {
+    let c = &d.c;
+    let r = if d.skin == Skin::Amber { 3.0 * u } else { x.h() / 2.0 };
+    let knob = x.l + x.h() / 2.0 + (x.w() - x.h()) * on;
+    let cy = (x.t + x.b) / 2.0;
+    if d.skin == Skin::Stickers {
+        rr(kit, x.grow(1.5 * u), r + 1.5 * u, d.line(), 1.0);
+        rr(kit, x, r, gfx::mix(stickers::page(look::is_night()).sheet, stickers::page(look::is_night()).g, on), 1.0);
+        gfx::fill_circle(kit, knob, cy, x.h() / 2.0 - 2.0 * u, d.line(), 1.0);
+        return;
+    }
+    rr(kit, x, r, ink, 0.24 * (1.0 - on));
+    rr(kit, x, r, c.accent, on);
+    let ink = gfx::mix(ink, c.on, on);
+    match d.skin {
+        Skin::Amber => rr(kit, b(knob - 5.0 * u, cy - 5.0 * u, 10.0 * u, 10.0 * u), 2.0 * u, ink, 1.0),
+        Skin::Showcase => petals(kit, knob, cy, x.h() / 2.0 - 2.0 * u, 9.0, 0.10 * on, on * 2.0, ink),
+        _ => gfx::fill_circle(kit, knob, cy, x.h() / 2.0 - 3.0 * u, ink, 1.0),
     }
 }
 

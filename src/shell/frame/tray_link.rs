@@ -1,8 +1,7 @@
 //! The frame's side of the notification area: the tray host's icons as the bar draws
-//! them, and clicks sent back through it.
+//! them.
 
-use crate::shell::frame::Button;
-use crate::shell::tray_host::{self, TrayButton};
+use crate::shell::tray_host;
 
 /// The tray's icons as the shell shows them: key, program (`tray_place::name`), the icon's own
 /// list name (`tray_place::entry`), tooltip, pixels.
@@ -32,6 +31,9 @@ fn changed() {
     // From the tray thread: the balloons become notifications, the bar repaints.
     for b in tray_host::take_balloons() {
         let app = tray_host::icons().into_iter().find(|i| i.key == b.key).map(|i| i.exe).unwrap_or_default();
+        if crate::shell::automation::holds(&app, crate::model::automation::Habit::Quiet) {
+            continue;
+        }
         crate::shell::frame::notifs::push(app_name(&app), b.title, b.text);
     }
     // A tooltip that changed is not on screen; only the icons, their pictures and their
@@ -110,17 +112,4 @@ fn hosted() -> Vec<TrayItem> {
 /// The tooltip of an icon, for its popout.
 pub fn tip(key: u64) -> Option<(String, String)> {
     tray_host::icons().into_iter().find(|i| i.key == key).map(|i| (i.tip, app_name(&i.exe)))
-}
-
-/// A click at (`x`, `y`) of the monitor at `origin` on the icon `key`.
-pub fn click(key: u64, button: Button, x: f32, y: f32) {
-    let b = match button {
-        Button::Left => TrayButton::Left,
-        Button::Right => TrayButton::Right,
-        Button::Middle => TrayButton::Middle,
-    };
-    let mut p = windows::Win32::Foundation::POINT::default();
-    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
-    let _ = (x, y);
-    tray_host::click(key, b, p.x, p.y);
 }

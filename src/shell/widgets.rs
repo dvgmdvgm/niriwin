@@ -37,7 +37,43 @@ fn pct(v: Option<f32>) -> String {
     v.map_or("--".into(), |v| format!("{v:.0}%"))
 }
 
-/// A program's icon centred in `cell` (19 logical px), or a window glyph while it has none.
+/// The pictures drawn again for the ground they stand on ([`crate::model::legible`]), by their slot, ground and
+/// ink: the version it was made of (an address, which another picture may have later: only the last is kept),
+/// and `None` where it reads as it is.
+type Fitted = std::collections::HashMap<(String, u32, u32), (String, Option<std::sync::Arc<Vec<u8>>>)>;
+
+thread_local! {
+    static FITTED: std::cell::RefCell<Fitted> = Default::default();
+}
+
+/// **`px` as it is to be drawn on `ground`** beside words in `ink`: the key to upload it under and, where it
+/// would not read as it is, what to upload instead; looked at once. A key `slot@version` keeps its form, a slot
+/// to each ground.
+pub fn fitted(key: &str, (w, h, premul): (u32, u32, bool), px: &[u8], ground: u32, ink: u32) -> (String, Option<std::sync::Arc<Vec<u8>>>) {
+    let (slot, version) = key.split_once('@').unwrap_or((key, ""));
+    let made = FITTED.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.len() > 512 {
+            f.clear();
+        }
+        let make = || (version.to_string(), crate::model::legible::fit(px, w as usize, h as usize, premul, ground, ink).map(std::sync::Arc::new));
+        let e = f.entry((slot.to_string(), ground, ink)).or_insert_with(make);
+        if e.0 != version {
+            *e = make();
+        }
+        e.1.clone()
+    });
+    (format!("{slot}/{ground:06x}{ink:06x}@{version}"), made)
+}
+
+/// A tray icon's premultiplied picture in `dest`, legible on `ground`.
+pub fn tray_picture(kit: &Kit, key: u64, (w, h, px): &(u32, u32, std::sync::Arc<Vec<u8>>), dest: Box2, ground: u32, ink: u32) {
+    let (key, made) = fitted(&format!("tray:{key}@{}", px.as_ptr() as usize), (*w, *h, true), px, ground, ink);
+    gfx::image(kit, &key, *w, *h, made.as_ref().map_or(px, |m| m), dest, 1.0, None);
+}
+
+/// A program's icon centred in `cell` (19 logical px), or a window glyph while it has none. It is drawn in its
+/// own colours on any ground: a program is known by them. Only the tray's marks are fitted ([`tray_picture`]).
 pub fn program_icon(kit: &Kit, scale: f32, exe: Option<&str>, cell: Box2, ink: u32) {
     let size = 19.0 * scale;
     let (cx, cy) = ((cell.l + cell.r) / 2.0, (cell.t + cell.b) / 2.0);
@@ -100,3 +136,16 @@ pub fn signature() -> u64 {
     h.finish()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_picture_at_an_address_that_was_used_before_is_another_picture() {
+        let square = |v: u8| -> Vec<u8> { (0..256).flat_map(|i| if (3..13).contains(&(i % 16)) && (3..13).contains(&(i / 16)) { [v, v, v, 255] } else { [0; 4] }).collect() };
+        let on = |version: &str, px: &[u8]| fitted(&format!("t@{version}"), (16, 16, true), px, 0xF6_E8_DD, 0x1B_13_0D).1;
+        assert!(on("a", &square(255)).is_some(), "white on paper is redrawn");
+        assert!(on("b", &square(10)).is_none(), "black is not");
+        assert!(on("a", &square(10)).is_none(), "the address of the first one, and black: not the old picture");
+    }
+}

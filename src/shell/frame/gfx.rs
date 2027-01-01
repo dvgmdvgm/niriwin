@@ -724,10 +724,17 @@ pub fn clip(kit: &Kit, b: Box2, draw: impl FnOnce()) {
 
 /// Draw `draw` moved by (`dx`, `dy`) and scaled by `s` about (`ox`, `oy`).
 pub fn transformed(kit: &Kit, dx: f32, dy: f32, s: f32, ox: f32, oy: f32, draw: impl FnOnce()) {
+    turned(kit, 0.0, s, (dx, dy), (ox, oy), draw);
+}
+
+/// Draw `draw` turned by `deg` and scaled by `s` about `o`, then moved by `by`.
+pub fn turned(kit: &Kit, deg: f32, s: f32, by: (f32, f32), (ox, oy): (f32, f32), draw: impl FnOnce()) {
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let (sin, cos) = (sin * s, cos * s);
     unsafe {
         let mut old = Matrix3x2::default();
         kit.dc().GetTransform(&mut old);
-        let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: ox - ox * s + dx, M32: oy - oy * s + dy };
+        let m = Matrix3x2 { M11: cos, M12: sin, M21: -sin, M22: cos, M31: ox - ox * cos + oy * sin + by.0, M32: oy - ox * sin - oy * cos + by.1 };
         kit.dc().SetTransform(&mul(&m, &old));
         draw();
         kit.dc().SetTransform(&old);
@@ -909,6 +916,12 @@ pub fn fluent(name: &str) -> Option<u32> {
         "description" => 0xE8A5,
         "perm_media" => 0xEB9F,
         "add" => 0xE710,
+        "remove" => 0xE738,
+        "edit" => 0xE70F,
+        "crop_free" => 0xE7A8,
+        "monitor" => 0xE7F4,
+        "cast" => 0xEC15,
+        "bolt" => 0xE945,
         "download" => 0xE896,
         "link_off" => 0xE8A7,
         "favorite" => 0xEB51,

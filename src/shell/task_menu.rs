@@ -1,124 +1,179 @@
-//! **The Tasks widget's right-click menu**, native, from [`crate::model::tasks::menu`]; the choice is
-//! carried out here (a close, a pin edit) or handed to the model (a move). Win32 only here, thin,
-//! checked by hand.
+//! **The menus of the shell itself**: a task's ([`crate::model::tasks::menu`]), the tasks that did not fit, and
+//! the desk's, for a band and every widget with no menu of its own. Each is a [`Menu`] and what its choices do;
+//! where it stands, how it looks and how it is worked is [`crate::shell::menu`]'s.
 
-use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, SetForegroundWindow, TrackPopupMenu, HMENU, MF_GRAYED, MF_POPUP, MF_STRING, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON,
-};
+use windows::Win32::Foundation::RECT;
 
+use crate::model::bar_widgets::Widget;
 use crate::model::ids::MonitorId;
-use crate::model::tasks::{menu, with_pin, Choice, Item};
+use crate::model::menu::{Face, Menu};
+use crate::model::shell_config::Side;
+use crate::model::skin::{Skin, SKINS};
+use crate::model::tasks::{menu, with_pin, Choice, Ident, Program, Task};
+use crate::shell::bar_data::{command, current, switch_to, Command, Group, Switch};
+use crate::shell::menu::{open as show, Ask};
+use crate::shell::{automation, frame};
 
-/// Pops the menu of task number `index` of the widget `w` (flat widget index `flat`) on `monitor`, owned
-/// by `owner`, and does what is chosen. Blocks until the menu closes.
-pub fn open(owner: isize, monitor: MonitorId, w: &crate::model::bar_widgets::Widget, flat: usize, ident: crate::model::tasks::Ident) {
-    let (snap, eligible) = {
-        let st = crate::shell::frame::state();
-        (st.snaps.iter().find(|s| s.monitor == monitor).cloned(), crate::shell::task_windows::eligible())
+/// The snapshot of `monitor` and the tasks of `w` there.
+fn tasks_of(monitor: MonitorId, w: &Widget) -> Option<(crate::model::bar::BarSnapshot, Vec<Task>)> {
+    let snap = frame::state().snaps.iter().find(|s| s.monitor == monitor).cloned()?;
+    let tasks = crate::model::tasks::fold(&snap.tasks, &crate::shell::task_windows::eligible(), &w.task_settings(), monitor);
+    Some((snap, tasks))
+}
+
+/// The menu of the task `ident` of the widget `w` (flat widget index `flat`) on `monitor`.
+pub fn open(ask: Ask, monitor: MonitorId, w: &Widget, flat: usize, ident: Ident) {
+    let (w, pins) = (w.clone(), w.pinned.clone());
+    let build = move || {
+        let (snap, tasks) = tasks_of(monitor, &w)?;
+        let t = crate::model::tasks::find(&tasks, ident)?;
+        let labels: Vec<String> = (0..10).map(|n| snap.pills.get(n).map_or_else(|| crate::model::settings::slot_label(n, None), |p| p.label.clone())).collect();
+        let here = t.windows.first().and_then(|w| snap.tasks.placed.iter().find(|p| p.id == w.id)).map(|p| p.ws);
+        Some(menu(t, &w.task_settings(), &program(t.exe.as_deref()), &labels, here))
     };
-    let Some(snap) = snap else { return };
-    let tasks = crate::model::tasks::fold(&snap.tasks, &eligible, &w.task_settings(), monitor);
-    let Some(t) = crate::model::tasks::find(&tasks, ident) else { return };
-    let labels: Vec<String> = (0..10).map(|n| snap.pills.get(n).map_or_else(|| crate::model::settings::slot_label(n, None), |p| p.label.clone())).collect();
-    let here = t.windows.first().and_then(|w| snap.tasks.placed.iter().find(|p| p.id == w.id)).map(|p| p.ws);
-    let m = menu(t, &labels, here);
-    if m.items.is_empty() {
-        return;
+    let ask = Ask { readings: Group::Voices as u32 | Group::Audio as u32, ..ask };
+    show(ask, build, move |c, value| choose(c, value, monitor, flat, &pins));
+}
+
+fn program(exe: Option<&str>) -> Program {
+    let d = current();
+    let voice = exe.and_then(|e| d.voices.iter().find(|v| v.is(e)));
+    Program {
+        rules: automation::rules(),
+        output: voice.and_then(|v| v.sent.clone()),
+        voice: voice.map(|v| (v.level, v.muted)),
+        outputs: d.outputs.into_iter().map(|o| (o.id, o.name)).collect(),
     }
-    let chosen = unsafe {
-        let Ok(root) = CreatePopupMenu() else { return };
-        // Ids are 1-based positions in `ptrs`; 0 is "nothing chosen".
-        let append = |menu: HMENU, it: &Item, shown: &mut Vec<*const Item>| {
-            shown.push(it as *const Item);
-            let flags = if it.enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
-            let _ = AppendMenuW(menu, flags, shown.len(), PCWSTR(HSTRING::from(it.label.as_str()).as_ptr()));
-        };
-        let mut ptrs: Vec<*const Item> = Vec::new();
-        for it in &m.items {
-            append(root, it, &mut ptrs);
-        }
-        if !m.moves.is_empty() {
-            if let Ok(sub) = CreatePopupMenu() {
-                for it in &m.moves {
-                    append(sub, it, &mut ptrs);
-                }
-                let _ = AppendMenuW(root, MF_POPUP, sub.0 as usize, PCWSTR(HSTRING::from("Move to workspace").as_ptr()));
-            }
-        }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        let _ = SetForegroundWindow(HWND(owner as _));
-        let cmd = track(root, p, owner);
-        let _ = DestroyMenu(root);
-        ptrs.get(cmd.wrapping_sub(1)).map(|p| (**p).choice.clone())
-    };
-    let Some(choice) = chosen else { return };
-    match choice {
+}
+
+/// Where a switch was thrown to, else where the menu meant it to go.
+fn to(value: Option<u32>, meant: bool) -> bool {
+    value.map_or(meant, |v| v != 0)
+}
+
+fn choose(c: Choice, value: Option<u32>, monitor: MonitorId, flat: usize, pins: &[String]) {
+    match c {
         Choice::Close(w) => {
             crate::shell::place::close(w);
         }
         Choice::CloseAll(ws) => ws.into_iter().for_each(|w| {
             crate::shell::place::close(w);
         }),
-        Choice::Pin(exe) => pin(flat, &w.pinned, &exe, true),
-        Choice::Unpin(exe) => pin(flat, &w.pinned, &exe, false),
-        Choice::Move(w, ws) => crate::shell::frame::ask_move(monitor, w, ws),
+        Choice::Pin(exe) => set_pins(flat, with_pin(pins, &exe, true)),
+        Choice::Unpin(exe) => set_pins(flat, with_pin(pins, &exe, false)),
+        Choice::Move(w, ws) => frame::ask_move(monitor, w, ws),
+        Choice::Ask(r) => frame::run_task(monitor, r),
+        Choice::Elevated(exe) => crate::shell::task_windows::elevated(&exe),
+        Choice::Folder(exe) => crate::shell::task_windows::folder(&exe),
+        Choice::End(w) => crate::shell::task_windows::end(w),
+        Choice::Power(exe, mode) => automation::set_rule(&exe, mode),
+        Choice::Volume(exe) => command(Command::VoiceLevel(exe, value.unwrap_or(0))),
+        Choice::Mute(exe, on) => command(Command::VoiceMute(exe, to(value, on))),
+        Choice::Hold(exe, h, on) => automation::hold(&exe, h, to(value, on)),
+        Choice::Output(exe, id) => command(Command::VoiceOutput(exe, id)),
+        Choice::Notifications => {
+            crate::shell::sources::open("ms-settings:notifications");
+        }
     }
 }
 
-fn pin(flat: usize, pins: &[String], exe: &str, on: bool) {
+/// The pins of the Tasks widget at `flat` in the list of all edges' widgets, saved.
+pub(crate) fn set_pins(flat: usize, pins: Vec<String>) {
     use crate::model::configurator::Intent;
     use crate::model::shell_config::{WidgetEdit, WIDGETS};
-    let op = WidgetEdit::SetPins { index: flat, pins: with_pin(pins, exe, on) };
+    let op = WidgetEdit::SetPins { index: flat, pins };
     crate::shell::config_ui::post(Intent::Edit(WIDGETS, crate::model::settings::Value::Widget(op)));
     crate::shell::config_ui::post(Intent::Apply);
 }
 
-static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether a menu of the Tasks widget is up: the band it hangs from stays.
-pub fn is_open() -> bool {
-    OPEN.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The native menu at `p`; blocks until it closes.
-unsafe fn track(menu: HMENU, p: POINT, owner: isize) -> usize {
-    OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
-    let cmd = unsafe { TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, HWND(owner as _), None) };
-    OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
-    cmd.0 as usize
-}
-
-/// The tasks of widget `w` past its first `shown` (the "+N" cell), as a native list; the one chosen is
-/// clicked as if it had stood in the row. Blocks until the menu closes.
-pub fn open_hidden(owner: isize, monitor: MonitorId, w: &crate::model::bar_widgets::Widget, shown: usize) {
-    let (snap, eligible) = {
-        let st = crate::shell::frame::state();
-        (st.snaps.iter().find(|s| s.monitor == monitor).cloned(), crate::shell::task_windows::eligible())
+/// The tasks of widget `w` past its first `shown` (the "+N" cell); the one chosen is clicked as if it had stood
+/// in the row.
+pub fn open_hidden(ask: Ask, monitor: MonitorId, w: &Widget, shown: usize) {
+    let w = w.clone();
+    let build = move || {
+        let (_, tasks) = tasks_of(monitor, &w)?;
+        let rest = tasks.get(shown..)?;
+        let m = Menu::new(Face::Icon("apps"), "More tasks", format!("{} more", rest.len()));
+        Some(rest.iter().fold(m, |m, t| {
+            let name = t.exe.as_deref().map(crate::model::procs::titled);
+            let title = t.windows.first().map(|w| w.title.clone()).or(name).unwrap_or_default();
+            m.act(if t.running() { "select_window" } else { "keep" }, title, crate::model::tasks::click(t))
+        }))
     };
-    let Some(snap) = snap else { return };
-    let tasks = crate::model::tasks::fold(&snap.tasks, &eligible, &w.task_settings(), monitor);
-    let rest = tasks.get(shown..).unwrap_or_default();
-    if rest.is_empty() {
-        return;
+    show(ask, build, move |r, _| frame::click_task(monitor, r));
+}
+
+// ------------------------------------------------------------------------------ the desk's menu
+
+/// What the desk's menu asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Desk {
+    Volume,
+    Mute(bool),
+    Brightness,
+    Quiet(bool),
+    Night(bool),
+    Awake(bool),
+    Wear(Skin),
+    Overview,
+    Settings,
+    Reload,
+}
+
+/// The skins, as a page of any menu: chosen there, the menu changes its own clothes where it stands.
+pub fn skins<A>(wear: impl Fn(Skin) -> A) -> Menu<A> {
+    let now = crate::shell::bar_panel::skin();
+    SKINS.into_iter().fold(Menu::new(Face::None, "Skin", ""), |m, k| m.tick("palette", k.title(), k == now, wear(k)))
+}
+
+pub fn desk_menu(d: &crate::shell::bar_data::Data, awake: bool, on: Option<&'static str>) -> Menu<Desk> {
+    let mut m = Menu::new(Face::Icon("dashboard"), "NiriWin", on.unwrap_or_default());
+    if let Some((v, muted)) = d.volume {
+        m = m.level(if muted { "volume_off" } else { "volume_up" }, "Volume", v, Some((muted, Desk::Mute(!muted))), Desk::Volume);
     }
-    let cmd = unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for (n, t) in rest.iter().enumerate() {
-            let name = t.windows.first().map(|w| w.title.clone()).or_else(|| t.exe.clone()).unwrap_or_default();
-            let _ = AppendMenuW(menu, MF_STRING, n + 1, PCWSTR(HSTRING::from(name.as_str()).as_ptr()));
+    if let Some(Some(v)) = d.brightness {
+        m = m.level("brightness_high", "Brightness", v, None, Desk::Brightness);
+    }
+    let (quiet, night) = (d.dnd.unwrap_or(false), d.night_light.unwrap_or(false));
+    m.switch("notifications_off", "Do not disturb", quiet, Desk::Quiet(!quiet))
+        .switch("bedtime", "Night light", night, Desk::Night(!night))
+        .switch("coffee", "Keep the screen on", awake, Desk::Awake(!awake))
+        .rule()
+        .more("palette", "Skin", crate::shell::bar_panel::skin().title(), skins(Desk::Wear))
+        .act("grid_view", "Overview", Desk::Overview)
+        .rule()
+        .act("settings", "Shell settings", Desk::Settings)
+        .act("refresh", "Reload config", Desk::Reload)
+}
+
+/// The menu of a band, or of a widget on it (`on`: its name) that has none of its own.
+pub fn open_desk(ask: Ask, monitor: MonitorId, on: Option<&'static str>) {
+    let ask = Ask { readings: Group::Audio as u32 | Group::Power as u32 | Group::Brightness as u32, ..ask };
+    let build = move || Some(desk_menu(&current(), frame::sys_link::keep_awake_since().is_some(), on));
+    show(ask, build, move |c, value| match c {
+        Desk::Volume => command(Command::Volume(value.unwrap_or(0))),
+        Desk::Mute(on) => command(Command::Mute(to(value, on))),
+        Desk::Brightness => command(Command::Brightness(value.unwrap_or(0))),
+        Desk::Quiet(on) => switch_to(Switch::Dnd, to(value, on)),
+        Desk::Night(on) => switch_to(Switch::NightLight, to(value, on)),
+        Desk::Awake(on) => frame::sys_link::keep_awake(to(value, on)),
+        Desk::Wear(k) => frame::choose_skin(k),
+        Desk::Overview => crate::shell::bar::push_act(monitor, crate::model::actions::Action::ToggleOverview),
+        Desk::Settings => {
+            crate::shell::config_ui::open();
         }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        let _ = SetForegroundWindow(HWND(owner as _));
-        let cmd = track(menu, p, owner);
-        let _ = DestroyMenu(menu);
-        cmd
-    };
-    if let Some(t) = cmd.checked_sub(1).and_then(|n| rest.get(n)) {
-        crate::shell::frame::run_task(monitor, crate::model::tasks::click(t));
-    }
+        Desk::Reload => {
+            crate::shell::config_io::request_reload();
+            crate::shell::overlay::wake();
+        }
+    });
+}
+
+/// The band `side` of `monitor`, px of the screen, for a menu to stand off.
+pub fn band(monitor: MonitorId, side: Side) -> Option<(Side, RECT)> {
+    let st = frame::state();
+    let m = st.mons.iter().find(|m| m.id == monitor)?;
+    let e = m.edges[side as usize]?;
+    let (x, y) = (m.bounds.left, m.bounds.top);
+    Some((side, RECT { left: x + e.l as i32, top: y + e.t as i32, right: x + e.r as i32, bottom: y + e.b as i32 }))
 }

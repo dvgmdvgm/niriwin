@@ -11,7 +11,8 @@ use niriwin::model::geom::Rect;
 use niriwin::model::ids::{MonitorId, WindowId};
 use niriwin::model::input::{Bindings, WIN, VK_OEM_COMMA, VK_RIGHT, VK_W};
 use niriwin::model::intents::{PlacementIntent, Target};
-use niriwin::model::layout::Layout;
+use niriwin::model::layout::{Layout, Seat};
+use niriwin::model::width::{AssignedWidth, WidthPreset};
 
 const SETTLED: u64 = 1_000;
 
@@ -288,4 +289,47 @@ fn column_wholly_past_the_seam_parks_off_the_desktop() {
         }
     }
     assert!(parked > 0, "a column must be scrolled out: {:?}", b.placed);
+}
+
+/// A restart onto workspace 1 with two half-width columns left on workspace 4, one of them
+/// still standing at the full width it had while it was alone. A parked window is given no
+/// size, so parking it by its column's half left the other half of it on the desktop.
+#[test]
+fn a_window_wider_than_its_column_parks_off_the_desktop_whole() {
+    let monitors = vec![m(1, 0.0, 0.0), m(2, 1920.0, 0.0)];
+    let desktop = desktop_of(&monitors);
+    let mut b = Bench {
+        layout: Layout::new(64),
+        placed: BTreeMap::new(),
+    };
+    let seat = |id: u64, column: usize| Seat {
+        window: WindowId(id),
+        monitor: MonitorId(1),
+        workspace: 3,
+        column,
+        entry_x: column as f64,
+        width: Some(AssignedWidth::Preset(WidthPreset::Half)),
+        exe: None,
+        fullscreen: false,
+    };
+    b.layout.seed_handoff(vec![seat(1, 0), seat(2, 1)], Vec::new(), vec![(MonitorId(1), 0)]);
+    b.feed(DomainEvent::Topology { monitors, desktop, at_ms: 0 });
+    let real = [(1, Rect::new(24.0, 24.0, 1900.0, 1080.0)), (2, Rect::new(24.0, 24.0, 960.0, 1080.0))];
+    for (id, frame) in real {
+        b.feed(DomainEvent::WindowObserved {
+            attrs: attrs(id, WS_THICKFRAME | WS_CAPTION),
+            frame,
+            minimized: false,
+            monitor: MonitorId(1),
+            at_ms: id,
+        });
+    }
+
+    for (id, frame) in real {
+        let Target::MoveOnly { x, y } = b.placed[&WindowId(id)] else {
+            panic!("window {id} must be parked, got {:?}", b.placed[&WindowId(id)]);
+        };
+        let r = Rect::new(x, y, frame.w, frame.h);
+        assert!(!r.intersects(&desktop), "window {id} parked at {r:?}, on {desktop:?}");
+    }
 }

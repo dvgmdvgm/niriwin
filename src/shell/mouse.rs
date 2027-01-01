@@ -264,6 +264,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     _ => {}
                 }
                 if matches!(wparam.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+                    // Before the deaf rule: a menu has the keyboard, and our own bands never take it from it.
+                    crate::shell::menu::outside_press(m.pt.x, m.pt.y);
                     keyboard::end_keytips();
                     keyboard::win_tap_cancel();
                 }

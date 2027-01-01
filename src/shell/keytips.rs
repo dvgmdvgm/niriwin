@@ -42,16 +42,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, MOUSE_EVENT_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    SWP_SHOWWINDOW,
     DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowRect,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HTTRANSPARENT, HWND_TOPMOST,
+    SetLayeredWindowAttributes, HTTRANSPARENT,
     LWA_COLORKEY, MA_NOACTIVATE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT,
+    SM_YVIRTUALSCREEN, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT,
 };
 
 use crate::model::config::{mix, Palette};
 use crate::model::geom::Rect;
 use crate::model::keytip;
-use crate::shell::overlay;
+use crate::shell::{overlay, zorder};
 
 const CLASS: PCWSTR = w!("NiriWinKeyTips");
 
@@ -322,8 +323,7 @@ pub fn show(badges: Vec<Badge>, palette: &Palette) {
         };
         unsafe {
             let _ = SetLayeredWindowAttributes(h, COLORREF(KEY), 0, LWA_COLORKEY);
-            let _ = SetWindowPos(h, Some(HWND_TOPMOST), at.0, at.1, at.2, at.3, SWP_NOACTIVATE);
-            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            zorder::put(h, zorder::Tier::Sheet, Some(at), SWP_SHOWWINDOW);
         }
         layers.push((h.0 as isize, mon));
     }

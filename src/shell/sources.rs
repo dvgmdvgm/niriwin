@@ -118,7 +118,7 @@ pub fn battery() -> Option<Option<Battery>> {
 
 // ------------------------------------------------------------------------------ audio
 
-fn endpoint(capture: bool) -> Option<windows::Win32::Media::Audio::IMMDevice> {
+pub(crate) fn endpoint(capture: bool) -> Option<windows::Win32::Media::Audio::IMMDevice> {
     use windows::Win32::Media::Audio::{eCapture, eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     unsafe {
         let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
@@ -221,14 +221,22 @@ fn set_radio(wifi: bool, on: bool) {
     }
 }
 
+thread_local! {
+    static SESSION: std::cell::Cell<Option<HANDLE>> = const { std::cell::Cell::new(None) };
+}
+
+/// Closes this thread's [`wlan`] session: a thread that ends takes no handle along.
+pub(crate) fn wlan_done() {
+    if let Some(h) = SESSION.take() {
+        unsafe { windows::Win32::NetworkManagement::WiFi::WlanCloseHandle(h, None) };
+    }
+}
+
 /// Runs `f` on each WLAN interface until it answers `Some`.
 ///
 /// One session a thread, kept: opening one starts a thread of `wlanapi.dll` ([`radios`] says what each costs).
 pub(crate) fn wlan<T>(mut f: impl FnMut(HANDLE, &windows::core::GUID) -> Option<T>) -> Option<T> {
     use windows::Win32::NetworkManagement::WiFi::{WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WLAN_INTERFACE_INFO_LIST};
-    thread_local! {
-        static SESSION: std::cell::Cell<Option<HANDLE>> = const { std::cell::Cell::new(None) };
-    }
     unsafe {
         let h = match SESSION.get() {
             Some(h) => h,
@@ -256,13 +264,32 @@ pub(crate) fn wlan<T>(mut f: impl FnMut(HANDLE, &windows::core::GUID) -> Option<
     }
 }
 
+/// The Wi-Fi network we are on and its signal, 0 to 100, as the network list tells it: with location off
+/// WLAN does not.
+pub(crate) fn connected_wifi() -> Option<(String, u8)> {
+    use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
+    NetworkInformation::GetConnectionProfiles().ok()?.into_iter().find_map(|p| {
+        if !p.IsWlanConnectionProfile().ok()? || p.GetNetworkConnectivityLevel().ok()? == NetworkConnectivityLevel::None {
+            return None;
+        }
+        let name = p.WlanConnectionProfileDetails().ok()?.GetConnectedSsid().ok()?.to_string();
+        let bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(0);
+        (!name.is_empty()).then_some((name, bars.min(5) * 20))
+    })
+}
+
 /// The connected Wi-Fi network's name, through WLAN; `Some(None)` when not connected.
 pub fn network_name() -> Option<Option<String>> {
     use windows::Win32::NetworkManagement::WiFi::{wlan_intf_opcode_current_connection, WlanFreeMemory, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES};
     // An interface with no connection refuses the question.
     Some(wlan(|h, iface| unsafe {
         let (mut size, mut data) = (0u32, std::ptr::null_mut());
-        if WlanQueryInterface(h, iface, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) != 0 || data.is_null() {
+        let why = WlanQueryInterface(h, iface, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None);
+        // ERROR_ACCESS_DENIED: location is off.
+        if why == 5 {
+            return connected_wifi().map(|c| c.0);
+        }
+        if why != 0 || data.is_null() {
             return None;
         }
         let ssid = &(*(data as *const WLAN_CONNECTION_ATTRIBUTES)).wlanAssociationAttributes.dot11Ssid;
@@ -342,10 +369,15 @@ thread_local! {
 
 fn session() -> Option<Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession>> {
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
+    thread_local! {
+        static REFUSED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
     let manager = SMTC.with(|m| {
         let mut m = m.borrow_mut();
-        if m.is_none() {
+        // Asked again now and then: the service may be started later.
+        if m.is_none() && REFUSED.get().is_none_or(|t| t.elapsed().as_secs() >= 10) {
             *m = Manager::RequestAsync().and_then(|op| op.join()).ok();
+            REFUSED.set(Some(Instant::now()));
         }
         m.clone()
     })?;
@@ -365,6 +397,13 @@ pub fn media() -> Option<Option<Media>> {
     let info = s.GetPlaybackInfo().ok()?;
     let timeline = s.GetTimelineProperties().ok();
     let secs = |t: windows::Foundation::TimeSpan| t.Duration as f64 / 10_000_000.0;
+    let playing = info.PlaybackStatus().is_ok_and(|p| p == Status::Playing);
+    let length = timeline.as_ref().and_then(|t| t.EndTime().ok()).map(secs).filter(|l| *l > 0.0);
+    let position = timeline.as_ref().and_then(|t| {
+        let age = (filetime_now() - t.LastUpdatedTime().ok()?.UniversalTime) as f64 / 10_000_000.0;
+        let rate = info.PlaybackRate().and_then(|r| r.Value()).unwrap_or(1.0);
+        Some(played_by_now(secs(t.Position().ok()?), age, if playing { rate } else { 0.0 }, length))
+    });
     let title = props.Title().map(|h| h.to_string()).unwrap_or_default();
     if title.is_empty() {
         return Some(None);
@@ -373,10 +412,102 @@ pub fn media() -> Option<Option<Media>> {
         title,
         artist: props.Artist().map(|h| h.to_string()).unwrap_or_default(),
         album: props.AlbumTitle().map(|h| h.to_string()).unwrap_or_default(),
-        playing: info.PlaybackStatus().is_ok_and(|p| p == Status::Playing),
-        position: timeline.as_ref().and_then(|t| t.Position().ok()).map(secs),
-        length: timeline.as_ref().and_then(|t| t.EndTime().ok()).map(secs).filter(|l| *l > 0.0),
+        playing,
+        position,
+        length,
     }))
+}
+
+/// Now, in 100 ns since 1601.
+fn filetime_now() -> i64 {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    ticks(t) as i64
+}
+
+/// **How far a track has played now**: a player says it once, at a start or a jump, and when it said so
+/// (`age` seconds ago). One that never said when is taken at its word.
+pub fn played_by_now(said: f64, age: f64, rate: f64, length: Option<f64>) -> f64 {
+    let now = if (0.0..86_400.0).contains(&age) { said + age * rate } else { said };
+    now.clamp(0.0, length.unwrap_or(f64::MAX))
+}
+
+/// No session service to ask ([`MEDIA_SERVICE`] is switched off): what sounds is seen, and cannot be worked.
+pub fn no_sessions() -> bool {
+    session().is_none()
+}
+
+/// The program that plays, by its path: whose volume a media panel moves.
+pub fn player(voices: &[crate::shell::mixer::Voice]) -> Option<String> {
+    thread_local! {
+        /// By app id, the program once heard to play under it.
+        static KNOWN: RefCell<std::collections::HashMap<String, String>> = RefCell::default();
+    }
+    let Some(s) = session() else { return LAST_SOUNDING.get().and_then(|(pid, _)| exe_of_pid(pid)) };
+    let app = s?.SourceAppUserModelId().ok()?.to_string();
+    KNOWN.with_borrow_mut(|k| {
+        if let Some(exe) = player_of(&app, voices) {
+            k.insert(app.clone(), exe);
+        }
+        k.get(&app).cloned()
+    })
+}
+
+/// The voice of the app `id`: the program of its name, else the only one heard - a browser's id is a number.
+pub fn player_of(id: &str, voices: &[crate::shell::mixer::Voice]) -> Option<String> {
+    use crate::shell::media_art::app_name;
+    let name = app_name(id);
+    let named = voices.iter().find(|v| app_name(&v.exe).eq_ignore_ascii_case(&name));
+    let mut heard = voices.iter().filter(|v| v.sounding);
+    let alone = heard.next().filter(|_| heard.next().is_none());
+    named.or(alone).map(|v| v.exe.clone())
+}
+
+/// Windows' "Now Playing Session Manager": without it no program is told of a pause or a place in the track.
+const MEDIA_SERVICE: &str = "NPSMSvc";
+
+/// **Switches the media session service on**, as its administrator: Windows asks first. It is the person's own
+/// press that leads here, never the program's idea.
+pub fn allow_sessions() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let mut dir = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
+    // By its whole path: what runs as administrator is not looked up.
+    let shell = HSTRING::from(format!("{}\\WindowsPowerShell\\v1.0\\powershell.exe", String::from_utf16_lossy(&dir[..n.min(dir.len())])));
+    // The service has a template and a copy for each person signed in; the copy is the one that runs.
+    let script = HSTRING::from(format!(
+        "-NoProfile -NonInteractive -Command \"& sc.exe config {MEDIA_SERVICE} start= demand; Get-Service '{MEDIA_SERVICE}_*' | ForEach-Object {{ & sc.exe config $_.Name start= demand; & sc.exe start $_.Name }}\""
+    ));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: windows::core::w!("runas"),
+        lpFile: PCWSTR(shell.as_ptr()),
+        lpParameters: PCWSTR(script.as_ptr()),
+        nShow: 0,
+        ..Default::default()
+    };
+    // Said no to: nothing to add.
+    if unsafe { ShellExecuteExW(&mut info) }.is_err() {
+        return;
+    }
+    unsafe {
+        WaitForSingleObject(info.hProcess, 30_000);
+        let _ = CloseHandle(info.hProcess);
+    }
+    thread_init();
+    let on = (0..5).any(|_| {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.join()).is_ok()
+    });
+    if on {
+        crate::shell::frame::tell("music_note", "Players can be worked from here", "One that was open before may need to be started again.");
+    } else {
+        crate::shell::frame::tell("music_note", "One more step", "Sign out of Windows and in again, and players can be worked from here.");
+    }
+    crate::shell::bar_data::want_refresh();
 }
 
 thread_local! {
@@ -482,7 +613,7 @@ fn sounding() -> Option<Media> {
     Some(Media { title, artist: player, album: String::new(), playing: peak > 0.0, position: None, length: None })
 }
 
-fn exe_of_pid(pid: u32) -> Option<String> {
+pub(crate) fn exe_of_pid(pid: u32) -> Option<String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
@@ -494,6 +625,33 @@ fn exe_of_pid(pid: u32) -> Option<String> {
         ok.ok()?;
         Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
+}
+
+/// The `n` busiest programs of this session since the last call on this thread.
+pub(crate) fn busiest(n: usize) -> Vec<crate::model::procs::Proc> {
+    use crate::model::procs::Sample;
+    use windows::Win32::System::RemoteDesktop::{WTSEnumerateProcessesExW, WTSFreeMemoryExW, WTSTypeProcessInfoLevel1, WTS_CURRENT_SESSION, WTS_PROCESS_INFO_EXW};
+    thread_local! {
+        static LAST: RefCell<Option<(Instant, Vec<Sample>)>> = const { RefCell::new(None) };
+    }
+    let read = || unsafe {
+        let (mut level, mut list, mut count) = (1u32, windows::core::PWSTR::null(), 0u32);
+        WTSEnumerateProcessesExW(None, &mut level, WTS_CURRENT_SESSION, &mut list, &mut count).ok()?;
+        let all = std::slice::from_raw_parts(list.0 as *const WTS_PROCESS_INFO_EXW, count as usize);
+        let out: Vec<Sample> = all
+            .iter()
+            .filter(|p| p.ProcessId > 4 && !p.pProcessName.is_null())
+            .map(|p| Sample { pid: p.ProcessId, name: p.pProcessName.to_string().unwrap_or_default(), busy: (p.UserTime + p.KernelTime) as u64, memory: u64::from(p.WorkingSetSize) })
+            .collect();
+        let _ = WTSFreeMemoryExW(WTSTypeProcessInfoLevel1, list.0 as *const _, count);
+        Some(out)
+    };
+    let now = read().unwrap_or_default();
+    let cores = std::thread::available_parallelism().map_or(1, |c| c.get() as u32);
+    LAST.with(|l| {
+        let (at, before) = l.borrow_mut().replace((Instant::now(), now.clone())).unwrap_or((Instant::now(), Vec::new()));
+        crate::model::procs::busiest(&before, &now, (at.elapsed().as_nanos() / 100) as u64, cores, n)
+    })
 }
 
 /// A media key pressed for the whole system: what reaches a player with no media session.
@@ -509,6 +667,9 @@ fn media_key(c: &Command) {
         Some(Some(s)) => s,
         Some(None) => return,
         None => {
+            // Some players hear the keyboard's own keys; most are told by the service alone.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| crate::shell::frame::tell("music_note", "Windows' media service is off", "Turn it on in quick settings or the media panel to pause, skip and seek."));
             match c {
                 Command::PlayPause => press(VK_MEDIA_PLAY_PAUSE),
                 Command::Next => press(VK_MEDIA_NEXT_TRACK),
@@ -522,9 +683,16 @@ fn media_key(c: &Command) {
         Command::PlayPause => s.TryTogglePlayPauseAsync(),
         Command::Next => s.TrySkipNextAsync(),
         Command::Previous => s.TrySkipPreviousAsync(),
+        Command::Seek(share) => {
+            let to = s.GetTimelineProperties().and_then(|t| Ok((t.StartTime()?.Duration, t.EndTime()?.Duration)));
+            let Ok((from, end)) = to else { return };
+            s.TryChangePlaybackPositionAsync(from + ((end - from) as f64 * f64::from(*share)) as i64)
+        }
         _ => return,
     };
     let _ = op.and_then(|op| op.join());
+    // Read back before the player has moved, the old place would be shown once more.
+    std::thread::sleep(std::time::Duration::from_millis(250));
 }
 
 // ------------------------------------------------------------------- keyboard layouts
@@ -660,8 +828,16 @@ pub fn perform(c: Command) {
         Command::Wifi(on) => set_radio(true, on),
         Command::Bluetooth(on) => set_radio(false, on),
         Command::Plan(name) => set_plan(&name),
-        Command::PlayPause | Command::Next | Command::Previous => media_key(&c),
+        Command::PlayPause | Command::Next | Command::Previous | Command::Seek(_) => media_key(&c),
         Command::Layout(code) => set_layout(&code),
+        Command::VoiceLevel(exe, l) => crate::shell::mixer::set(&exe, Some(l), None),
+        Command::VoiceMute(exe, m) => crate::shell::mixer::set(&exe, None, Some(m)),
+        Command::VoiceOutput(exe, id) => crate::shell::mixer::send_to(&exe, id.as_deref()),
+        Command::Output(id) => {
+            if !crate::shell::mixer::choose_output(&id) {
+                crate::shell::frame::tell("volume_up", "Windows did not change the output", "");
+            }
+        }
     }
     // Read back at once, so the slider and the bar agree with the system and not with the
     // person's hand.
@@ -852,4 +1028,26 @@ pub fn set_dnd(on: bool) -> bool {
     let Some(u) = ntdll::<WnfUpdate>(windows::core::s!("NtUpdateWnfStateData")) else { return false };
     let v: u32 = if on { 1 } else { 0 };
     unsafe { u(&QUIET_HOURS, (&v as *const u32).cast(), 4, std::ptr::null(), std::ptr::null(), 0, 0) == 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_goes_on_since_the_player_last_said_where_it_is() {
+        assert_eq!(played_by_now(10.0, 5.0, 1.0, Some(200.0)), 15.0);
+        assert_eq!(played_by_now(10.0, 5.0, 0.0, Some(200.0)), 10.0, "paused");
+        assert_eq!(played_by_now(198.0, 5.0, 1.0, Some(200.0)), 200.0, "not past its end");
+        assert_eq!(played_by_now(10.0, 1e10, 1.0, None), 10.0, "one that never said when");
+    }
+
+    #[test]
+    fn the_player_is_known_by_its_name_or_by_being_the_only_one_heard() {
+        let v = |exe: &str, sounding| crate::shell::mixer::Voice { exe: exe.into(), level: 100, muted: false, sounding, sent: None };
+        let all = [v("C:\\g\\Game.exe", true), v("C:\\s\\Spotify.exe", false)];
+        assert_eq!(player_of("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", &all).as_deref(), Some("C:\\s\\Spotify.exe"));
+        assert_eq!(player_of("F0DC299D809B9700", &all).as_deref(), Some("C:\\g\\Game.exe"), "a browser's number: the one that is heard");
+        assert_eq!(player_of("F0DC299D809B9700", &[all[0].clone(), v("C:\\z\\zen.exe", true)]), None, "two are heard: nobody's guess");
+    }
 }

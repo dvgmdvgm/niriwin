@@ -223,7 +223,7 @@ impl Skin {
 }
 
 /// `c` moved toward `ink` until it stands off `ground` by `ratio`.
-fn readable(c: u32, ground: u32, ink: u32, ratio: f64) -> u32 {
+pub fn readable(c: u32, ground: u32, ink: u32, ratio: f64) -> u32 {
     (0..=20).map(|i| mix(c, ink, i as f32 / 20.0)).find(|x| contrast_ratio(*x, ground) >= ratio).unwrap_or(ink)
 }
 

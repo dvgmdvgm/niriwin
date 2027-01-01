@@ -16,6 +16,7 @@ Above every tabbed column NiriWin draws a tab strip with one tab per window.
 - Press on the strip and drag to carry the whole column: to another place on the strip, another workspace or another monitor. The tab strip is the column's handle for the mouse.
 
 Every tabbed column shows its strip, focused or not; a tabbed column of one window has none. Each strip moves with its own column while the strip scrolls.
+It lies with its column: a floating window, a menu or a panel of the shell that covers the column covers the strip too.
 Its height is `tab-strip` in [Appearance](./Configuration-Appearance.md) (24 logical pixels by default); `0` turns it off.
 
 The hidden tabs are parked windows, like columns outside the viewport: still in the taskbar and Alt+Tab, frozen on their last frame.

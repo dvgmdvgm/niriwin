@@ -10,6 +10,13 @@ const F: Face = Face::Sans;
 /// Figures and headings: Rubik, wide at weight.
 const N: Face = Face::Rubik;
 
+/// What the panel takes, and what the desk is drawn for: the panel with the air it stands in.
+const PANEL: (f32, f32) = (1100.0, 532.0);
+
+fn scale(p: &P) -> f32 {
+    p.fit(PANEL.0 + 52.0, PANEL.1 + 52.0)
+}
+
 pub(crate) const CARD: u32 = 0x74_34_3A;
 pub(crate) const CARD2: u32 = 0x58_3A_3D;
 pub(crate) const CARD3: u32 = 0x5D_45_20;
@@ -29,7 +36,7 @@ fn badge(p: &mut P, id: usize, glyph: &str, x: f32, y: f32, r: f32, hit: Option<
 
 /// The empty desk: the ground with its cut, the sound along its foot, the widgets.
 pub fn stage(p: &mut P) {
-    p.zoom(p.roomy(), |p| {
+    p.zoom(scale(p), |p| {
         let t = cut(p);
         if t.bare || t.moving {
             ground(p, &t);
@@ -55,8 +62,7 @@ pub fn stage(p: &mut P) {
 }
 
 pub fn paint(p: &mut P) {
-    let k = p.roomy();
-    p.zoom(k, over);
+    p.zoom(scale(p), over);
 }
 
 /// Where the cut is now, and what decides it.
@@ -106,7 +112,7 @@ fn cut(p: &mut P) -> Cut {
     let mid = |x: Box2| ((x.l + x.r) / 2.0, (x.t + x.b) / 2.0);
     // Asked for something, the cut is that, where the user stood it.
     let (to, (cx, cy)) = if main {
-        (figure::plate(740.0, 392.0, 60.0), mid(panel_at(p)))
+        (figure::plate(PANEL.0, PANEL.1, 60.0), mid(panel_at(p)))
     } else if find {
         (figure::plate(680.0, 78.0, 39.0), mid(field_at(p)))
     } else if power {
@@ -161,7 +167,7 @@ fn cut(p: &mut P) -> Cut {
 }
 
 fn panel_at(p: &mut P) -> Box2 {
-    p.place(Kind::Dashboard, 740.0, 392.0, 26.0)
+    p.place(Kind::Dashboard, PANEL.0, PANEL.1, 26.0)
 }
 
 /// The search field: the programs found stand under it.
@@ -215,7 +221,7 @@ fn over(p: &mut P) {
     letter(p);
 }
 
-/// The volume runs round the cut; with windows, round the screen.
+/// The volume runs round the cut; with windows, round the screen. The sliders are on a card of their own.
 fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32)) {
     let c = p.c;
     let on = p.open(Kind::Osd);
@@ -223,8 +229,8 @@ fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32)) {
     if a < 0.01 {
         return;
     }
-    let (glyph, v, line, _) = p.osd();
-    let k = p.frac("vol", 0, v, BOUNCE).clamp(0.0, 1.0);
+    let o = p.osd();
+    let k = p.frac("vol", 0, o.levels.first().map_or(0.0, |l| l.3), BOUNCE).clamp(0.0, 1.0);
     let path: Vec<(f32, f32)> = if closed {
         cut.iter().map(|q| (q.0 + (q.0 - mx) / (q.0 - mx).hypot(q.1 - cy).max(1.0) * 13.0, q.1 + (q.1 - cy) / (q.0 - mx).hypot(q.1 - cy).max(1.0) * 13.0)).collect()
     } else {
@@ -237,7 +243,7 @@ fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32)) {
     let lit = (n as f32 * k) as usize;
     for i in 0..n {
         let (q, w) = (at(i), at(i + 1));
-        if line.is_none() && i < lit {
+        if o.notice.is_none() && i < lit {
             p.bar(q.0, q.1, w.0, w.1, 7.0, c.second, a);
         } else if i % 2 == 0 {
             p.bar(q.0, q.1, w.0, w.1, 3.0, c.ink, 0.16 * a);
@@ -252,15 +258,35 @@ fn volume(p: &mut P, cut: &[(f32, f32)], closed: bool, (mx, cy): (f32, f32)) {
             p.mark(x);
         }
     }
-    let text = line.unwrap_or_else(|| format!("{:.0}", v * 100.0));
-    let w = p.wide(&text, (N, 20.0, 700)) + 78.0;
-    let q = p.place(Kind::Osd, w, 48.0, 22.0);
+    if let Some((glyph, text)) = &o.notice {
+        let w = p.wide(text, (N, 20.0, 700)) + 78.0;
+        let q = p.place(Kind::Osd, w, 48.0, 22.0);
+        let q = p.back(Kind::Osd, q, 16.0 * (1.0 - a));
+        p.mark(q.grow(18.0));
+        p.scene(a, 1.0, 0.0, 0.0, |p| {
+            p.rr(q, 24.0, c.second, 1.0);
+            p.ico(glyph, q.l + 28.0, q.t + 24.0, 22.0, 0x3A_24_08, true);
+            p.text(text, b(q.l + 48.0, q.t, w - 64.0, 48.0), (N, 20.0, 700), Align::Center, 0x3A_24_08, 1.0);
+        });
+        return;
+    }
+    let q = p.place(Kind::Osd, 400.0, o.deep(64.0) + 20.0, 22.0);
     let q = p.back(Kind::Osd, q, 16.0 * (1.0 - a));
-    p.mark(q.grow(18.0));
     p.scene(a, 1.0, 0.0, 0.0, |p| {
-        p.rr(q, 24.0, c.second, 1.0);
-        p.ico(glyph, q.l + 28.0, q.t + 24.0, 22.0, 0x3A_24_08, true);
-        p.text(&text, b(q.l + 48.0, q.t, w - 64.0, 48.0), (N, 20.0, 700), Align::Center, 0x3A_24_08, 1.0);
+        p.shade(q, 32.0, 14.0, 7.0, 0.34);
+        p.solid(q);
+        p.rr(q, 32.0, c.ground, 1.0);
+        for (i, (s, l, glyph, v)) in o.levels.iter().enumerate() {
+            let y = q.t + 17.0 + i as f32 * 64.0;
+            fat(p, b(q.l + 20.0, y, 270.0, 50.0), *l, glyph);
+            p.text(&format!("{:.0}", v * 100.0), b(q.l + 292.0, y, 48.0, 50.0), (N, 20.0, 700), Align::Center, c.ink, 1.0);
+            if *s == Slider::Brightness {
+                p.timer(q.r - 36.0, y + 25.0, if o.schedule { (c.accent, 1.0) } else { (c.ink, 0.12) }, if o.schedule { c.on } else { c.ink });
+            }
+        }
+        if o.schedule {
+            p.schedule(b(q.l + 16.0, q.t + 10.0 + o.levels.len() as f32 * 64.0, q.w() - 24.0, SCHEDULE.1));
+        }
     });
 }
 
@@ -289,14 +315,8 @@ fn widgets(p: &mut P, on: bool, mx: f32, my: f32, r: f32, active: usize) {
     one(p, 3, -1.0, b(l, top + 484.0, w, 56.0), &uptime);
     one(p, 6, 1.0, b(right, top, w, 112.0), &sky);
     let g = (w - 20.0) / 3.0;
-    let load = [(p.d.cpu, "Processor", "memory", CARD), (p.d.ram, "Memory", "memory_alt", CARD2), (sys_link::gpu().0, "Graphics", "developer_board", CARD3)];
-    for (i, (v, name, icon, rgb)) in load.into_iter().enumerate() {
-        one(p, 7 + i, 1.0, b(right + i as f32 * (g + 10.0), top + 124.0, g, 114.0), &move |p, x| {
-            p.rr(x, 28.0, rgb, 1.0);
-            badge(p, 10 + i, icon, x.r - 30.0, x.t + 30.0, 19.0, None);
-            p.text(&v.map_or("--".into(), |v| format!("{v:.0}%")), b(x.l + 14.0, x.b - 62.0, g - 20.0, 32.0), (N, 23.0, 700), Align::Start, p.c.ink, 1.0);
-            p.text(name, b(x.l + 14.0, x.b - 34.0, g - 20.0, 22.0), (F, 13.0, 500), Align::Start, p.c.dim, 1.0);
-        });
+    for i in 0..3 {
+        one(p, 7 + i, 1.0, b(right + i as f32 * (g + 10.0), top + 124.0, g, 114.0), &move |p, x| load(p, i, x));
     }
     one(p, 10, 1.0, b(right, top + 250.0, w, 124.0), &week);
     one(p, 11, 1.0, b(right, top + 386.0, w, 86.0), &news);
@@ -309,6 +329,15 @@ fn widgets(p: &mut P, on: bool, mx: f32, my: f32, r: f32, active: usize) {
             p.text(&(active + 1).to_string(), b(x - 54.0, y - 54.0, 108.0, 108.0), (N, 44.0, 800), Align::Center, p.c.second, 1.0);
         });
     }
+}
+
+/// One of the machine's three loads.
+fn load(p: &mut P, i: usize, x: Box2) {
+    let (v, name, icon, rgb) = [(p.d.cpu, "Processor", "memory", CARD), (p.d.ram, "Memory", "memory_alt", CARD2), (sys_link::gpu().0, "Graphics", "developer_board", CARD3)][i];
+    p.rr(x, 28.0, rgb, 1.0);
+    badge(p, 10 + i, icon, x.r - 30.0, x.t + 30.0, 19.0, None);
+    p.text(&v.map_or("--".into(), |v| format!("{v:.0}%")), b(x.l + 14.0, x.b - 62.0, x.w() - 20.0, 32.0), (N, 23.0, 700), Align::Start, p.c.ink, 1.0);
+    p.text(name, b(x.l + 14.0, x.b - 34.0, x.w() - 20.0, 22.0), (F, 13.0, 500), Align::Start, p.c.dim, 1.0);
 }
 
 fn clock(p: &mut P, x: Box2) {
@@ -360,7 +389,8 @@ fn song(p: &mut P, x: Box2) {
     let t = b(x.l + 126.0, x.t + 13.0, x.w() - 140.0, 24.0);
     p.text(&m.title, t, (F, 16.0, 700), Align::Start, c.ink, 1.0);
     p.text(&m.artist, b(t.l, t.b - 1.0, t.w(), 21.0), (F, 13.5, 450), Align::Start, c.dim, 1.0);
-    let q = b(x.r - 146.0, x.b - 47.0, 134.0, 36.0);
+    p.wave(t.l, t.r, x.t + 61.0, 2.5, c.accent, gfx::mix(CARD, c.ink, 0.26), false);
+    let q = b(x.r - 146.0, x.b - 40.0, 134.0, 36.0);
     p.rr(q, 18.0, CARD2, 1.0);
     let mid = q.t + 18.0;
     for (dx, g, h) in [(22.0, "skip_previous", Ctl::Previous), (112.0, "skip_next", Ctl::Next)] {
@@ -432,9 +462,19 @@ fn news(p: &mut P, x: Box2) {
     }
 }
 
-fn panel(p: &mut P, x: Box2) {
+fn panel(p: &mut P, all: Box2) {
     let c = p.c;
-    p.solid(x);
+    p.solid(all);
+    // The song and the month on the right, the sky and the loads under the switches, as an empty desk has them.
+    let (l, r, foot) = (all.l + 30.0, all.l + 740.0, all.b - 140.0);
+    sky(p, b(l, foot, 320.0, 112.0));
+    (0..3).for_each(|i| load(p, i, b(l + 332.0 + i as f32 * 118.0, foot, 112.0, 112.0)));
+    let w = all.r - 30.0 - r;
+    song(p, b(r, all.t + 28.0, w, 112.0));
+    let m = Box2::new(r, all.t + 152.0, r + w, foot + 112.0);
+    p.rr(m, 28.0, CARD2, 1.0);
+    p.calendar(Box2::new(m.l + 16.0, m.t + 14.0, m.r - 16.0, m.b - 12.0), (F, 14.5), (c.ink, c.dim, c.on), |p, x, y| petals(p, x, y, 18.0, 8.0, 0.08, 0.0, c.accent));
+    let x = b(all.l, all.t, 740.0, 392.0);
     // Four stand two by two; any other number three to a row.
     let sw = p.switches();
     let n = if sw.len() == 4 { 2 } else { 3 };
@@ -455,8 +495,8 @@ fn panel(p: &mut P, x: Box2) {
     }
     let mut y = x.t + 210.0;
     let list: Vec<_> = if p.has_brightness() { vec![(Level::Brightness, "light_mode"), (Level::Volume, "volume_up")] } else { vec![(Level::Volume, "volume_up")] };
-    for (i, (l, icon)) in list.into_iter().enumerate() {
-        fat(p, i, b(x.l + 30.0, y, x.w() - 60.0, 54.0), l, icon);
+    for (l, icon) in list {
+        fat(p, b(x.l + 30.0, y, x.w() - 60.0, 54.0), l, icon);
         y += 66.0;
     }
     // Power and the settings, at the foot.
@@ -471,10 +511,10 @@ fn panel(p: &mut P, x: Box2) {
 }
 
 /// A slider in two parts with a bar between them.
-fn fat(p: &mut P, id: usize, x: Box2, l: Level, icon: &str) {
+fn fat(p: &mut P, x: Box2, l: Level, icon: &str) {
     let c = p.c;
     let v = p.level(l);
-    let k = p.frac("lev", id, v, BOUNCE).clamp(0.0, 1.0);
+    let k = p.frac("lev", (l == Level::Brightness) as usize, v, BOUNCE).clamp(0.0, 1.0);
     let at = x.l + 52.0 + (x.w() - 66.0) * k;
     let left = Box2::new(x.l, x.t, at, x.b);
     p.rr(left, 22.0, c.accent, 1.0);
@@ -530,20 +570,25 @@ fn verbs(p: &mut P, x: Box2) {
 /// A message slides in from the corner on its side and stands up straight.
 fn letter(p: &mut P) {
     let c = p.c;
-    let n = p.note();
-    let k = p.yes("note", 0, n.is_some(), if n.is_some() { BOUNCE } else { SOFT });
-    let Some(n) = n.filter(|_| k > 0.01) else { return };
-    let x = p.place(Kind::Notifications, 376.0, 88.0, 20.0);
-    let x = p.back(Kind::Notifications, x, if matches!(p.side(Kind::Notifications), Side::Left | Side::Right) { 430.0 } else { 150.0 } * (1.0 - k));
-    p.shade(x, 34.0, 14.0, 7.0, 0.34);
-    p.solid(x);
-    p.hit(x, Hit::Notif(n.id));
-    p.rr(x, 34.0, c.second, 1.0);
-    petals(p, x.l + 48.0, x.t + 44.0, 30.0, 9.0, 0.09, (1.0 - k) * 2.0, 0x8A_3A_2A);
-    p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), b(x.l + 18.0, x.t + 14.0, 60.0, 60.0), (N, 22.0, 700), Align::Center, c.second, 1.0);
-    p.text(&n.summary, b(x.l + 92.0, x.t + 18.0, 230.0, 27.0), (F, 16.5, 750), Align::Start, 0x3A_24_08, 1.0);
-    p.text(&n.body, b(x.l + 92.0, x.t + 44.0, 240.0, 24.0), (F, 14.0, 480), Align::Start, 0x3A_24_08, 0.85);
-    let q = b(x.r - 44.0, x.t + 28.0, 32.0, 32.0);
-    p.hit(q, Hit::NotifClose(n.id));
-    p.ico("close", q.l + 16.0, q.t + 16.0, 17.0, 0x3A_24_08, false);
+    let notes = p.letters(88.0, 12.0, BOUNCE);
+    if notes.is_empty() {
+        return;
+    }
+    let all = p.place(Kind::Notifications, 376.0, column(&notes, 12.0), 20.0);
+    let far = if matches!(p.side(Kind::Notifications), Side::Left | Side::Right) { 430.0 } else { 150.0 };
+    for l in &notes {
+        let (n, k) = (&l.n, l.come);
+        let x = p.back(Kind::Notifications, l.at(all), far * (1.0 - k));
+        p.shade(x, 34.0, 14.0, 7.0, 0.34);
+        p.solid(x);
+        p.hit(x, Hit::Notif(n.id));
+        p.rr(x, 34.0, c.second, 1.0);
+        petals(p, x.l + 48.0, x.t + 44.0, 30.0, 9.0, 0.09, (1.0 - k) * 2.0, 0x8A_3A_2A);
+        p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), b(x.l + 18.0, x.t + 14.0, 60.0, 60.0), (N, 22.0, 700), Align::Center, c.second, 1.0);
+        p.text(&n.summary, b(x.l + 92.0, x.t + 18.0, 230.0, 27.0), (F, 16.5, 750), Align::Start, 0x3A_24_08, 1.0);
+        p.says(l, b(x.l + 92.0, x.t + 44.0, 240.0, 24.0), (F, 14.0, 480), 0x3A_24_08, 0.85);
+        let q = b(x.r - 44.0, x.t + 28.0, 32.0, 32.0);
+        p.hit(q, Hit::NotifClose(n.id));
+        p.ico("close", q.l + 16.0, q.t + 16.0, 17.0, 0x3A_24_08, false);
+    }
 }

@@ -198,6 +198,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
     let hook = SHELLHOOK.load(Ordering::Relaxed);
     if msg == hook && hook != 0 {
         let target = l.0;
+        // One that is held quiet does not ask for anything.
+        if w.0 == HSHELL_FLASH && crate::shell::win::exe_of(HWND(target as *mut _)).is_some_and(|e| crate::shell::automation::holds(&e, crate::model::automation::Habit::Quiet)) {
+            return LRESULT(0);
+        }
         // What Explorer's taskbar comes forward on. A window goes on flashing for hours: its first one counts.
         if match w.0 {
             HSHELL_FLASH => LAST_FLASH.swap(target, Ordering::Relaxed) != target,

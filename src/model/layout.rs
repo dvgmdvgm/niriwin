@@ -48,6 +48,7 @@ use crate::model::floating::Floating;
 use crate::model::geom::Rect;
 use crate::model::height::{distribute, AssignedHeight, HeightInput};
 use crate::model::ids::{MonitorId, WindowId};
+use crate::model::lent::LENT;
 use crate::model::input::{self, Bindings};
 use crate::model::intents::{Diagnostic, DragLevel, Motion, OverlayHint, PlacementIntent, Target};
 use crate::model::overview::{self, Carry, CarryTarget, DropTarget};
@@ -107,6 +108,14 @@ pub fn corner_hears(p: (f64, f64), monitors: &[Rect]) -> bool {
 }
 /// The largest text one clipboard-history entry keeps, in bytes (audit F-CLIP-1).
 const CLIPBOARD_TEXT_MAX: usize = 1024 * 1024;
+
+/// Whether two loads are one entry of the history. The byte total does not make two file sets differ.
+fn same_load(a: &LoadItem, b: &LoadItem) -> bool {
+    match (a, b) {
+        (LoadItem::Files(a, _, _), LoadItem::Files(b, _, _)) => a == b,
+        _ => bar::url_of(a).is_some_and(|u| bar::url_of(b) == Some(u)) || a == b,
+    }
+}
 /// The most of the work area a preset-sized float may take along either axis.
 const FLOAT_FIT: f64 = 0.8;
 
@@ -188,8 +197,8 @@ struct Managed {
     /// fixed-size dialogs keep the thick frame, drop the maximize box, and snap back to
     /// their size the moment they are dragged.
     resizable: bool,
-    /// The last frame reality reported. Read by one caller only - the floating layer,
-    /// which has to write down the rectangle it will have to put back.
+    /// The last frame reality reported. Read by the floating layer, which has to write down
+    /// the rectangle it will have to put back, and by [`Layout::park_size`].
     last_frame: Rect,
     /// **The full path of the window's executable**, off identity (ticket 20). The one
     /// reader is the bar's snapshot, and it reads it for one purpose: whether two
@@ -1156,12 +1165,7 @@ impl Layout {
         }
         // Clean first: a raw and a cleaned copy of one link are one entry, and the put-back echo is a no-op.
         let load = bar::clean_load(load.clone());
-        // The byte total does not make two file sets differ.
-        let same = |a: &LoadItem, b: &LoadItem| match (a, b) {
-            (LoadItem::Files(a, _, _), LoadItem::Files(b, _, _)) => a == b,
-            _ => bar::url_of(a).is_some_and(|u| bar::url_of(b) == Some(u)) || a == b,
-        };
-        let entry = match self.clipboard.iter().position(|i| same(&i.load, &load)) {
+        let entry = match self.clipboard.iter().position(|i| same_load(&i.load, &load)) {
             Some(at) => self.clipboard.remove(at),
             None => {
                 self.next_shelf_id += 1;
@@ -1170,6 +1174,25 @@ impl Layout {
         };
         self.clipboard.insert(0, entry);
         self.clipboard.truncate(self.clipboard_size);
+        let mut out = vec![self.clipboard_kept()];
+        if self.shelf_open.is_some() {
+            out.push(self.shelf_list());
+        }
+        out
+    }
+
+    /// The launcher's history came or changed, or the launcher went. Nothing is lost on either way: what was
+    /// copied while it was away stays in its place among its entries, and when it goes its entries stay.
+    fn clipboard_lent(&mut self, lent: &Option<(Vec<ShelfItem>, usize)>) -> Vec<PlacementIntent> {
+        let Some((items, lead)) = lent.as_ref().filter(|_| self.clipboard_on) else { return Vec::new() };
+        let ours = self.clipboard.iter().filter(|i| i.id & LENT == 0 && !items.iter().any(|l| same_load(&bar::clean_load(l.load.clone()), &i.load)));
+        let (new, old) = items.split_at((*lead).min(items.len()));
+        let mut list: Vec<ShelfItem> = new.iter().chain(ours).chain(old).cloned().collect();
+        list.truncate(self.clipboard_size);
+        if list == self.clipboard {
+            return Vec::new();
+        }
+        self.clipboard = list;
         let mut out = vec![self.clipboard_kept()];
         if self.shelf_open.is_some() {
             out.push(self.shelf_list());
@@ -1193,7 +1216,9 @@ impl Layout {
         let entry = self.clipboard.remove(at);
         let load = entry.load.clone();
         self.clipboard.insert(0, entry);
-        vec![self.shelf_list(), PlacementIntent::PutOnClipboard(load)]
+        let mut out = vec![self.shelf_list(), PlacementIntent::PutOnClipboard(load)];
+        out.extend((id & LENT != 0).then_some(PlacementIntent::Lender { id: id & !LENT, forget: false }));
+        out
     }
 
     /// Whether the shelf panel is up: the keyboard hook reports `Esc` for it.
@@ -1223,6 +1248,7 @@ impl Layout {
             self.shelf_open = None;
         }
         let mut out = vec![self.shelf_list(), self.clipboard_kept()];
+        out.extend((id & LENT != 0).then_some(PlacementIntent::Lender { id: id & !LENT, forget: true }));
         out.extend(self.bar_snapshot());
         out
     }
@@ -2556,6 +2582,7 @@ impl Layout {
             DomainEvent::ContentDrag { event, .. } => self.content_drag(event.clone(), at),
 
             DomainEvent::ClipboardChanged { load, .. } => self.clipboard_changed(load),
+            DomainEvent::ClipboardLent { lent, .. } => self.clipboard_lent(lent),
 
             DomainEvent::ShelfSelect { ids, .. } => self.shelf_select(ids),
 
@@ -5566,6 +5593,14 @@ impl Layout {
         out
     }
 
+    /// The rectangle a window is parked by: `laid`, no smaller than its frame really is. A
+    /// parked window is given no size, so it can be wider than its column (left alone on a
+    /// hidden workspace, back from a restart) and parked by the column stood half on screen.
+    fn park_size(&self, id: WindowId, laid: Rect) -> Rect {
+        let real = self.managed.get(&id).map_or(laid, |r| r.last_frame);
+        Rect::new(laid.x, laid.y, laid.w.max(real.w), laid.h.max(real.h))
+    }
+
     /// The actual width of every column on one monitor: the widest its windows landed
     /// at. This, never the assigned width, is what places the next column.
     fn actual_widths(&self, monitor: MonitorId, m: &MonitorDesc) -> Vec<f64> {
@@ -5869,7 +5904,7 @@ impl Layout {
                         if shown {
                             Target::MoveAndSize(*rect)
                         } else {
-                            let (x, y) = park_point(self.desktop, m.bounds, *rect);
+                            let (x, y) = park_point(self.desktop, m.bounds, self.park_size(*id, *rect));
                             Target::MoveOnly { x, y }
                         },
                     ));
@@ -6006,7 +6041,7 @@ impl Layout {
                         });
                         // A column wholly past the seam clips to a negative width; parking
                         // reads the size, so it parks by the whole one.
-                        let park_by = if p == Presence::Present { rect } else { whole };
+                        let park_by = if p == Presence::Present { rect } else { self.park_size(*id, whole) };
                         computed.push((*id, target_for(p, park_by, self.desktop, m.bounds)));
                         // What the user sees of it: the whole rectangle, trimmed to
                         // its own monitor where it crosses an internal seam.
@@ -6066,6 +6101,7 @@ impl Layout {
         // The courier's own diff. A float whose workspace is shown is targeted at the
         // rectangle we wrote down, which is the rectangle it is already at, so nothing
         // is written and the user keeps authoring its geometry.
+        let mut restores = Vec::new();
         let mut couriered = Vec::new();
         let mut flown = BTreeMap::new();
         for (id, target) in floats {
@@ -6076,12 +6112,15 @@ impl Layout {
             self.seeded_floats.remove(&id);
             if let Target::MoveAndSize(r) = target {
                 flown.insert(id, r);
+                // A plain move does not bring a minimized float back.
+                if self.pending_restore.contains(&id) {
+                    restores.push(PlacementIntent::PlacementRestore { id, rect: r });
+                }
             }
             couriered.push((id, target));
         }
         let courier = self.automaton.courier(couriered);
 
-        let mut restores = Vec::new();
         let mut rechecks = Vec::new();
         let mut changed = Vec::new();
         for (id, target) in computed {
@@ -6939,11 +6978,25 @@ impl Layout {
         else {
             return Vec::new();
         };
-        if self.managed.get(&id).is_some_and(|r| r.minimized) {
-            self.restoring.insert(id);
-            self.force_restore(id);
+        let back = self.ask_back(id);
+        let mut out = self.land(m, ws, Some(id), at_ms);
+        // Minimized alone it may still be the model's focus: the foreground has to follow it all the same.
+        if back && !out.iter().any(|i| matches!(i, PlacementIntent::Focus { .. })) {
+            out.push(PlacementIntent::Focus { id });
         }
-        self.land(m, ws, Some(id), at_ms)
+        out
+    }
+
+    /// **A minimized window is asked back**: counted as on the desktop from here on, so its column has a
+    /// width and its float a target to come back at (a collapsed column has neither, and was parked instead).
+    /// Reality keeps the last word: a window that did not come is minimized again at its next observation.
+    /// Whether it was.
+    fn ask_back(&mut self, id: WindowId) -> bool {
+        let Some(rec) = self.managed.get_mut(&id).filter(|r| r.minimized) else { return false };
+        rec.minimized = false;
+        self.as_seen.remove(&id);
+        self.force_restore(id);
+        true
     }
 
     /// **Move this window (not the focused one) to workspace `ws` of `mon`**: the window is

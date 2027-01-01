@@ -45,9 +45,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    SWP_ASYNCWINDOWPOS,
     DefWindowProcW, DestroyWindow, GetCursorPos, SWP_NOMOVE, SWP_NOSIZE, GetForegroundWindow, GetWindowTextW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, LWA_ALPHA, MA_NOACTIVATE, SWP_NOACTIVATE,
+    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WS_EX_LAYERED,
     WS_EX_NOREDIRECTIONBITMAP, GetWindow, IsWindowVisible, WindowFromPoint, GW_HWNDNEXT, HWND_BOTTOM, SWP_NOZORDER,
     SWP_SHOWWINDOW, WINDOWPOS, WINDOW_EX_STYLE, WM_WINDOWPOSCHANGING, WS_EX_TOPMOST,
@@ -65,7 +66,7 @@ use crate::model::shell_config::Side;
 use crate::model::material::{self, Scheme};
 use crate::model::skin::{Life, Skin};
 use crate::shell::monitors::MonitorInfo;
-use crate::shell::overlay;
+use crate::shell::{overlay, zorder};
 
 // ------------------------------------------------------------------------------ settings
 
@@ -168,14 +169,24 @@ pub enum Hit {
     TrayHide(String),
     /// An entry of a tray icon's own menu, in its popout: the icon, the entry's place.
     TrayMenu(u64, usize),
-    /// A Tasks group's panel: a window's thumbnail, by the group's key and its place in the group.
+    /// A Tasks group's panel: a window's thumbnail, by the group's key and its place in the group; the cross on
+    /// it; the program's speaker, another window of it, its pin, all of it closed.
     Thumb(u64, usize),
+    ThumbClose(u64, usize),
+    GroupMute(u64),
+    /// A habit of that program, taken up or dropped.
+    GroupHold(u64, crate::model::automation::Habit),
+    GroupNew(u64),
+    GroupPin(u64),
+    GroupClose(u64),
     /// A press on a managed task (or thumbnail) that may be carried to a workspace pill: the window and where it was pressed.
     Carry(crate::model::ids::WindowId, (f32, f32)),
     // Utilities
     KeepAwake,
     Toggle(usize),
     WifiNetwork(usize),
+    /// A paired device of the Bluetooth popout.
+    BtDevice(usize),
     OpenSettings(&'static str),
     // Notifications
     NotifClose(u64),
@@ -371,6 +382,7 @@ impl Mon {
     /// Open `kind` out of `side`; the widget's drawer that was out makes way.
     fn open_drawer(&mut self, kind: Kind, side: Side, now: f64) {
         self.close_widget(now);
+        self.zones.widget = Box2::default();
         self.drawers.set_edge(kind, side);
         self.drawers.open(kind, Why::Asked { visited: false }, now);
     }
@@ -694,10 +706,17 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
             let zone = (!m.hits.iter().any(|(b, _)| b.contains(x, y))).then(|| crate::model::shell_pointer::zone_at(&m.edges, x, y)).flatten();
             let action = zone.and_then(|(side, zone)| crate::model::shell_pointer::binding(st.settings.shell.edge(side), zone, None, false, button));
             drop(st);
-            return action.is_some_and(|a| {
-                run_action(id, a);
-                true
-            });
+            return match (action, zone) {
+                (Some(a), _) => {
+                    run_action(id, a);
+                    true
+                }
+                (None, Some((side, _))) if button == B::Right => {
+                    desk_menu(id, side, None);
+                    true
+                }
+                _ => false,
+            };
         };
         // What was pressed inside the widget: the painter's spots.
         let (lands, window) = match part {
@@ -709,7 +728,7 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
         let w = st.settings.shell.edge(at.side).widgets.get(at.index).cloned();
         let panel = panel_at(m, &at, part.as_ref(), x, y);
         let task = match part {
-            Some(P::Task { request, new, up, down, key, ident, .. }) => Some((request, new, up, down, key, ident)),
+            Some(P::Task { request, new, up, down, key, many, ident, .. }) => Some((request, new, up, down, key.filter(|_| many), ident)),
             _ => None,
         };
         let hidden = match part {
@@ -722,8 +741,7 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
     let Some((w, lands, slot, window, panel, task, hidden)) = found else { return false };
     // A Tasks widget's own "+N": the tasks that did not fit, as a list.
     if let (B::Left, Some(shown), None) = (button, hidden, w.action(B::Left)) {
-        let catcher = state().mons.iter().find(|m| m.id == id).map_or(0, |m| m.catcher);
-        crate::shell::task_menu::open_hidden(catcher, id, &w, shown);
+        crate::shell::task_menu::open_hidden(menu_at(id, slot.side), id, &w, shown);
         return true;
     }
     // A task's own behaviour (a binding on the widget's left button wins over it).
@@ -731,12 +749,18 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
         // A click-mode widget opens a group's panel on the left button instead (press_widget).
         let own = match button {
             B::Left if key.is_some() && w.open_mode() == crate::model::bar_widgets::Open::Click => None,
-            B::Left => Some(request),
+            B::Left => request,
             B::WheelUp => up,
             B::WheelDown => down,
             _ => None,
         };
         if let Some(r) = own {
+            if button == B::Left {
+                // What it asked for is done: the previews go, and stay away while the pointer rests there.
+                hush_widget(id, &slot, panel);
+                click_task(id, r);
+                return true;
+            }
             run_task(id, r);
             return true;
         }
@@ -748,11 +772,14 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
         }
         return true;
     }
-    // Right: the task's menu (a binding on the widget's right button wins over it).
+    // Right: the task's menu, or what the widget has instead of it (a binding on its right button wins over both).
     if let (B::Right, Some((.., ident)), None) = (button, task, w.action(B::Right)) {
-        let flat: usize = state().settings.shell.edges.iter().take(slot.side as usize).map(|e| e.widgets.len()).sum::<usize>() + slot.index;
-        let catcher = state().mons.iter().find(|m| m.id == id).map_or(0, |m| m.catcher);
-        crate::shell::task_menu::open(catcher, id, &w, flat, ident);
+        // Its previews make way: the menu stands where they do.
+        hush_widget(id, &slot, panel);
+        match right_of(id, &w, ident) {
+            Some(r) => run_task(id, r),
+            None => crate::shell::task_menu::open(menu_at(id, slot.side), id, &w, widget_flat(slot.side, slot.index).0, ident),
+        }
         return true;
     }
     // A zone's "+N" pill: a click opens the drawer with the widgets that did not fit; it has no
@@ -765,7 +792,49 @@ pub fn edge_input(id: MonitorId, x: f32, y: f32, button: crate::model::bar_widge
         }
         return true;
     }
-    press_widget(id, &w, &slot, lands, window, button, x, y, panel)
+    press_widget(id, &w, &slot, lands, window, button, panel)
+}
+
+/// What hangs from the widget at `slot` goes, and stays away while the pointer rests there.
+fn hush_widget(id: MonitorId, slot: &crate::model::shell_slots::Slot, panel: Option<Panel>) {
+    if let Some(m) = state().mons.iter_mut().find(|m| m.id == id) {
+        m.close_widget(now_ms());
+        m.drawers.hush((slot.side, slot.index, panel.and_then(|p| p.popout_item()).unwrap_or(0)));
+        m.dirty = true;
+    }
+    crate::shell::bar_panel::changed();
+}
+
+/// Where a menu asked for on the band `side` stands: at the pointer, off the band.
+fn menu_at(id: MonitorId, side: Side) -> crate::shell::menu::Ask {
+    crate::shell::menu::Ask { clear: crate::shell::task_menu::band(id, side), ..crate::shell::menu::Ask::here(0) }
+}
+
+/// The desk's menu on the band `side`, or on a widget of it (`on`: its name).
+fn desk_menu(id: MonitorId, side: Side, on: Option<&'static str>) {
+    crate::shell::bar_panel::close();
+    crate::shell::task_menu::open_desk(menu_at(id, side), id, on);
+}
+
+/// What a right click on the task `ident` of `w` does at once; `None`: its menu.
+fn right_of(id: MonitorId, w: &crate::model::bar_widgets::Widget, ident: crate::model::tasks::Ident) -> Option<crate::model::tasks::Request> {
+    let s = w.task_settings();
+    let facts = state().snaps.iter().find(|s| s.monitor == id).map(|s| s.tasks.clone())?;
+    let tasks = crate::model::tasks::fold(&facts, &crate::shell::task_windows::eligible(), &s, id);
+    crate::model::tasks::right(crate::model::tasks::find(&tasks, ident)?, &s, shift_down())
+}
+
+/// **A click on a tray icon** goes to its program; the menu it answers with is in our clothes, with Shift its own.
+pub(crate) fn tray_click(id: MonitorId, key: u64, side: Option<Side>, button: Button) {
+    let ask = side.map_or(crate::shell::menu::Ask::here(0), |s| menu_at(id, s));
+    match button {
+        Button::Left => crate::shell::tray_menu::pop_left(key, ask, shift_down()),
+        Button::Right => {
+            crate::shell::bar_panel::close();
+            crate::shell::tray_menu::pop(key, ask, shift_down());
+        }
+        Button::Middle => crate::shell::tray_host::click(key, crate::shell::tray_host::TrayButton::Middle, ask.at.0, ask.at.1),
+    }
 }
 
 /// **The slot as the panel hangs from it**: a press on the tray's chevron or one of its icons
@@ -786,12 +855,42 @@ pub(crate) fn ask_move(monitor: MonitorId, window: crate::model::ids::WindowId, 
     ask(monitor, crate::model::events::BarSpot::MoveWindow { window, workspace });
 }
 
-/// **A click on a task**: a managed window is the model's to land on, minimizing and bringing an
+/// **A left click on a task**: the model's focus, while something it does not manage is in front, is brought
+/// forward and not put away. What a menu or another button asks is what it says ([`run_task`]).
+pub(crate) fn click_task(id: MonitorId, request: crate::model::tasks::Request) {
+    match request {
+        crate::model::tasks::Request::Minimize(w) if crate::shell::task_windows::foreground() != w => {
+            crate::shell::place::focus(w);
+        }
+        r => run_task(id, r),
+    }
+}
+
+/// **What is asked of a task**: a managed window is the model's to land on, minimizing and bringing an
 /// unmanaged one forward are the shell's.
 pub(crate) fn run_task(id: MonitorId, request: crate::model::tasks::Request) {
     use crate::model::tasks::Request as R;
     match request {
         R::Land(w) | R::Restore(w) => ask(id, crate::model::events::BarSpot::Window(w)),
+        R::Close(w) => {
+            crate::shell::place::close(w);
+        }
+        R::Louder(exe, by) => {
+            use crate::shell::bar_data::{command, current, Command};
+            let step = state().settings.step as i32;
+            if let Some(v) = current().voices.into_iter().find(|v| v.is(exe)) {
+                let to = (v.level as i32 + step * by as i32).clamp(0, 100) as u32;
+                command(Command::VoiceLevel(exe.into(), to));
+                let name = std::path::Path::new(exe).file_stem().and_then(|s| s.to_str()).unwrap_or(exe).to_string();
+                osd_notice("volume_up", format!("{name}  {to}"));
+            }
+        }
+        R::Hushed(exe) => {
+            use crate::shell::bar_data::{command, current, Command};
+            if let Some(v) = current().voices.into_iter().find(|v| v.is(exe)) {
+                command(Command::VoiceMute(exe.into(), !v.muted));
+            }
+        }
         r => crate::shell::task_windows::run(r),
     }
 }
@@ -799,14 +898,14 @@ pub(crate) fn run_task(id: MonitorId, request: crate::model::tasks::Request) {
 /// **A widget pressed**: what its bindings or its own behaviour do. `slot` is where it stands (or,
 /// for a widget in the overflow drawer, the "+N" pill it came out of).
 #[allow(clippy::too_many_arguments)]
-fn press_widget(id: MonitorId, w: &crate::model::bar_widgets::Widget, slot: &crate::model::shell_slots::Slot, lands: Option<usize>, window: Option<crate::model::ids::WindowId>, button: crate::model::bar_widgets::Button, x: f32, y: f32, panel: Option<Panel>) -> bool {
+fn press_widget(id: MonitorId, w: &crate::model::bar_widgets::Widget, slot: &crate::model::shell_slots::Slot, lands: Option<usize>, window: Option<crate::model::ids::WindowId>, button: crate::model::bar_widgets::Button, panel: Option<Panel>) -> bool {
     use crate::model::bar_widgets::Button as B;
     use crate::model::bar_widgets::Kind as K;
     use crate::model::events::BarSpot;
     // A tray icon's press goes to its program as Explorer would send it, bound or not.
     if w.kind == K::Tray {
         if let (Some(key), Some(b)) = (lands, match button { B::Left => Some(Button::Left), B::Right => Some(Button::Right), B::Middle => Some(Button::Middle), _ => None }) {
-            tray_link::click(key as u64, b, x, y);
+            tray_click(id, key as u64, Some(slot.side), b);
             return true;
         }
     }
@@ -859,6 +958,8 @@ fn press_widget(id: MonitorId, w: &crate::model::bar_widgets::Widget, slot: &cra
             let action = crate::model::shell_pointer::binding(state().settings.shell.edge(slot.side), slot.zone, Some(w), false, button);
             match action {
                 Some(a) => run_action(id, a),
+                // Nothing of its own: the desk's.
+                None if button == B::Right => desk_menu(id, slot.side, Some(w.kind.title())),
                 None if matches!(button, B::WheelUp | B::WheelDown) => return false,
                 None => {}
             }
@@ -1082,11 +1183,14 @@ pub fn frame_groups(cfg: &Config) -> u32 {
     if groups == 0 && !SIDES.iter().any(|d| s.edge(*d).state.is_on()) {
         return 0;
     }
+    // What the switches of a drawer say: the utilities', and those on the dashboard of a skin of its own.
+    let switches = G::Audio as u32 | G::Radios as u32 | G::Power as u32;
     for (k, d) in DRAWERS_KINDS.iter().zip(s.drawers.iter()) {
         if d.on {
             groups |= match k {
                 Kind::Osd => G::Audio as u32 | G::Brightness as u32,
-                Kind::Dashboard => G::Media as u32 | G::System as u32,
+                Kind::Dashboard => G::Media as u32 | G::System as u32 | if cfg.frame.skin.own() { switches | G::Brightness as u32 } else { 0 },
+                Kind::Utilities => switches,
                 _ => 0,
             };
         }
@@ -1349,9 +1453,7 @@ pub fn sync(monitors: &[MonitorInfo]) {
                         m.h = h;
                         m.dirty = true;
                         for x in [m.picture, m.catcher] {
-                            unsafe {
-                                let _ = SetWindowPos(hwnd(x), Some(HWND_TOPMOST), b.left, b.top, w, h, SWP_NOACTIVATE);
-                            }
+                            zorder::put(hwnd(x), zorder::Tier::Shell, Some((b.left, b.top, w, h)), Default::default());
                         }
                         made.push((m.id, m.picture, w, h));
                     }
@@ -1388,10 +1490,9 @@ pub fn sync(monitors: &[MonitorInfo]) {
                         // An empty region until the first paint says where the bands are.
                         let rgn = CreateRectRgn(0, 0, 0, 0);
                         SetWindowRgn(catcher, Some(rgn), false);
-                        let _ = SetWindowPos(picture, Some(HWND_TOPMOST), b.left, b.top, w, h, SWP_NOACTIVATE);
-                        let _ = SetWindowPos(catcher, Some(HWND_TOPMOST), b.left, b.top, w, h, SWP_NOACTIVATE);
-                        let _ = ShowWindow(picture, SW_SHOWNA);
-                        let _ = ShowWindow(catcher, SW_SHOWNA);
+                    }
+                    for x in [picture, catcher] {
+                        zorder::put(x, zorder::Tier::Shell, Some((b.left, b.top, w, h)), SWP_SHOWWINDOW);
                     }
                     let mut drawers = Drawers::new(scale_anim);
                     drawers.enabled = enabled;
@@ -1550,17 +1651,16 @@ pub fn picture(monitor: MonitorId) -> Option<HWND> {
     state().mons.iter().find(|m| m.id == monitor && !m.aside).map(|m| hwnd(m.picture))
 }
 
-/// Put `monitor`'s frame back above a NiriWin surface that raised itself topmost over it
-/// (the overview).
+/// Put `monitor`'s frame over whatever else is always on top: a pinned window, another program's. What of ours
+/// goes over the frame stays there ([`zorder::Tier`]).
 pub fn raise(monitor: MonitorId) {
     if !hosting() {
         return;
     }
     let wins = state().mons.iter().find(|m| m.id == monitor && !m.aside).map(|m| [m.picture, m.catcher]);
     for h in wins.into_iter().flatten() {
-        unsafe {
-            let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-        }
+        // Never waited for: the caller may be the render thread, and the windows are the pump's.
+        zorder::put(hwnd(h), zorder::Tier::Shell, None, SWP_ASYNCWINDOWPOS);
     }
 }
 
@@ -1733,7 +1833,7 @@ pub fn step(minute_crossed: bool) -> Vec<MonitorId> {
         st.mons.iter_mut().for_each(|m| m.dirty = true);
     }
     let hovered = st.mons.iter().find_map(|m| match m.hover {
-        Some(Hit::Notif(id)) | Some(Hit::NotifExpand(id)) => Some(id),
+        Some(Hit::Notif(id) | Hit::NotifExpand(id) | Hit::NotifClose(id) | Hit::NotifAction(id, _)) => Some(id),
         _ => None,
     });
     notifs::tick(now, hovered);
@@ -1828,8 +1928,13 @@ pub fn paint(gpu: &crate::shell::gpu::Gpu, surface: &crate::shell::gpu::Surface,
     let changed = st.mons.iter().find(|m| m.id == monitor).is_some_and(|m| m.region != m.region_applied || m.low.region != m.low.region_applied);
     // Asked again after the paint: it may be the last for a long while, and the first with bars in it.
     let seen = sound_shown(&st, now);
+    let came = st.mons.iter_mut().find(|m| m.id == monitor).is_some_and(|m| std::mem::take(&mut m.drawers.came));
     drop(st);
     hear(seen);
+    if came {
+        // Over a pinned window too: what is asked for is not looked for under something.
+        raise(monitor);
+    }
     if changed {
         overlay::wake();
     }
@@ -2300,6 +2405,12 @@ pub fn pump(at_ms: u64) -> Vec<crate::model::events::DomainEvent> {
         repaint_all();
     }
     if crate::shell::task_windows::changed() {
+        // The last window of the group whose previews are out is gone.
+        let shown = state().mons.iter().find_map(|m| m.open_widget().and_then(|w| w.item));
+        let gone = |i: u64| i & crate::model::bar_widgets::GROUP_ITEM != 0 && crate::shell::task_windows::group(i ^ crate::model::bar_widgets::GROUP_ITEM).1.is_empty();
+        if shown.is_some_and(gone) {
+            crate::shell::bar_panel::close();
+        }
         repaint_all();
     }
     if crate::shell::keyboard::take_win_tap() {
@@ -2371,11 +2482,10 @@ fn step_aside() {
         if covered != m.aside {
             m.aside = covered;
             for h in [m.picture, m.catcher] {
-                unsafe {
-                    let _ = ShowWindow(hwnd(h), if covered { windows::Win32::UI::WindowsAndMessaging::SW_HIDE } else { SW_SHOWNA });
-                    if !covered {
-                        let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE);
-                    }
+                if covered {
+                    let _ = unsafe { ShowWindow(hwnd(h), windows::Win32::UI::WindowsAndMessaging::SW_HIDE) };
+                } else {
+                    zorder::put(hwnd(h), zorder::Tier::Shell, None, SWP_SHOWWINDOW);
                 }
             }
             m.dirty = true;
@@ -2521,6 +2631,7 @@ pub fn pointer(monitor: MonitorId, at: Option<(f32, f32)>) {
     let mut st = state();
     let Some(m) = st.mons.iter_mut().find(|m| m.id == monitor) else { return };
     m.pointer = at;
+    let watched = hold(m);
     let hit = at.and_then(|(x, y)| m.hit(x, y));
     let zones = m.zones;
     let before = m.drawers.dashboard.is_open();
@@ -2553,7 +2664,7 @@ pub fn pointer(monitor: MonitorId, at: Option<(f32, f32)>) {
             crate::shell::tray_host::hover(*k, true, p.x, p.y);
         }
         // Its popout opens: the program's menu is read again, it may have changed.
-        if let Some(Hit::Tray(k)) = &hit {
+        if let Some(Hit::Tray(k) | Hit::CurtainIcon(k)) = &hit {
             crate::shell::tray_menu::read(*k);
         }
         m.hover = hit;
@@ -2563,7 +2674,11 @@ pub fn pointer(monitor: MonitorId, at: Option<(f32, f32)>) {
         m.dirty = true;
     }
     let (id, dirty) = (m.id, m.dirty);
+    let watch = m.drawers.watching() != watched;
     drop(st);
+    if watch {
+        crate::shell::curtain::nudge();
+    }
     crate::shell::widgets::preset::set_hover(id, over);
     if panel {
         crate::shell::bar_panel::changed();
@@ -2571,6 +2686,18 @@ pub fn pointer(monitor: MonitorId, at: Option<(f32, f32)>) {
     if dirty {
         crate::shell::curtain::frame_paint(id);
     }
+}
+
+/// **What holds the things the pointer opened**: a slider in the hand, a menu of one of them (ours, or a tray
+/// program's own). Whether the pointer was being watched.
+fn hold(m: &mut Mon) -> bool {
+    let menu = || {
+        let mut p = POINT::default();
+        crate::shell::menu::is_open() || unsafe { GetCursorPos(&mut p) }.is_ok() && class_of(unsafe { WindowFromPoint(p) }) == "#32768"
+    };
+    let out = m.drawers.watching() || m.open_widget().is_some_and(|w| w.by_hover);
+    m.drawers.held = m.dragging.is_some() || out && (menu() || crate::shell::bar_panel::wants_keys());
+    m.drawers.watching()
 }
 
 /// What the pointer is over, as the widgets see it: the widget's slot (with its edge and zone) and
@@ -2654,24 +2781,45 @@ fn hover_panel(m: &mut Mon, at: Option<(f32, f32)>, now: f64) -> bool {
         _ => (None, None),
     };
     let wanted = |m: &Mon, n: usize| at.and_then(|(x, y)| panel_at(m, &slots[n], part, x, y));
+    let place = |n: usize| (slots[n].side, slots[n].index);
+    let part_of = |m: &Mon, n: usize| (slots[n].side, slots[n].index, wanted(m, n).and_then(|p| p.popout_item()).unwrap_or(0));
+    let here = on.map(|n| part_of(m, n));
+    let hushed = m.drawers.hushed(here);
+    let hung = m.open_widget().filter(|w| w.by_hover).map(|w| (w.side, w.index, w.item));
     let mut mv = panel_move(&slots, &under, out);
-    // A hover panel opens once the pointer has rested on its widget for the hover delay.
-    m.wait_at = at;
-    mv = match mv {
-        PanelMove::Open(n) if !m.drawers.panel_ready(Some((slots[n].side, slots[n].index)), now) => PanelMove::Keep,
-        PanelMove::Open(n) => PanelMove::Open(n),
-        other => {
-            m.drawers.panel_ready(None, now);
-            other
+    if let Some((side, index, _)) = hung {
+        // It goes when the pointer has been off it and its widget for a while, and is not on its way there.
+        let own = matches!(under, Under::Drawer(_)) || on.map(place) == Some((side, index));
+        let zones = m.zones;
+        let gone = m.drawers.panel_left(own, side, at, &zones, now);
+        if mv == PanelMove::Close && !gone {
+            mv = PanelMove::Keep;
         }
-    };
+    }
+    // A hover panel opens once the pointer has rested on its widget for the hover delay; in place of
+    // another one, once it has rested there at all.
+    m.wait_at = at;
+    if hushed && matches!(mv, PanelMove::Open(_)) {
+        return false;
+    }
+    if let PanelMove::Open(n) = mv {
+        let ready = if hung.is_some() { m.drawers.part_ready(Some(!(n as u64)), now) } else { m.drawers.panel_ready(Some(place(n)), now) };
+        if !ready {
+            return false;
+        }
+    } else {
+        m.drawers.panel_ready(None, now);
+    }
     match mv {
         PanelMove::Keep => {
-            let Some((w_side, w_index, w_item)) = m.open_widget().filter(|w| w.by_hover).map(|w| (w.side, w.index, w.item)) else { return false };
-            let Some((n, panel)) = on.and_then(|n| wanted(m, n).map(|p| (n, p))) else { return false };
-            if (slots[n].side, slots[n].index) != (w_side, w_index) || panel.popout_item().is_none() || panel.popout_item() == w_item {
+            let other = hung.and_then(|(side, index, item)| {
+                let n = on.filter(|n| place(*n) == (side, index))?;
+                wanted(m, n).filter(|p| p.popout_item().is_some() && p.popout_item() != item).map(|p| (n, p))
+            });
+            if !m.drawers.part_ready(other.as_ref().and_then(|(_, p)| p.popout_item()), now) {
                 return false;
             }
+            let Some((n, panel)) = other else { return false };
             open_panel(m, &anchored(&slots[n], part), panel, true, now);
         }
         PanelMove::Close => m.close_widget(now),
@@ -2725,28 +2873,38 @@ pub fn bar_hover(monitor: MonitorId, x: f32, y: f32) {
     let now = now_ms();
     let mut st = state();
     let Some(m) = st.mons.iter_mut().find(|m| m.id == monitor) else { return };
+    let watched = hold(m);
     let (side, on_widget) = edge_under(m, Some((x, y)));
     aim(m, side, Some((x, y)));
     m.drawers.hover_edge_moved(side, on_widget, now);
     let panel = hover_panel(m, Some((x, y)), now);
     m.dirty |= m.drawers.moving(now);
     let dirty = m.dirty;
+    let watch = m.drawers.watching() != watched;
     drop(st);
     if panel {
         crate::shell::bar_panel::changed();
     }
     if dirty {
         crate::shell::curtain::frame_paint(monitor);
+    } else if watch {
+        crate::shell::curtain::nudge();
     }
 }
 
-/// **The pointer left the hosted band's window**: a hover panel it opened closes, as on the frame's own surface.
+/// **The pointer left the hosted band's window**: a hover panel it opened is watched from here on, and closes
+/// unless the pointer is on its way there.
 pub fn bar_leave(monitor: MonitorId) {
     let now = now_ms();
     let mut st = state();
     let Some(m) = st.mons.iter_mut().find(|m| m.id == monitor) else { return };
+    hold(m);
     let panel = hover_panel(m, None, now);
+    let watch = m.drawers.watching();
     drop(st);
+    if watch {
+        crate::shell::curtain::nudge();
+    }
     if panel {
         crate::shell::bar_panel::changed();
         crate::shell::curtain::frame_paint(monitor);
@@ -2816,7 +2974,7 @@ pub fn edge_pointer(p: (i32, i32), touched: bool, now: f64) {
         }
         let (x, y) = (p.0 - m.bounds.left, p.1 - m.bounds.top);
         let at = (!m.aside && x >= 0 && y >= 0 && x < m.w && y < m.h).then_some((x as f32, y as f32));
-        let held = m.dragging.is_some() || crate::shell::task_menu::is_open();
+        let held = m.dragging.is_some() || crate::shell::menu::is_open();
         m.dirty |= m.drawers.hover_bands(at, (m.w as f32, m.h as f32), m.scale, thick, held, now);
     }
 }
@@ -2883,9 +3041,13 @@ pub fn open_widget_at(monitor: MonitorId, index: usize, kind: Kind, side: Side, 
 pub fn open_widget_item_at(monitor: MonitorId, index: usize, kind: Kind, side: Side, zone: Zone, anchor: (f32, f32), text: &str, item: Option<u64>, now: f64) {
     let mut st = state();
     let Some(m) = st.mons.iter_mut().find(|m| m.id == monitor) else { return };
-    let same = m.open_widget().is_some_and(|w| w.index == index && w.side == side && w.item == item);
-    if same {
+    let same = m.open_widget().filter(|w| w.index == index && w.side == side && w.item == item).map(|w| w.by_hover);
+    if same == Some(true) {
+        // The hand that came to open it finds it open already: from now on it stays.
+        m.widget.iter_mut().for_each(|w| w.by_hover = false);
+    } else if same.is_some() {
         m.close_widget(now);
+        m.drawers.hush((side, index, item.unwrap_or(0)));
     } else {
         m.open_drawer(kind, side, now);
         m.drawers.popout_item = item.or(m.drawers.popout_item);
@@ -2939,7 +3101,7 @@ pub fn press_hidden(index: usize) {
         open: w.open_mode(),
         more: Vec::new(),
     };
-    press_widget(id, &w, &slot, None, None, B::Left, 0.0, 0.0, w.kind.panel());
+    press_widget(id, &w, &slot, None, None, B::Left, w.kind.panel());
     crate::shell::bar_panel::changed();
 }
 
@@ -3056,6 +3218,8 @@ fn toggle_by(kind: Kind, how: fn(&mut Drawers, Kind, f64)) {
     if !hosting() {
         return;
     }
+    // The keyboard is the launcher's now: nothing typed there may end up in a password.
+    crate::shell::bar_panel::forget_secret();
     if kind == Kind::Launcher && !APPS.load(Ordering::Relaxed) {
         // A chord opens the Launcher even where nothing placed asked for the app list.
         crate::shell::apps::set_wake(|| data_changed());
@@ -3094,6 +3258,24 @@ fn toggle_by(kind: Kind, how: fn(&mut Drawers, Kind, f64)) {
     crate::shell::curtain::frame_paint(id);
 }
 
+/// The window that had the keyboard before a panel's field took it.
+static KEYS_FROM: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The open panel's field has the keyboard, or gives it back to the window it was taken from.
+pub(crate) fn keys_for_panel(take: bool) {
+    let catcher = widget_monitor().and_then(catcher_of).unwrap_or(0);
+    if take {
+        KEYS_FROM.store(unsafe { GetForegroundWindow() }.0 as isize, Ordering::Relaxed);
+        return take_keyboard(catcher, true);
+    }
+    crate::shell::keyboard::set_ours_foreground(false);
+    let from = KEYS_FROM.swap(0, Ordering::Relaxed);
+    let ours_still = state().mons.iter().any(|m| m.catcher == unsafe { GetForegroundWindow() }.0 as isize);
+    if from != 0 && ours_still {
+        let _ = crate::shell::place::foreground(hwnd(from));
+    }
+}
+
 fn take_keyboard(catcher: isize, take: bool) {
     if take {
         crate::shell::keyboard::set_ours_foreground(true);
@@ -3109,10 +3291,26 @@ fn take_keyboard(catcher: isize, take: bool) {
 /// [`osd_notice`] and dropped by the next volume or brightness event.
 pub static NOTICE: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
 
+/// [`NOTICE`] as the OSD of `m` has it: one that was pointed at or asked for is there for its sliders.
+pub fn notice(m: &Mon) -> Option<(&'static str, String)> {
+    use crate::model::drawers::Why;
+    let wanted = matches!(m.drawers.osd.why, Some(Why::Hover | Why::Asked { .. }));
+    if wanted { None } else { NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+}
+
 /// Shows `glyph` and `text` in the OSD drawer.
 pub fn osd_notice(glyph: &'static str, text: String) {
     *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((glyph, text));
     show_osd();
+}
+
+/// Something to say that a panel cannot: a card where cards are taken, else the OSD's line.
+pub(crate) fn tell(glyph: &'static str, title: &str, body: &str) {
+    if notifs::taken() {
+        notifs::push("NiriWin".into(), title.into(), body.into());
+    } else {
+        osd_notice(glyph, if body.is_empty() { title.into() } else { format!("{title}. {body}") });
+    }
 }
 
 /// The night-light and media verbs (`.scratch/shell-taskbar`): the act, then its OSD. With no
@@ -3229,7 +3427,7 @@ unsafe extern "system" fn low_catcher_proc(h: HWND, msg: u32, w: WPARAM, l: LPAR
 unsafe extern "system" fn catcher_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // The Bar layout: the catcher is the bar's window (appbar callback, mouse, hover).
     // Over a panel's drawer (or dragging its slider) the mouse is the frame's.
-    let keys = matches!(msg, WM_KEYDOWN | WM_CHAR | WM_ACTIVATE) && try_state().is_some_and(|st| st.mons.iter().any(|m| m.catcher == h.0 as isize && m.drawers.wants_keyboard()));
+    let keys = matches!(msg, WM_KEYDOWN | WM_CHAR | WM_ACTIVATE) && try_state().is_some_and(|st| st.mons.iter().any(|m| m.catcher == h.0 as isize && (m.drawers.wants_keyboard() || crate::shell::bar_panel::wants_keys())));
     if !keys && !takes_mouse(h, msg, l) {
         return unsafe { crate::shell::bar::wnd_proc(h, msg, w, l) };
     }
@@ -3325,6 +3523,8 @@ unsafe extern "system" fn frame_input(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         WM_ACTIVATE => {
             if (w.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                KEYS_FROM.store(0, Ordering::Relaxed);
+                crate::shell::bar_panel::forget_secret();
                 // The keyboard went elsewhere: the launcher and session menu go too.
                 let now = now_ms();
                 let mut st = state();
@@ -3367,6 +3567,9 @@ fn press(id: MonitorId, x: f32, y: f32) -> bool {
     // A press the capture lost (a card carried out) must not stay half-pressed.
     if let Some(m) = state().mons.iter_mut().find(|m| m.id == id) {
         m.dragging = None;
+        if hit.is_some() {
+            m.drawers.pressed();
+        }
     }
     // The shelf's cards: pressed, they may be carried out; its empty space is a marquee.
     if let Some(Hit::Shelf(c @ (shelf_ui::Ctl::Card(_) | shelf_ui::Ctl::Paste(_)))) = hit {
@@ -3416,7 +3619,8 @@ fn press(id: MonitorId, x: f32, y: f32) -> bool {
     let carried = match &hit {
         Some(Hit::Thumb(key, i)) => crate::shell::task_windows::group(*key).1.get(*i).and_then(|w| crate::model::tasks::draggable(crate::model::tasks::land_on(w))),
         _ => match under_at(id, x, y).part {
-            Some(crate::shell::widgets::preset::Spot::Task { request, .. }) => crate::model::tasks::draggable(request),
+            // One the model does not manage goes to no pill, but it may be pinned to another place.
+            Some(crate::shell::widgets::preset::Spot::Task { request, ident, .. }) => request.and_then(crate::model::tasks::draggable).or(ident.exe.map(|_| NO_WINDOW)),
             _ => None,
         },
     };
@@ -3436,6 +3640,33 @@ fn press(id: MonitorId, x: f32, y: f32) -> bool {
         return true;
     }
     false
+}
+
+/// A task that stands for no window that may go to another workspace.
+const NO_WINDOW: crate::model::ids::WindowId = crate::model::ids::WindowId(0);
+
+/// **A task carried from one place of its widget to another** is pinned there: before the pinned one it was let
+/// go on, after them all elsewhere in the widget.
+fn repin(id: MonitorId, from: (f32, f32), to: (f32, f32)) {
+    use crate::shell::widgets::preset::Spot;
+    let (a, b) = (under_at(id, from.0, from.1), under_at(id, to.0, to.1));
+    let (Some(Spot::Task { ident, .. }), Some(s), Some(t)) = (a.part, a.slot, b.slot) else { return };
+    let Some(exe) = ident.exe.filter(|_| (s.side, s.index) == (t.side, t.index)) else { return };
+    let before = match b.part {
+        Some(Spot::Task { ident, .. }) => ident.exe,
+        _ => None,
+    };
+    if before != Some(exe) {
+        let (flat, pins) = widget_flat(s.side, s.index);
+        crate::shell::task_menu::set_pins(flat, crate::model::tasks::pin_before(&pins, exe, before));
+    }
+}
+
+/// The place of a widget in the list of all edges', and its pins.
+pub(crate) fn widget_flat(side: Side, index: usize) -> (usize, Vec<String>) {
+    let st = state();
+    let flat = st.settings.shell.edges.iter().take(side as usize).map(|e| e.widgets.len()).sum::<usize>() + index;
+    (flat, st.settings.shell.edge(side).widgets.get(index).map(|w| w.pinned.clone()).unwrap_or_default())
 }
 
 /// The workspace pill under a screen point, on any monitor: (monitor, workspace, the edge it is on).
@@ -3555,11 +3786,16 @@ fn click(id: MonitorId, x: f32, y: f32, button: Button) {
             use crate::model::tasks::{release, Released};
             match release(w, from, (x, y), over) {
                 Released::Move { window, monitor, workspace } => {
-                    ask_move(monitor, window, workspace);
-                    crate::shell::bar_panel::close();
+                    if window != NO_WINDOW {
+                        ask_move(monitor, window, workspace);
+                        crate::shell::bar_panel::close();
+                    }
                     return;
                 }
-                Released::Nothing => return,
+                Released::Nothing => {
+                    repin(id, from, (x, y));
+                    return;
+                }
                 // The click it was: handled below as any press on a task or thumbnail.
                 Released::Click => {}
             }
@@ -3579,12 +3815,13 @@ fn click(id: MonitorId, x: f32, y: f32, button: Button) {
         return;
     }
     let Some(hit) = hit_at(id, x, y) else { return };
-    act(id, hit, button, x, y);
+    act(id, hit, button);
 }
 
 fn shift_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
-    let state = unsafe { GetKeyState(VK_SHIFT.0 as i32) };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+    // Not `GetKeyState`: that is as this thread last heard, and the keyboard is another window's.
+    let state = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) };
     state < 0
 }
 
@@ -3592,8 +3829,8 @@ fn wheel(id: MonitorId, x: f32, y: f32, delta: i32) {
     use crate::model::bar_widgets::Button as B;
     let hit = hit_at(id, x, y);
     let own = state().settings.skin.own();
-    let own = own && matches!(hit, Some(Hit::Level(..) | Hit::Slider(..) | Hit::Shelf(_) | Hit::Lasso(..)));
-    if !own && edge_input(id, x, y, if delta > 0 { B::WheelUp } else { B::WheelDown }) {
+    let over = own && matches!(hit, Some(Hit::Level(..) | Hit::Slider(..) | Hit::Shelf(_) | Hit::Lasso(..)));
+    if !over && edge_input(id, x, y, if delta > 0 { B::WheelUp } else { B::WheelDown }) {
         return;
     }
     let up = delta > 0;
@@ -3607,7 +3844,7 @@ fn wheel(id: MonitorId, x: f32, y: f32, delta: i32) {
             let mut st = state();
             let now = now_ms();
             if let Some(m) = st.mons.iter_mut().find(|m| m.id == id) {
-                let n = dash::TABS.len();
+                let n = if own { look::TABS } else { dash::TABS.len() };
                 m.tab = if up { (m.tab + n - 1) % n } else { (m.tab + 1) % n };
                 m.tab_anim.go(m.tab as f64, now);
                 m.dirty = true;
@@ -3624,8 +3861,18 @@ fn wheel(id: MonitorId, x: f32, y: f32, delta: i32) {
             drop(st);
             crate::shell::curtain::frame_paint(id);
         }
-        Some(Hit::Shelf(c)) => shelf_ui::scroll(delta, shift_down() || c == shelf_ui::Ctl::Header),
-        Some(Hit::Lasso(..)) => shelf_ui::scroll(delta, shift_down()),
+        Some(hit @ (Hit::Shelf(_) | Hit::Lasso(..))) => {
+            // A card's hit does not say where the drawer stands; the column's, behind it, does.
+            let column = state().mons.iter().find(|m| m.id == id).and_then(|m| {
+                m.hits.iter().find_map(|(b, h)| match h {
+                    Hit::Lasso(rest, s) if b.contains(x, y) => Some(((x - rest.l) / s, (y - rest.t) / s)),
+                    _ => None,
+                })
+            });
+            let sideways = shift_down() || hit == Hit::Shelf(shelf_ui::Ctl::Header);
+            let (x, y) = column.unwrap_or((-1.0, -1.0));
+            shelf_ui::scroll(delta, sideways, x, y);
+        }
         Some(Hit::Slider(s, _)) => nudge(s, delta),
         Some(Hit::Level(l, _)) => panels::nudge_level(l, delta),
         _ => {}
@@ -3639,7 +3886,7 @@ pub fn nudge(s: Slider, delta: i32) {
 }
 
 /// A click on something of the frame.
-fn act(id: MonitorId, hit: Hit, button: Button, x: f32, y: f32) {
+fn act(id: MonitorId, hit: Hit, button: Button) {
     use crate::model::events::BarSpot;
     let now = now_ms();
     match (hit, button) {
@@ -3666,7 +3913,7 @@ fn act(id: MonitorId, hit: Hit, button: Button, x: f32, y: f32) {
             drop(st);
             crate::shell::curtain::frame_paint(id);
         }
-        (Hit::Tray(key) | Hit::CurtainIcon(key), b) => tray_link::click(key, b, x, y),
+        (Hit::Tray(key) | Hit::CurtainIcon(key), b) => tray_click(id, key, None, b),
         (hit, b) => {
             if drawers_paint::act(id, &hit, b) {
                 crate::shell::curtain::frame_paint(id);
@@ -3676,6 +3923,18 @@ fn act(id: MonitorId, hit: Hit, button: Button, x: f32, y: f32) {
 }
 
 fn key(vk: u16) {
+    if crate::shell::bar_panel::wants_keys() {
+        match vk {
+            v if v == VK_ESCAPE.0 => {
+                crate::shell::bar_panel::forget_secret();
+                repaint_all();
+            }
+            v if v == VK_BACK.0 => crate::shell::bar_panel::type_secret(None),
+            v if v == VK_RETURN.0 => crate::shell::bar_panel::send_secret(),
+            _ => {}
+        }
+        return;
+    }
     let now = now_ms();
     let mut st = state();
     let Some(idx) = st.mons.iter().position(|m| m.drawers.wants_keyboard()) else { return };
@@ -3735,6 +3994,9 @@ fn key(vk: u16) {
 }
 
 fn type_char(c: char) {
+    if crate::shell::bar_panel::wants_keys() {
+        return crate::shell::bar_panel::type_secret(Some(c));
+    }
     let mut st = state();
     let Some(idx) = st.mons.iter().position(|m| m.drawers.launcher.is_open()) else { return };
     st.launcher.query.push(c);

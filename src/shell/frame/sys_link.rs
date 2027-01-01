@@ -90,7 +90,7 @@ pub fn visualiser() -> Vec<f32> {
     crate::shell::visualiser::bars()
 }
 
-pub fn player_name() -> Option<String> {
+fn player_name() -> Option<String> {
     crate::shell::media_art::player()
 }
 
@@ -125,6 +125,21 @@ pub fn networks() -> Vec<sysinfo::WifiNetwork> {
 
 pub fn bt_devices() -> Vec<sysinfo::BtDevice> {
     sysinfo::current().bt_devices.unwrap_or_default()
+}
+
+/// The bars of a network's signal; whole where Windows does not say how strong it is.
+pub fn wifi_glyph(n: &sysinfo::WifiNetwork) -> &'static str {
+    match n.signal {
+        0 | 75.. => "wifi",
+        50..=74 => "network_wifi_3_bar",
+        25..=49 => "network_wifi_2_bar",
+        _ => "network_wifi_1_bar",
+    }
+}
+
+/// The player's name: by the program that plays where it is known, a browser's app id is a number.
+pub fn player() -> Option<String> {
+    crate::shell::bar_data::current().player.map(|exe| crate::shell::media_art::app_name(&exe)).or_else(player_name)
 }
 
 pub fn battery() -> Option<Option<crate::shell::bar_data::Battery>> {

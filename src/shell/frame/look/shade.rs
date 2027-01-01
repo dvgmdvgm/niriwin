@@ -15,6 +15,11 @@ fn say(p: &P, s: &str, x: Box2, f: (Face, f32, u16), al: Align, rgb: u32, a: f32
     p.text(s, x, f, al, rgb, a);
 }
 
+/// The panel's third column, and the height of all three; what the forms need of a screen with the air they stand in.
+const SIDE: f32 = 340.0;
+const DEEP: f32 = 440.0;
+const NEED: (f32, f32) = (1240.0, 500.0);
+
 /// The empty desk's words and cards, under the windows; they make way for what is asked for.
 pub fn stage(p: &mut P) {
     let over = p.open(Kind::Dashboard) || p.open(Kind::Launcher) || p.open(Kind::Session);
@@ -32,7 +37,7 @@ pub fn paint(p: &mut P) {
     let o = p.yes("o", 0, power, SOFT);
     let k = q.max(d * 0.72).max(o * 0.8).clamp(0.0, 1.0);
 
-    let z = p.roomy();
+    let z = p.fit(NEED.0, NEED.1);
     // The shade: the whole desktop, out of focus, as it was when it was asked for.
     let all = b(0.0, 0.0, p.w, p.h);
     let shot = p.behind(over, k < 0.01, all);
@@ -89,7 +94,7 @@ fn home(p: &mut P, on: bool) {
         p.mark(b(x - 10.0, top + 70.0, big * 2.4 + 80.0, big * 2.0 + 90.0));
     });
     let (w, l) = (372.0, free.r - 372.0 - 56.0 + 70.0 * (1.0 - a));
-    p.mark(b(l - 6.0, top + 84.0, w + 12.0, 470.0));
+    p.mark(b(l - 6.0, top + 84.0, w + 12.0, 514.0));
     p.scene(a, 1.0, 0.0, 0.0, |p| {
         let r = b(l, top + 92.0, w, 146.0);
         p.rr(r, 34.0, c.second, 1.0);
@@ -119,7 +124,7 @@ fn home(p: &mut P, on: bool) {
             p.text(name, b(r.l, r.b - 42.0, g, 26.0), (F, 14.5, 550), Align::Center, c.ink, 1.0);
         }
         if let Some(m) = p.media() {
-            let r = b(l, top + 438.0, w, 96.0);
+            let r = b(l, top + 438.0, w, 140.0);
             p.rr(r, 48.0, c.ground, 0.72);
             p.cover(b(r.l + 15.0, r.t + 15.0, 66.0, 66.0), 33.0);
             p.text(&m.title, b(r.l + 97.0, r.t + 23.0, w - 180.0, 26.0), (F, 16.5, 650), Align::Start, c.ink, 1.0);
@@ -130,51 +135,92 @@ fn home(p: &mut P, on: bool) {
             let k = p.yes("hp", 0, m.playing, BOUNCE);
             p.rr(q, lerp(25.0, 17.0, k), c.accent, 1.0);
             p.ico(if m.playing { "pause" } else { "play_arrow" }, q.l + 25.0, q.t + 25.0, 25.0, c.on, true);
+            let y = r.b - 30.0;
+            p.solid(b(r.l + 20.0, y - 20.0, w - 40.0, 40.0));
+            for (dx, g, h) in [(40.0, "skip_previous", Ctl::Previous), (w - 40.0, "skip_next", Ctl::Next)] {
+                p.hit(b(r.l + dx - 20.0, y - 20.0, 40.0, 40.0), Hit::Panel(h));
+                p.ico(g, r.l + dx, y, 24.0, c.ink, true);
+            }
+            p.wave(r.l + 72.0, r.r - 72.0, y, 5.0, c.second, gfx::mix(c.ground, c.ink, 0.35), false);
         }
     });
 }
 
-/// The message that came, on an island of its own.
+/// The messages that came, each on an island of its own.
 fn message(p: &mut P) {
     let c = p.c;
-    let note = if p.open(Kind::Dashboard) { None } else { p.note() };
-    let on = note.is_some();
-    let rest = p.place(Kind::Notifications, 444.0, 88.0, 12.0);
-    let t = p.yes("is", 0, on, if on { BOUNCE } else { SOFT });
-    let Some(n) = note.filter(|_| t > 0.01) else { return };
-    let (cx, cy) = ((rest.l + rest.r) / 2.0, (rest.t + rest.b) / 2.0);
-    let (w, h) = (lerp(120.0, 444.0, t), lerp(30.0, 88.0, t));
-    let x = p.back(Kind::Notifications, b(cx - w / 2.0, cy - h / 2.0, w, h), 60.0 * (1.0 - t).max(0.0));
-    p.solid(x);
-    p.rr(x, (h / 2.0).min(42.0), 0, 1.0);
-    let a = p.yes("is.n", 0, on, (160.0, 1.0));
-    let (kit, clip) = (p.kit, p.px(&x));
-    gfx::clip(kit, clip, || {
-        p.scene(a * a, 0.94 + 0.06 * a, cx, cy, |p| {
-            let x = rest;
-            p.hit(x, Hit::Notif(n.id));
-            let q = b(x.l + 18.0, x.t + 18.0, 52.0, 52.0);
-            p.rr(q, 26.0, c.second, 1.0);
-            p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), q, (F, 23.0, 650), Align::Center, 0x4A_2C_08, 1.0);
-            p.text(&n.summary, b(q.r + 15.0, x.t + 19.0, 280.0, 26.0), (F, 16.5, 650), Align::Start, 0xFF_FF_FF, 1.0);
-            p.text(&n.body, b(q.r + 15.0, x.t + 44.0, 280.0, 24.0), (F, 14.0, 400), Align::Start, 0xB9_C6_D0, 1.0);
-            let k = b(x.r - 58.0, x.t + 27.0, 34.0, 34.0);
-            p.hit(k, Hit::NotifClose(n.id));
-            p.ico("close", k.l + 17.0, k.t + 17.0, 18.0, 0xB9_C6_D0, false);
+    let notes = if p.open(Kind::Dashboard) { Vec::new() } else { p.letters(88.0, 10.0, BOUNCE) };
+    if notes.is_empty() {
+        return;
+    }
+    let all = p.place(Kind::Notifications, 444.0, column(&notes, 10.0), 12.0);
+    for l in &notes {
+        let (n, t, rest) = (&l.n, l.come, l.at(all));
+        let (cx, cy) = ((rest.l + rest.r) / 2.0, (rest.t + rest.b) / 2.0);
+        let (w, h) = (lerp(120.0, rest.w(), t), lerp(30.0, l.h, t));
+        let x = p.back(Kind::Notifications, b(cx - w / 2.0, cy - h / 2.0, w, h), 60.0 * (1.0 - t).max(0.0));
+        p.solid(x);
+        p.rr(x, (h / 2.0).min(42.0), 0, 1.0);
+        let a = t.clamp(0.0, 1.0);
+        let (kit, clip) = (p.kit, p.px(&x));
+        gfx::clip(kit, clip, || {
+            p.scene(a * a, 0.94 + 0.06 * a, cx, cy, |p| {
+                let x = rest;
+                p.hit(x, Hit::Notif(n.id));
+                let q = b(x.l + 18.0, x.t + 18.0, 52.0, 52.0);
+                p.rr(q, 26.0, c.second, 1.0);
+                p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), q, (F, 23.0, 650), Align::Center, 0x4A_2C_08, 1.0);
+                p.text(&n.summary, b(q.r + 15.0, x.t + 19.0, 280.0, 26.0), (F, 16.5, 650), Align::Start, 0xFF_FF_FF, 1.0);
+                p.says(l, b(q.r + 15.0, x.t + 44.0, 280.0, 24.0), (F, 14.0, 400), 0xB9_C6_D0, 1.0);
+                let k = b(x.r - 58.0, x.t + 27.0, 34.0, 34.0);
+                p.hit(k, Hit::NotifClose(n.id));
+                p.ico("close", k.l + 17.0, k.t + 17.0, 18.0, 0xB9_C6_D0, false);
+            });
         });
-    });
+    }
+}
+
+/// The panel's third column: the sky, the loads, the month.
+fn side(p: &mut P, x: Box2) {
+    let c = p.c;
+    let r = b(x.l, x.t, x.w(), 84.0);
+    p.rr(r, 32.0, c.second, 1.0);
+    let dark = 0x4A_2C_08;
+    let (icon, warm, words) = match p.weather() {
+        Some(s) => (s.icon, format!("{:.0}°", s.temp), s.description),
+        None => ("cloud".into(), "--".into(), "No weather yet".into()),
+    };
+    p.ico(&icon, r.l + 42.0, r.t + 42.0, 38.0, dark, true);
+    p.text(&warm, b(r.l + 76.0, r.t, 90.0, 84.0), (N, 38.0, 400), Align::Start, dark, 1.0);
+    p.text(&words, Box2::new(r.l + 166.0, r.t, r.r - 18.0, r.b), (F, 15.0, 550), Align::Start, dark, 1.0);
+    let w = (x.w() - 24.0) / 3.0;
+    let load = [("Processor", p.d.cpu, c.accent), ("Memory", p.d.ram, c.second), ("Graphics", sys_link::gpu().0, 0xBF_E3_C8)];
+    for (i, (name, v, rgb)) in load.into_iter().enumerate() {
+        let r = b(x.l + i as f32 * (w + 12.0), x.t + 96.0, w, 112.0);
+        p.rr(r, 28.0, GLASS, 0.17);
+        let (cx, cy) = (r.l + w / 2.0, r.t + 46.0);
+        let k = p.gauge("load", i, v.unwrap_or(0.0) / 100.0, SOFT).clamp(0.0, 1.0);
+        p.ring(cx, cy, 29.0, 1.0, 7.0, c.ink, 0.14);
+        p.ring(cx, cy, 29.0, k.max(0.01), 7.0, rgb, 1.0);
+        p.text(&v.map_or("--".into(), |v| format!("{v:.0}")), b(cx - 30.0, cy - 16.0, 60.0, 32.0), (N, 18.0, 650), Align::Center, c.ink, 1.0);
+        p.text(name, b(r.l, r.b - 30.0, w, 22.0), (F, 13.0, 550), Align::Center, c.ink, 1.0);
+    }
+    let m = Box2::new(x.l, x.t + 220.0, x.r, x.b);
+    p.rr(m, 32.0, GLASS, 0.17);
+    p.calendar(Box2::new(m.l + 18.0, m.t + 10.0, m.r - 18.0, m.b - 8.0), (F, 13.5), (c.ink, c.dim, c.on), |p, x, y| p.rr(b(x - 17.0, y - 11.5, 34.0, 23.0), 11.5, c.accent, 1.0));
 }
 
 fn shade(p: &mut P, q: f32) {
     let c = p.c;
     let gap = 34.0;
-    let w = ((p.free().w() - 96.0) / 2.0).min(530.0);
-    let all = p.place(Kind::Dashboard, 2.0 * w + gap, 440.0, 30.0);
+    let w = ((p.free().w() - 96.0 - SIDE - gap) / 2.0).min(530.0);
+    let all = p.place(Kind::Dashboard, 2.0 * w + SIDE + 2.0 * gap, DEEP, 30.0);
     let a = (q * 1.6 - 0.45).clamp(0.0, 1.0);
     // Each column hangs on its own thread: the right one falls further.
     let (near, far) = (p.back(Kind::Dashboard, all, 150.0 * (1.0 - q)), p.back(Kind::Dashboard, all, 260.0 * (1.0 - q)));
     let (l, y0, y1) = (near.l, near.t, far.t);
     p.scene(a, 1.0, 0.0, 0.0, |p| {
+        side(p, Box2::new(far.r - SIDE, far.t, far.r, far.b));
         // Music.
         let m = b(l, y0, w, 156.0);
         p.hits.push((p.px(&m), Hit::Inert));
@@ -228,14 +274,14 @@ fn shade(p: &mut P, q: f32) {
         let x = far.l + w + gap;
         let mut y = y1;
         if p.has_brightness() {
-            fat(p, 0, b(x, y, w, 66.0), Level::Brightness, "light_mode");
+            fat(p, b(x, y, w, 66.0), Level::Brightness, "light_mode");
             y += 84.0;
         }
         let sw = p.switches();
         let (wide, small) = sw.split_at(sw.len().min(2));
         y = row(p, 0, wide, b(x, y, w, 86.0), true);
         y = row(p, 2, small, b(x, y, w, 86.0), false);
-        fat(p, 1, b(x, y + 8.0, w, 66.0), Level::Volume, "volume_up");
+        fat(p, b(x, y + 8.0, w, 66.0), Level::Volume, "volume_up");
         y += 92.0;
         for (i, (g, s, h)) in [("power_settings_new", "Power", Hit::Power), ("settings", "Settings", Hit::Panel(Ctl::Configurator)), ("grid_view", "Overview", Hit::Panel(Ctl::Overview))].into_iter().enumerate() {
             let g3 = (w - 24.0) / 3.0;
@@ -288,10 +334,10 @@ fn row(p: &mut P, from: usize, list: &[Switch], x: Box2, names: bool) -> f32 {
     x.b + 12.0
 }
 
-fn fat(p: &mut P, id: usize, x: Box2, l: Level, icon: &str) {
+fn fat(p: &mut P, x: Box2, l: Level, icon: &str) {
     let c = p.c;
     let v = p.level(l);
-    let k = p.frac("lev", id, v, BOUNCE).clamp(0.0, 1.0);
+    let k = p.frac("lev", (l == Level::Brightness) as usize, v, BOUNCE).clamp(0.0, 1.0);
     let at = x.l + 62.0 + (x.w() - 78.0) * k;
     p.rr(Box2::new(x.l, x.t, at, x.b), 25.0, c.accent, 1.0);
     p.rr(Box2::new((at - 28.0).max(x.l + 28.0), x.t, at, x.b), 8.0, c.accent, 1.0);
@@ -345,28 +391,48 @@ fn volume(p: &mut P) {
     if t < 0.01 {
         return;
     }
-    let (g, v, line, _) = p.osd();
-    if let Some(s) = line {
-        let w = p.wide(&s, (F, 15.5, 600)) + 84.0;
+    let o = p.osd();
+    if let Some((g, s)) = &o.notice {
+        let w = p.wide(s, (F, 15.5, 600)) + 84.0;
         let x = p.place(Kind::Osd, w, 64.0, 24.0);
         let x = p.back(Kind::Osd, x, if matches!(p.side(Kind::Osd), Side::Left | Side::Right) { w + 40.0 } else { 110.0 } * (1.0 - t));
         p.solid(x);
         p.rr(x, 32.0, c.ground, 0.94);
         p.ico(g, x.l + 34.0, x.t + 32.0, 25.0, c.accent, true);
-        p.text(&s, b(x.l + 60.0, x.t, w - 70.0, 64.0), (F, 15.5, 600), Align::Start, c.ink, 1.0);
+        p.text(s, b(x.l + 60.0, x.t, w - 70.0, 64.0), (F, 15.5, 600), Align::Start, c.ink, 1.0);
         return;
     }
-    let x = p.place(Kind::Osd, 66.0, 310.0, 24.0);
-    let x = p.back(Kind::Osd, x, if matches!(p.side(Kind::Osd), Side::Left | Side::Right) { 130.0 } else { 350.0 } * (1.0 - t));
-    p.shade(x, 33.0, 12.0, 5.0, 0.35);
-    p.solid(x);
-    p.rr(x, 33.0, c.ground, 0.94);
-    let k = p.frac("vol", 0, v, BOUNCE).clamp(0.0, 1.0);
-    let h = (310.0 * k).max(66.0);
-    p.within(x, 33.0, || p.rr(Box2::new(x.l, x.b - h, x.r, x.b), 24.0, c.accent, 1.0));
-    p.ico(g, x.l + 33.0, x.b - 33.0, 27.0, c.on, true);
-    p.text(&format!("{:.0}", v * 100.0), b(x.l, x.t + 14.0, 66.0, 30.0), (F, 17.0, 650), Align::Center, if k > 0.92 { c.on } else { c.ink }, 1.0);
-    p.hit(x, Hit::Slider(super::super::Slider::Volume, p.px(&x)));
+    // The capsules side by side, the schedule on an island beside them, away from their edge.
+    let (n, flat) = (o.levels.len() as f32, matches!(p.side(Kind::Osd), Side::Left | Side::Right));
+    let wide = n * 80.0 - 14.0;
+    let (w, h) = if o.schedule { (wide + 14.0 + SCHEDULE.0 + 16.0, SCHEDULE.1 + 8.0) } else { (wide, 310.0 + 44.0 * (n - 1.0)) };
+    let x = p.place(Kind::Osd, w, h, 24.0);
+    let x = p.back(Kind::Osd, x, if flat { w + 64.0 } else { h + 40.0 } * (1.0 - t));
+    let first = p.side(Kind::Osd) == Side::Right && o.schedule;
+    let l = if first { x.r - wide } else { x.l };
+    for (i, (s, _, g, v)) in o.levels.iter().enumerate() {
+        let x = b(l + i as f32 * 80.0, x.t, 66.0, 310.0);
+        p.shade(x, 33.0, 12.0, 5.0, 0.35);
+        p.solid(x);
+        p.rr(x, 33.0, c.ground, 0.94);
+        let k = p.frac("vol", *s as usize, *v, BOUNCE).clamp(0.0, 1.0);
+        let h = (310.0 * k).max(66.0);
+        p.within(x, 33.0, || p.rr(Box2::new(x.l, x.b - h, x.r, x.b), 24.0, c.accent, 1.0));
+        p.ico(g, x.l + 33.0, x.b - 33.0, 27.0, c.on, true);
+        p.text(&format!("{:.0}", v * 100.0), b(x.l, x.t + 14.0, 66.0, 30.0), (F, 17.0, 650), Align::Center, if k > 0.92 { c.on } else { c.ink }, 1.0);
+        p.hit(x, Hit::Slider(*s, p.px(&x)));
+        if *s == Slider::Brightness {
+            p.solid(b(x.l + 18.0, x.b + 12.0, 30.0, 30.0));
+            p.timer(x.l + 33.0, x.b + 27.0, if o.schedule { (c.accent, 1.0) } else { (c.ground, 0.90) }, if o.schedule { c.on } else { c.ink });
+        }
+    }
+    if o.schedule {
+        let y = b(if first { x.l } else { x.l + wide + 14.0 }, x.t, SCHEDULE.0 + 16.0, h);
+        p.shade(y, 33.0, 12.0, 5.0, 0.35);
+        p.solid(y);
+        p.rr(y, 33.0, c.ground, 0.94);
+        p.schedule(b(y.l + 12.0, y.t + 4.0, SCHEDULE.0, SCHEDULE.1));
+    }
 }
 
 fn verbs(p: &mut P, cx: f32, cy: f32) {

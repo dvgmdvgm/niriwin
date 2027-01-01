@@ -17,6 +17,23 @@ fn widgets_on_any_edge_and_the_drawers_are_read_before_any_click() {
     }
 }
 
+/// The dashboard of a skin of its own has the switches and the sliders: with no widget that reads them they were
+/// not there at all.
+#[test]
+fn what_a_drawer_switches_is_read_for_it_under_every_skin() {
+    use niriwin::model::skin::SKINS;
+    for skin in SKINS {
+        let on = |drawer: &str| {
+            let mut cfg = Config::parse(&format!("[shell]\n{drawer} = true\n\n[shell.top]\nwidgets = [ {{ kind = \"clock\", zone = \"left\" }} ]\n"));
+            cfg.frame.skin = skin;
+            frame_groups(&cfg)
+        };
+        let wants = |groups: u32, all: &[Group]| all.iter().all(|g| groups & *g as u32 != 0);
+        assert!(wants(on("utilities"), &[Group::Audio, Group::Radios, Group::Power]), "{skin:?}: the quick toggles");
+        assert_eq!(wants(on("dashboard"), &[Group::Audio, Group::Radios, Group::Power, Group::Brightness]), skin.own(), "{skin:?}: the dashboard");
+    }
+}
+
 #[test]
 fn a_shell_with_every_edge_off_reads_nothing() {
     assert_eq!(frame_groups(&Config::default()), 0);

@@ -10,22 +10,23 @@ fn card(p: &P, x: Box2) {
 }
 
 pub fn paint(p: &mut P) {
+    // The panel's 748 by 414 and the widest message, with the air a form stands in.
+    p.zoom(p.fit(780.0, 444.0).min(1.0), forms);
+}
+
+fn forms(p: &mut P) {
     let (main, find, power, osd) = (p.open(Kind::Dashboard), p.open(Kind::Launcher), p.open(Kind::Session), p.open(Kind::Osd));
-    let note = if main { None } else { p.note() };
+    let (notes, osd_on) = (if main { Vec::new() } else { p.letters(76.0, 6.0, SOFT) }, p.osd());
     // The desktop as it was when the first of them opened, for all that is out.
-    let any = main || find || power || osd || note.is_some();
+    let any = main || find || power || osd || !notes.is_empty();
     let gone = p.look.springs.iter().filter(|(k, _)| k.0 == "cut").all(|(_, s)| s.0.pos()[0] < 2.0);
     let shot = p.behind(any, gone, b(0.0, 0.0, p.w, p.h));
     let wide = (p.free().w() - 80.0).min(748.0);
     grow(p, Kind::Dashboard, 0, (wide, 414.0), main, &shot, |p, x| panel(p, x.grow(-14.0)));
     grow(p, Kind::Launcher, 1, (320.0, 402.0), find, &shot, |p, x| programs(p, x.grow(-14.0)));
     grow(p, Kind::Session, 2, (388.0, 104.0), power, &shot, |p, x| verbs(p, x.grow(-12.0)));
-    grow(p, Kind::Osd, 3, (330.0, 52.0), osd, &shot, |p, x| volume(p, b(x.l + 15.0, x.t, 300.0, 50.0)));
-    grow(p, Kind::Notifications, 4, (424.0, 92.0), note.is_some(), &shot, |p, x| {
-        if let Some(n) = &note {
-            letter(p, n, x.grow(-8.0));
-        }
-    });
+    grow(p, Kind::Osd, 3, (356.0, osd_on.deep(44.0) + 8.0), osd, &shot, |p, x| volume(p, b(x.l + 15.0, x.t + 3.0, x.w() - 30.0, x.h() - 8.0), &osd_on));
+    grow(p, Kind::Notifications, 4, (424.0, column(&notes, 6.0).max(76.0) + 16.0), !notes.is_empty(), &shot, |p, x| notes.iter().for_each(|n| letter(p, n, n.at(x.grow(-8.0)))));
 }
 
 /// **A cut that grows**: out of the edge under what stands in its zone, as deep as the band and then its own
@@ -77,31 +78,40 @@ fn grow(p: &mut P, k: Kind, n: usize, (w, h): (f32, f32), on: bool, shot: &Optio
     gfx::clip(kit, clip, || p.scene(t * t, 0.94 + 0.06 * t, (rest.l + rest.r) / 2.0, (rest.t + rest.b) / 2.0, |p| draw(p, rest)));
 }
 
-fn volume(p: &mut P, x: Box2) {
+fn volume(p: &mut P, x: Box2, o: &Osd) {
     let c = p.c;
-    let (glyph, v, line, l) = p.osd();
-    p.ico(glyph, x.l + 14.0, x.t + 25.0, 20.0, c.ink, false);
-    if let Some(t) = line {
-        p.text(&t, b(x.l + 36.0, x.t, x.w() - 40.0, 50.0), (F, 15.0, 600), Align::Start, c.ink, 1.0);
+    if let Some((glyph, line)) = &o.notice {
+        p.ico(glyph, x.l + 14.0, x.t + 22.0, 20.0, c.ink, false);
+        p.text(line, b(x.l + 36.0, x.t, x.w() - 40.0, 44.0), (F, 15.0, 600), Align::Start, c.ink, 1.0);
         return;
     }
-    let rail = b(x.l + 36.0, x.t + 21.0, x.w() - 84.0, 8.0);
-    p.rr(rail, 4.0, c.ink, 0.18);
-    let k = p.frac("vol", 0, v, BOUNCE).clamp(0.0, 1.0);
-    p.rr(b(rail.l, rail.t, (rail.w() * k).max(8.0), 8.0), 4.0, c.accent, 1.0);
-    p.hit(rail.grow(10.0), Hit::Level(l, p.px(&rail)));
-    p.text(&format!("{:.0}", v * 100.0), b(x.r - 44.0, x.t, 44.0, 50.0), (F, 19.0, 700), Align::End, c.ink, 1.0);
+    for (i, (s, l, glyph, v)) in o.levels.iter().enumerate() {
+        let y = x.t + i as f32 * 44.0;
+        p.ico(glyph, x.l + 14.0, y + 22.0, 20.0, c.ink, false);
+        let rail = b(x.l + 36.0, y + 18.0, x.w() - 122.0, 8.0);
+        p.rr(rail, 4.0, c.ink, 0.18);
+        let k = p.frac("vol", *s as usize, *v, BOUNCE).clamp(0.0, 1.0);
+        p.rr(b(rail.l, rail.t, (rail.w() * k).max(8.0), 8.0), 4.0, c.accent, 1.0);
+        p.hit(rail.grow(10.0), Hit::Level(*l, p.px(&rail)));
+        p.text(&format!("{:.0}", v * 100.0), b(rail.r + 4.0, y, 44.0, 44.0), (F, 19.0, 700), Align::End, c.ink, 1.0);
+        if *s == Slider::Brightness {
+            p.timer(x.r - 15.0, y + 22.0, if o.schedule { (c.accent, 1.0) } else { (c.ink, 0.12) }, if o.schedule { c.on } else { c.ink });
+        }
+    }
+    if o.schedule {
+        p.schedule(b(x.l, x.t + o.levels.len() as f32 * 44.0, x.w() + 8.0, SCHEDULE.1));
+    }
 }
 
-fn letter(p: &mut P, n: &crate::shell::frame::notifs::Notif, x: Box2) {
-    let c = p.c;
+fn letter(p: &mut P, l: &Letter, x: Box2) {
+    let (c, n) = (p.c, &l.n);
     p.hit(x, Hit::Notif(n.id));
-    let a = b(x.l + 6.0, x.t + 12.0, 48.0, 48.0);
+    let a = b(x.l + 6.0, x.t + 14.0, 48.0, 48.0);
     p.rr(a, 16.0, c.accent, 1.0);
     p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), a, (F, 22.0, 700), Align::Center, c.on, 1.0);
-    p.text(&n.summary, b(a.r + 14.0, x.t + 13.0, x.w() - 110.0, 24.0), (F, 16.0, 700), Align::Start, c.ink, 1.0);
-    p.text(&n.body, b(a.r + 14.0, x.t + 36.0, x.w() - 110.0, 22.0), (F, 14.0, 450), Align::Start, c.dim, 1.0);
-    let k = b(x.r - 38.0, x.t + 20.0, 32.0, 32.0);
+    p.text(&n.summary, b(a.r + 14.0, x.t + 15.0, x.w() - 110.0, 24.0), (F, 16.0, 700), Align::Start, c.ink, 1.0);
+    p.says(l, b(a.r + 14.0, x.t + 38.0, x.w() - 110.0, 22.0), (F, 14.0, 450), c.dim, 1.0);
+    let k = b(x.r - 38.0, x.t + 22.0, 32.0, 32.0);
     if p.hit(k, Hit::NotifClose(n.id)) {
         p.rr(k, 16.0, c.ink, 0.12);
     }
@@ -128,7 +138,7 @@ fn verbs(p: &mut P, x: Box2) {
 
 fn panel(p: &mut P, x: Box2) {
     let c = p.c;
-    let tab = p.m.tab.min(2);
+    let tab = p.m.tab.min(TABS - 1);
     // The rail: the mark's two edges arrive one after the other.
     let (lead, trail) = (p.to("tab.a", 0, tab as f32 * 56.0, (420.0, 0.9)), p.to("tab.b", 0, tab as f32 * 56.0, (150.0, 0.9)));
     p.hit(b(x.l, x.t, 48.0, 170.0), Hit::Tabs);
@@ -149,9 +159,9 @@ fn panel(p: &mut P, x: Box2) {
     // The levels stand at the right end whatever the tab.
     let both = p.has_brightness();
     let lw = if both { 100.0 } else { 44.0 };
-    slider(p, b(x.r - 44.0, x.t, 44.0, x.h()), super::super::Slider::Volume, "volume_up");
+    slider(p, b(x.r - 44.0, x.t, 44.0, x.h()), Slider::Volume, "volume_up");
     if both {
-        slider(p, b(x.r - 100.0, x.t, 44.0, x.h()), super::super::Slider::Brightness, "light_mode");
+        slider(p, b(x.r - 100.0, x.t, 44.0, x.h()), Slider::Brightness, "light_mode");
     }
     let q = Box2::new(x.l + 60.0, x.t, x.r - lw - 12.0, x.b);
     match tab {
@@ -161,10 +171,10 @@ fn panel(p: &mut P, x: Box2) {
     }
 }
 
-fn slider(p: &mut P, x: Box2, s: super::super::Slider, glyph: &str) {
+fn slider(p: &mut P, x: Box2, s: Slider, glyph: &str) {
     let c = p.c;
     p.rr(x, 22.0, 0xFF_FF_FF, 0.08);
-    let v = p.level(if s == super::super::Slider::Volume { Level::Volume } else { Level::Brightness });
+    let v = p.level(if s == Slider::Volume { Level::Volume } else { Level::Brightness });
     let k = p.frac("lev", s as usize, v, BOUNCE).clamp(0.0, 1.0);
     p.rr(Box2::new(x.l, x.b - (x.h() * k).max(44.0), x.r, x.b), 20.0, c.accent, 1.0);
     p.ico(glyph, x.l + 22.0, x.b - 22.0, 20.0, c.on, true);
@@ -205,9 +215,9 @@ fn home(p: &mut P, x: Box2) {
     // Switches, music, the month.
     let l = x.l;
     let sw = p.switches();
-    let n = sw.len().clamp(1, 5) as f32;
+    let n = sw.len().max(1) as f32;
     let cw = (m - (n - 1.0) * 7.0) / n;
-    for (i, s) in sw.iter().take(5).enumerate() {
+    for (i, s) in sw.iter().enumerate() {
         let cell = b(l + i as f32 * (cw + 7.0), x.t, cw, 44.0);
         let over = p.hit(cell, Hit::Panel(s.act));
         let on = p.yes("sw", i, s.on, BOUNCE).clamp(0.0, 1.2);
@@ -238,22 +248,19 @@ fn home(p: &mut P, x: Box2) {
     }
     let cb = Box2::new(l, mb.b + 11.0, l + m, x.b);
     card(p, cb);
-    let t = p.time();
-    p.text(MONTHS[(t.month as usize + 11) % 12], b(cb.l + 14.0, cb.t + 8.0, 150.0, 24.0), (F, 14.0, 650), Align::Start, c.ink, 1.0);
-    let (days, today) = p.month();
-    let (gw, gh) = ((m - 20.0) / 7.0, (cb.h() - 62.0) / (days.len() / 7) as f32);
-    for (i, d) in WEEK.iter().enumerate() {
-        p.text(d, b(cb.l + 10.0 + i as f32 * gw, cb.t + 32.0, gw, 20.0), (F, 12.0, 500), Align::Center, c.dim, 1.0);
-    }
-    for (i, d) in days.iter().enumerate().filter(|x| *x.1 > 0) {
-        let cell = b(cb.l + 10.0 + (i % 7) as f32 * gw, cb.t + 53.0 + (i / 7) as f32 * gh, gw, gh);
-        if *d == today {
-            p.rr(b(cell.l + 1.0, cell.t + gh / 2.0 - 12.0, gw - 2.0, 24.0), 12.0, c.accent, 1.0);
-        }
-        p.text(&d.to_string(), cell, (F, 13.0, if *d == today { 750 } else { 450 }), Align::Center, if *d == today { c.on } else { c.ink }, 1.0);
-    }
+    p.calendar(Box2::new(cb.l + 10.0, cb.t + 8.0, cb.r - 10.0, cb.b - 8.0), (F, 13.0), (c.ink, c.dim, c.on), |p, x, y| p.rr(b(x - 15.0, y - 12.0, 30.0, 24.0), 12.0, c.accent, 1.0));
+    // The sky, over the notifications.
+    let wb = b(cb.r + 12.0, x.t, x.r - cb.r - 12.0, 70.0);
+    card(p, wb);
+    let (icon, warm, words) = match p.weather() {
+        Some(s) => (s.icon, format!("{:.0}°", s.temp), s.description),
+        None => ("cloud".into(), "--".into(), "No weather yet".into()),
+    };
+    p.ico(&icon, wb.l + 36.0, wb.t + 35.0, 32.0, c.second, true);
+    p.text(&warm, b(wb.l + 66.0, wb.t, 76.0, 70.0), (F, 30.0, 700), Align::Start, c.ink, 1.0);
+    p.text(&words, Box2::new(wb.l + 142.0, wb.t, wb.r - 12.0, wb.b), (F, 14.0, 500), Align::Start, c.dim, 1.0);
     // The notifications.
-    let nb = Box2::new(cb.r + 12.0, x.t, x.r, x.b);
+    let nb = Box2::new(wb.l, wb.b + 11.0, x.r, x.b);
     card(p, nb);
     p.text("Notifications", b(nb.l + 16.0, nb.t + 10.0, 160.0, 26.0), (F, 16.0, 700), Align::Start, c.ink, 1.0);
     let notes = p.notes();
@@ -261,7 +268,7 @@ fn home(p: &mut P, x: Box2) {
         p.ico("notifications_off", (nb.l + nb.r) / 2.0, nb.t + nb.h() / 2.0 - 8.0, 32.0, c.dim, false);
         p.text("All quiet", b(nb.l, nb.t + nb.h() / 2.0 + 14.0, nb.w(), 24.0), (F, 14.0, 500), Align::Center, c.dim, 1.0);
     }
-    for (i, n) in notes.iter().take(5).enumerate() {
+    for (i, n) in notes.iter().take(4).enumerate() {
         let r = b(nb.l + 10.0, nb.t + 44.0 + i as f32 * 66.0, nb.w() - 20.0, 60.0);
         p.rr(r, 15.0, 0xFF_FF_FF, 0.07);
         p.hit(r, Hit::Notif(n.id));

@@ -1,6 +1,6 @@
-﻿[package]
+[package]
 name = "niriwin"
-version = "0.5.1"
+version = "0.6.0"
 license = "MIT"
 description = "A scrollable-strip window manager for Windows, in the model of niri."
 edition = "2021"
@@ -128,6 +128,10 @@ features = [
     "Foundation_Collections",
     "Media_Control",
     "Devices_Radios",
+    # Bluetooth devices in range and pairing with one; the name of the network we are on where
+    # location is off and WLAN does not say it (ADR 0029).
+    "Devices_Enumeration",
+    "Networking_Connectivity",
     # The Frame shell (ADR 0009), features of the same crate, no new crate. WinHTTP for the
     # dashboard's weather; WinRT streams for the media session's cover art; the kernel
     # graphics thunks for the GPU's temperature (`D3DKMT_ADAPTER_PERFDATA`, what Task
@@ -155,6 +159,12 @@ version = "0.62"
 # shadow is drawn at cannot be named without saying the crate out loud. Already in the
 # lock file as a transitive dependency: **+0 KB**.
 [dependencies.windows-numerics]
+version = "0.3"
+default-features = false
+
+# `IIterable`, and nothing else: the list of properties a `DeviceWatcher` is asked for takes it, and
+# `windows` does not re-export it either. In the lock file already: **+0 KB**.
+[dependencies.windows-collections]
 version = "0.3"
 default-features = false
 

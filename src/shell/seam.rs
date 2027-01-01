@@ -417,9 +417,9 @@ fn current_sources(rect: Rect, crossing: HWND, desk: HWND) -> Vec<(isize, Rect)>
     CROSSING.with_borrow(|all| sources(&snapshot, rect, crossing.0 as isize, all))
 }
 
-/// The ordinary band with our focus ring kept at its depth: at rest the ring sits in the band
-/// right above its window (`shell::curtain::show_ring`), so it is under the veil and has to
-/// be one of its sources, or the veil eats it.
+/// The ordinary band with our focus ring and tab strips kept at their depth: at rest they sit in the band
+/// right under their windows (`shell::curtain::show_ring`, `rest_strip`), so they are under the veil and have
+/// to be among its sources, or the veil eats them.
 fn band_with_ring() -> Vec<HWND> {
     let us = unsafe { GetCurrentProcessId() };
     let mut out = Vec::with_capacity(128);
@@ -427,7 +427,7 @@ fn band_with_ring() -> Vec<HWND> {
     while let Some(h) = cur {
         if unsafe { IsWindowVisible(h) }.as_bool()
             && unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST == 0
-            && (pid_of(h) != us || is_ring(h))
+            && (pid_of(h) != us || is_ring(h) || crate::shell::tab_strip::is(h))
         {
             out.push(h);
         }

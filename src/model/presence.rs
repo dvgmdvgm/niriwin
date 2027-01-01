@@ -164,8 +164,8 @@ pub const PARK_MARGIN: f64 = 8.0;
 /// below; a monitor touching no edge parks past the one nearest its centre. A side
 /// that would leave the OS coordinate range falls through to the next. Left/right keeps
 /// the window's `y`, above/below its `x` clamped into the home monitor's span, so the
-/// window does not wander between parkings. `rect` is the window's own rectangle: only
-/// its size, `x` and `y` are read - a parked window is never given a size.
+/// window does not wander between parkings. `rect` is the window's own rectangle, at
+/// the size it really has: a parked window is never given one.
 pub fn park_point(desktop: Rect, home: Rect, rect: Rect) -> (f64, f64) {
     let (cx, cy) = (home.x + home.w / 2.0, home.y + home.h / 2.0);
     // A window wider than home is centred on it, so its centre (what "nearest" reads) stays home's.

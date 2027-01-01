@@ -5,6 +5,7 @@
 use crate::model::frame::Box2;
 use crate::shell::frame::gfx::{self, Align, Face};
 use crate::shell::frame::paint::{card, Ctx, NO_DATA};
+use crate::shell::frame::panels::{mmss, seek, Ctl, Level};
 use crate::shell::frame::{sys_link, Hit, Mon, State};
 
 pub const TABS: [(&str, &str); 4] =
@@ -410,11 +411,17 @@ fn media(ctx: &mut Ctx, p: Box2) {
     gfx::fill_rrect(ctx.kit, Box2::new(sl, sy - ctx.px(3.0), sx, sy + ctx.px(3.0)), ctx.px(3.0), c.primary, 1.0);
     gfx::fill_rrect(ctx.kit, Box2::new(sx + ctx.px(6.0), sy - ctx.px(3.0), sr, sy + ctx.px(3.0)), ctx.px(3.0), c.secondary_container, 1.0);
     gfx::fill_rrect(ctx.kit, Box2::new(sx - ctx.px(2.0), sy - ctx.px(10.0), sx + ctx.px(2.0), sy + ctx.px(10.0)), ctx.px(2.0), c.primary, 1.0);
-    let mmss = |v: f64| format!("{}:{:02}", (v as u64) / 60, (v as u64) % 60);
+    let level = |ctx: &mut Ctx, b: Box2, l: Level| {
+        let at = Box2::new(b.l + ctx.dx, b.t + ctx.dy, b.r + ctx.dx, b.b + ctx.dy);
+        ctx.hit(b, Hit::Level(l, at));
+    };
+    if media.as_ref().is_some_and(|m| seek(m).is_some()) {
+        level(ctx, Box2::new(sl, sy - ctx.px(12.0), sr, sy + ctx.px(12.0)), Level::Track);
+    }
     ctx.text(&mmss(pos), Box2::new(sl, sy + ctx.px(14.0), sl + ctx.px(80.0), sy + ctx.px(36.0)), small, Align::Start, c.on_surface);
     ctx.text(&mmss(len), Box2::new(sr - ctx.px(80.0), sy + ctx.px(14.0), sr, sy + ctx.px(36.0)), small, Align::End, c.on_surface);
     // The player chip.
-    let player = sys_link::player_name().unwrap_or_else(|| "No player".to_string());
+    let player = sys_link::player().unwrap_or_else(|| "No player".to_string());
     let cw = gfx::measure(ctx.kit, &player, small).0 + ctx.px(46.0);
     let cy0 = p.t + ctx.px(254.0);
     let chip = Box2::new(cx - cw / 2.0, cy0 - ctx.px(15.0), cx + cw / 2.0, cy0 + ctx.px(15.0));
@@ -423,6 +430,17 @@ fn media(ctx: &mut Ctx, p: Box2) {
     ctx.text(&player, Box2::new(chip.l + ctx.px(30.0), chip.t, chip.r - ctx.px(10.0), chip.b), small, Align::Start, c.on_secondary_container);
     // Right: the cat.
     bongo(ctx, p.l + ctx.px(745.0), p.t + ctx.px(160.0), 3.0, playing);
+    // Under it, how loud it all is.
+    if let Some((v, muted)) = crate::shell::bar_data::current().volume {
+        let b = Box2::new(p.l + ctx.px(650.0), cy0 - ctx.px(15.0), p.l + ctx.px(680.0), cy0 + ctx.px(15.0));
+        let hit = Hit::Panel(Ctl::Mute);
+        ctx.state_layer(b, ctx.px(15.0), &hit);
+        ctx.icon(if muted { "volume_off" } else { "volume_up" }, (b.l + b.r) / 2.0, cy0, 13.0, c.on_surface);
+        ctx.hit(b, hit);
+        let track = Box2::new(b.r + ctx.px(8.0), b.t, p.l + ctx.px(840.0), b.b);
+        crate::shell::dress::slider(ctx.kit, &crate::shell::dress::now(), track, v as f32 / 100.0, !muted, ctx.s);
+        level(ctx, track, Level::Volume);
+    }
 }
 
 // ------------------------------------------------------------------------------ Performance

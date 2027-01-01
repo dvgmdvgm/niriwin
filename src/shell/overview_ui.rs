@@ -79,8 +79,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
+    SWP_SHOWWINDOW,
     ClipCursor, DefWindowProcW, GetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNA, WM_KEYDOWN,
+    LWA_ALPHA, MA_NOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNA, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WS_EX_NOREDIRECTIONBITMAP,
 };
@@ -98,7 +99,7 @@ use crate::shell::gpu::{Gpu, Surface};
 use crate::shell::motion::{self, Rider};
 use crate::shell::overview_scene::{spine_rect, SceneSpine, SceneTile};
 use crate::shell::paint::{Kit, VAlign, Weight};
-use crate::shell::{icons, mouse, overlay, place, win};
+use crate::shell::{icons, mouse, overlay, place, win, zorder};
 
 /// **The veil**: `background` at this alpha, over the whole surface (`spec.md` §9).
 /// Fully opaque, and a constant of the language - not a key. The veil hides the desktop
@@ -1030,11 +1031,9 @@ fn show(monitor: MonitorId, rows: &[Row], fresh: bool, direct: bool) {
     // whichever was raised last wins. A camera frame (a scroll, a zoom, a glide - up to one a
     // mouse move) moves no window: the two calls are the dearest thing here.
     if fresh || born {
-        unsafe {
-            let _ = SetWindowPos(dest, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
-            let _ = ShowWindow(dest, SW_SHOWNA);
-        }
+        // The shell first: the overview goes right under it, and over what else is always on top.
         crate::shell::frame::raise(monitor);
+        zorder::put(dest, zorder::Tier::Overview, Some((x, y, w, h)), SWP_SHOWWINDOW);
         note_up(monitor, true);
     }
     drop(overlays);

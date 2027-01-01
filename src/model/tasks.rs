@@ -3,72 +3,129 @@
 //! Pure: the shell's enumeration is one input, never read here.
 
 use crate::model::bar::Exe;
+use crate::model::automation::{Habit, Rules};
 use crate::model::ids::{MonitorId, WindowId};
+use crate::model::menu::{Cell, Face, Menu, Row};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Group {
-    #[default]
-    Program,
-    Window,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Scope {
-    Workspace,
-    #[default]
-    Monitor,
-    All,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Label {
-    #[default]
-    Icon,
-    IconTitle,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ProgressStyle {
-    #[default]
-    Bar,
-    Ring,
+/// A setting of a few words: what it can be, each as the file spells it; the first is the default.
+macro_rules! words {
+    ($(#[$doc:meta])* $name:ident { $first:ident = $fw:literal $(, $rest:ident = $rw:literal)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+        pub enum $name {
+            #[default]
+            $first,
+            $($rest),*
+        }
+        impl $name {
+            pub const WORDS: &'static [&'static str] = &[$fw $(, $rw)*];
+            pub fn word(self) -> &'static str {
+                Self::WORDS[self as usize]
+            }
+            pub fn parse(s: &str) -> Option<$name> {
+                [$name::$first $(, $name::$rest)*].into_iter().find(|g| g.word().eq_ignore_ascii_case(s.trim()))
+            }
+        }
+    };
 }
 
-impl ProgressStyle {
-    pub const WORDS: [&'static str; 2] = ["bar", "ring"];
-    pub fn word(self) -> &'static str {
-        Self::WORDS[self as usize]
-    }
-    pub fn parse(s: &str) -> Option<ProgressStyle> {
-        [ProgressStyle::Bar, ProgressStyle::Ring].into_iter().find(|g| g.word().eq_ignore_ascii_case(s.trim()))
-    }
+words!(Group { Program = "program", Window = "window" });
+words!(Scope { Monitor = "monitor", Workspace = "workspace", All = "all" });
+words!(Label { Icon = "icon", IconTitle = "icon-title" });
+words!(ProgressStyle { Bar = "bar", Ring = "ring" });
+words!(
+    /// What a task is drawn as: a tile, Windows 11's short pill under the icon, a dock's bare icons over dots,
+    /// a line along the foot.
+    Style { Tile = "tile", Windows = "windows", Dock = "dock", Line = "line" }
+);
+words!(
+    /// How a program asks to be looked at.
+    Attention { Glow = "glow", Bounce = "bounce", Still = "still" }
+);
+words!(
+    /// What becomes of the task of a minimized window.
+    Minimized { Veil = "veil", Small = "small", Hide = "hide" }
+);
+words!(
+    /// Which tasks show their windows when the pointer rests on them; `tools`: every one its tools alone.
+    Preview { All = "all", Groups = "groups", None = "none", Tools = "tools" }
+);
+words!(
+    /// A right click; with Shift held it is always the menu.
+    OnRight { Menu = "menu", Close = "close", Minimize = "minimize", Mute = "mute" }
+);
+words!(
+    /// Where a tool of a program stands: under the pointer resting on its task, in its menu, in both.
+    Where { Both = "both", Hover = "hover", Menu = "menu", Nowhere = "none" }
+);
+
+/// **What can be done with a program from its task**, beside its windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Volume,
+    Quiet,
+    Hush,
+    Focus,
+    Awake,
+    Eco,
+    Output,
+    Power,
 }
 
-impl Group {
-    pub const WORDS: [&'static str; 2] = ["program", "window"];
-    pub fn word(self) -> &'static str {
-        Self::WORDS[self as usize]
+impl Tool {
+    pub const ALL: [Tool; 8] = [Tool::Volume, Tool::Quiet, Tool::Hush, Tool::Focus, Tool::Awake, Tool::Eco, Tool::Output, Tool::Power];
+
+    /// Its option of the widget ([`crate::model::bar_widgets::OPTIONS`]), and where it stands unless said.
+    pub const KEYS: [(&'static str, Where); 8] = [
+        ("tool-volume", Where::Both),
+        ("tool-quiet", Where::Both),
+        ("tool-hush", Where::Both),
+        ("tool-focus", Where::Menu),
+        ("tool-awake", Where::Menu),
+        ("tool-eco", Where::Menu),
+        ("tool-output", Where::Menu),
+        ("tool-power", Where::Menu),
+    ];
+
+    /// The habit it switches.
+    pub fn habit(self) -> Option<Habit> {
+        match self {
+            Tool::Quiet => Some(Habit::Quiet),
+            Tool::Hush => Some(Habit::Hush),
+            Tool::Focus => Some(Habit::Focus),
+            Tool::Awake => Some(Habit::Awake),
+            Tool::Eco => Some(Habit::Eco),
+            _ => None,
+        }
     }
-    pub fn parse(s: &str) -> Option<Group> {
-        [Group::Program, Group::Window].into_iter().find(|g| g.word().eq_ignore_ascii_case(s.trim()))
+
+    pub fn icon(self) -> &'static str {
+        ["volume_up", "notifications_off", "hearing_disabled", "center_focus_strong", "coffee", "eco", "headphones", "bolt"][self as usize]
+    }
+
+    pub fn title(self) -> &'static str {
+        [
+            "Volume",
+            "Do not disturb",
+            "Mute in the background",
+            "Quiet the rest while in front",
+            "Keep the screen on",
+            "Save power in the background",
+            "Sound goes to",
+            "Power mode while it runs",
+        ][self as usize]
     }
 }
-impl Scope {
-    pub const WORDS: [&'static str; 3] = ["workspace", "monitor", "all"];
-    pub fn word(self) -> &'static str {
-        Self::WORDS[self as usize]
-    }
-    pub fn parse(s: &str) -> Option<Scope> {
-        [Scope::Workspace, Scope::Monitor, Scope::All].into_iter().find(|g| g.word().eq_ignore_ascii_case(s.trim()))
-    }
-}
-impl Label {
-    pub const WORDS: [&'static str; 2] = ["icon", "icon-title"];
-    pub fn word(self) -> &'static str {
-        Self::WORDS[self as usize]
-    }
-    pub fn parse(s: &str) -> Option<Label> {
-        [Label::Icon, Label::IconTitle].into_iter().find(|g| g.word().eq_ignore_ascii_case(s.trim()))
-    }
-}
+words!(
+    /// A click on the task that is in front already.
+    OnActive { Minimize = "minimize", Cycle = "cycle", Nothing = "nothing" }
+);
+words!(
+    /// A click on a program with several windows.
+    OnGroup { Last = "last", Cycle = "cycle", Panel = "panel" }
+);
+words!(OnMiddle { New = "new", Close = "close", Minimize = "minimize" });
+words!(OnWheel { Cycle = "cycle", Volume = "volume", Nothing = "nothing" });
 
 /// A Tasks widget's settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,11 +139,65 @@ pub struct Settings {
     pub progress: ProgressStyle,
     /// Program identities (the executable's path), in pin order.
     pub pinned: Vec<String>,
+    pub style: Style,
+    /// The icon's side, and what is added between two tasks, px.
+    pub icon: u32,
+    pub spacing: u32,
+    /// How large the icon under the pointer grows, percent of itself.
+    pub zoom: u32,
+    /// Tasks come, go, grow and light up in motion.
+    pub lively: bool,
+    pub attention: Attention,
+    pub minimized: Minimized,
+    pub preview: Preview,
+    pub on_active: OnActive,
+    pub on_group: OnGroup,
+    pub on_middle: OnMiddle,
+    pub on_wheel: OnWheel,
+    pub on_right: OnRight,
+    /// A mark on a program that is making a sound.
+    pub sound: bool,
+    /// Where each of [`Tool::ALL`] stands.
+    pub tools: [Where; 8],
 }
+
+impl Settings {
+    /// The tools under a resting pointer (`hover`), or in the menu.
+    pub fn tools(&self, hover: bool) -> impl Iterator<Item = Tool> + '_ {
+        let there = move |w: Where| w == Where::Both || w == if hover { Where::Hover } else { Where::Menu };
+        Tool::ALL.into_iter().filter(move |t| there(self.tools[*t as usize]))
+    }
+}
+
+/// The canvas's icon, px.
+pub const ICON: u32 = 17;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { group: Group::default(), scope: Scope::default(), label: Label::default(), item_width: None, count: true, progress: ProgressStyle::default(), pinned: Vec::new() }
+        Settings {
+            group: Group::default(),
+            scope: Scope::default(),
+            label: Label::default(),
+            item_width: None,
+            count: true,
+            progress: ProgressStyle::default(),
+            pinned: Vec::new(),
+            style: Style::default(),
+            icon: ICON,
+            spacing: 0,
+            zoom: 100,
+            lively: true,
+            attention: Attention::default(),
+            minimized: Minimized::default(),
+            preview: Preview::default(),
+            on_active: OnActive::default(),
+            on_group: OnGroup::default(),
+            on_middle: OnMiddle::default(),
+            on_wheel: OnWheel::default(),
+            on_right: OnRight::default(),
+            sound: true,
+            tools: Tool::KEYS.map(|(_, w)| w),
+        }
     }
 }
 
@@ -149,9 +260,14 @@ impl Task {
     pub fn managed(&self) -> bool {
         self.windows.first().is_some_and(|w| w.managed)
     }
-    /// What names its panel (its last-active window), when it has several windows to show.
-    pub fn panel_key(&self) -> Option<u64> {
-        (self.windows.len() > 1).then(|| self.windows[0].id.0)
+    /// What names its panel (its last-active window), when it has windows `p` shows.
+    pub fn panel_key(&self, p: Preview) -> Option<u64> {
+        let from = match p {
+            Preview::All | Preview::Tools => 1,
+            Preview::Groups => 2,
+            Preview::None => usize::MAX,
+        };
+        (self.windows.len() >= from).then(|| self.windows[0].id.0)
     }
 }
 
@@ -177,14 +293,14 @@ pub fn find(tasks: &[Task], i: Ident) -> Option<&Task> {
     })
 }
 
-type Row<'a> = (&'a Eligible, (u64, bool, usize, usize, u64), bool);
+type Standing<'a> = (&'a Eligible, (u64, bool, usize, usize, u64), bool);
 
 /// **The fold.** `monitor` is the one the widget stands on.
 pub fn fold(facts: &Facts, eligible: &[Eligible], s: &Settings, monitor: MonitorId) -> Vec<Task> {
     let on_screen = |m: MonitorId| facts.current.iter().find(|c| c.0 == m).map_or(0, |c| c.1);
     // (window, spatial key, on the workspace on screen); by monitor, then managed by (workspace, column), unmanaged after.
-    let mut rows: Vec<Row> = Vec::new();
-    for e in eligible {
+    let mut rows: Vec<Standing> = Vec::new();
+    for e in eligible.iter().filter(|e| !(e.minimized && s.minimized == Minimized::Hide)) {
         let (m, key, cur, always) = match facts.placed.iter().find(|p| p.id == e.id) {
             Some(p) => (p.monitor, (p.monitor.0, false, p.ws, p.col, 0), p.ws == on_screen(p.monitor), false),
             // Not on any workspace: shown wherever its monitor is, but never "current".
@@ -282,6 +398,11 @@ pub enum Request {
     /// Another instance of the program of this window, whose executable is the path (a packaged
     /// app is started by its app id, read off the window).
     New(WindowId, &'static str),
+    Close(WindowId),
+    /// The program at this path a step louder (+1) or quieter (-1).
+    Louder(&'static str, i8),
+    /// The program at this path muted, or heard again.
+    Hushed(&'static str),
 }
 
 /// Landing on window `w` (a thumbnail's click): restored if minimized.
@@ -327,43 +448,142 @@ pub enum Choice {
     Unpin(String),
     /// Move this window to the workspace (0-based) of the widget's monitor.
     Move(WindowId, usize),
+    /// As a click elsewhere would ask it.
+    Ask(Request),
+    /// The program started once more with an administrator's rights.
+    Elevated(String),
+    /// Its folder, the file chosen in it.
+    Folder(String),
+    /// The program of this window is ended, whatever it has not saved.
+    End(WindowId),
+    /// While this program runs the machine is in this power mode ([`crate::model::automation`]).
+    Power(String, Option<u8>),
+    /// How loud it is (the slider says how much), and its mute turned over.
+    Volume(String),
+    Mute(String, bool),
+    /// Held so from now on, or no more.
+    Hold(String, Habit, bool),
+    /// Its sound goes to this output, by its id; `None`: where everyone's does.
+    Output(String, Option<String>),
+    /// Windows' own page of notifications: what a program shows through Windows is switched there.
+    Notifications,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Item {
-    pub label: String,
-    pub enabled: bool,
-    pub choice: Choice,
+/// What a task's menu has to know of its program beside its windows.
+#[derive(Clone, Debug, Default)]
+pub struct Program {
+    /// How loud it is and whether it is muted, where it has a sound.
+    pub voice: Option<(u32, bool)>,
+    pub rules: Rules,
+    /// The outputs there are: id and name; and the one it was sent to by itself.
+    pub outputs: Vec<(String, String)>,
+    pub output: Option<String>,
 }
 
-/// **The right-click menu of a task**: `items`, then the «Move to workspace» submenu `moves` (empty for
-/// an unmanaged window or a pin that is not running). `labels` are the workspaces' labels as the
-/// Workspaces pills write them; `here` is the window's own workspace.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Menu {
-    pub items: Vec<Item>,
-    pub moves: Vec<Item>,
-}
-
-pub fn menu(t: &Task, labels: &[String], here: Option<usize>) -> Menu {
-    let item = |label: &str, choice| Item { label: label.into(), enabled: true, choice };
-    let mut m = Menu::default();
-    if let Some(w) = t.windows.first() {
-        m.items.push(item("Close window", Choice::Close(w.id)));
-        if t.windows.len() > 1 {
-            m.items.push(item("Close all windows", Choice::CloseAll(t.windows.iter().map(|w| w.id).collect())));
+/// **The right-click menu of a task**: the tools `s` has there, where its window can go, what can be done with
+/// the program, and its end. `labels` are the workspaces' labels as the Workspaces pills write them; `here` is
+/// the window's own workspace.
+pub fn menu(t: &Task, s: &Settings, p: &Program, labels: &[String], here: Option<usize>) -> Menu<Choice> {
+    let exe = t.exe.clone().unwrap_or_default();
+    let name = crate::model::procs::titled(&exe);
+    let title = if name.is_empty() { t.windows.first().map_or(String::new(), |w| w.title.clone()) } else { name };
+    let note = match &t.windows[..] {
+        [] => "Not running".to_string(),
+        [w] => w.title.clone(),
+        many => format!("{} windows", many.len()),
+    };
+    let mut m = Menu::new(Face::Program(exe.clone()), title, note);
+    let pin = |m: Menu<Choice>| match (&t.exe, t.pinned) {
+        (None, _) => m,
+        (Some(e), true) => m.act("keep", "Unpin from Tasks", Choice::Unpin(e.clone())),
+        (Some(e), false) => m.act("keep", "Pin to Tasks", Choice::Pin(e.clone())),
+    };
+    let Some(w) = t.windows.first() else {
+        if let Some(r) = new_instance(t) {
+            m = m.act("play_arrow", "Open", Choice::Ask(r));
         }
-        if w.managed {
-            m.moves = labels.iter().enumerate().map(|(n, l)| Item { label: l.clone(), enabled: here != Some(n), choice: Choice::Move(w.id, n) }).collect();
-        }
+        return pin(m.act("folder", "Open file location", Choice::Folder(exe)));
+    };
+    if t.exe.is_some() {
+        m = tools(m, &exe, s, p).rule();
     }
-    if let Some(exe) = &t.exe {
-        m.items.push(match t.pinned {
-            true => item("Unpin from Tasks", Choice::Unpin(exe.clone())),
-            false => item("Pin to Tasks", Choice::Pin(exe.clone())),
+    if w.managed && !labels.is_empty() {
+        let cells = labels.iter().enumerate().map(|(n, l)| Cell {
+            icon: "",
+            text: (n + 1).to_string(),
+            name: l.clone(),
+            chosen: here == Some(n),
+            enabled: here != Some(n),
+            act: Choice::Move(w.id, n),
         });
+        m = m.row(Row::Pick { icon: "workspaces", label: "Move to workspace".into(), stay: false, cells: cells.collect() }).rule();
+    }
+    m = match w.minimized {
+        true => m.act("select_window", "Restore", Choice::Ask(land_on(w))),
+        false => m.act("remove", "Minimize", Choice::Ask(Request::Minimize(w.id))),
+    };
+    if let Some(r) = new_instance(t) {
+        m = m.act("add", "New window", Choice::Ask(r));
+    }
+    m = pin(m);
+    if t.exe.is_some() {
+        let mut more = Menu::new(Face::None, "Program", "")
+            .act("shield", "New window as administrator", Choice::Elevated(exe.clone()))
+            .act("folder", "Open file location", Choice::Folder(exe.clone()))
+            .act("notifications", "Windows notifications", Choice::Notifications);
+        if !crate::model::procs::vital(&crate::model::automation::name_of(&exe)) {
+            more = more.rule().alarm("bolt", "End task", Choice::End(w.id));
+        }
+        m = m.more("apps", "Program", "", more);
+    }
+    m = m.rule().act("close", "Close window", Choice::Close(w.id));
+    if t.windows.len() > 1 {
+        m = m.act("close", "Close all windows", Choice::CloseAll(t.windows.iter().map(|w| w.id).collect()));
     }
     m
+}
+
+/// The tools of the program at `exe`: its sound and its peace in sight, the rest on a page of their own.
+fn tools(mut m: Menu<Choice>, exe: &str, s: &Settings, p: &Program) -> Menu<Choice> {
+    let mut held = Menu::new(Face::None, "While it runs", "");
+    let mut on = 0;
+    for tool in s.tools(false) {
+        match (tool, tool.habit()) {
+            (Tool::Volume, _) => {
+                if let Some((level, muted)) = p.voice {
+                    let icon = if muted { "volume_off" } else { tool.icon() };
+                    m = m.level(icon, tool.title(), level, Some((muted, Choice::Mute(exe.into(), !muted))), Choice::Volume(exe.into()));
+                }
+            }
+            (Tool::Output, _) if p.voice.is_some() && p.outputs.len() > 1 => {
+                let own = p.outputs.iter().find(|o| p.output.as_ref() == Some(&o.0));
+                let page = p.outputs.iter().fold(
+                    Menu::new(Face::None, tool.title(), "").tick("public", "Where everything goes", own.is_none(), Choice::Output(exe.into(), None)).rule(),
+                    |m, (id, name)| m.tick(tool.icon(), name.clone(), own.is_some_and(|o| o.0 == *id), Choice::Output(exe.into(), Some(id.clone()))),
+                );
+                m = m.more(tool.icon(), tool.title(), own.map_or(String::new(), |o| o.1.clone()), page);
+            }
+            (Tool::Power, _) => {
+                let now = p.rules.rule_of(exe);
+                let cell = |icon, name: &str, mode| Cell { icon, text: String::new(), name: name.into(), chosen: mode == now, enabled: true, act: Choice::Power(exe.into(), mode) };
+                let cells = vec![cell("block", "As it is", None), cell("eco", "Best efficiency", Some(0)), cell("balance", "Balanced", Some(1)), cell("rocket_launch", "Best performance", Some(2))];
+                on += now.is_some() as usize;
+                held = held.row(Row::Pick { icon: tool.icon(), label: tool.title().into(), stay: true, cells });
+            }
+            (_, Some(h)) => {
+                let is = p.rules.has(exe, h);
+                let act = Choice::Hold(exe.into(), h, !is);
+                if matches!(h, Habit::Quiet | Habit::Hush) {
+                    m = m.switch(tool.icon(), tool.title(), is, act);
+                } else {
+                    on += is as usize;
+                    held = held.switch(tool.icon(), tool.title(), is, act);
+                }
+            }
+            _ => {}
+        }
+    }
+    m.more("schedule", "While it runs", if on > 0 { format!("{on} on") } else { String::new() }, held)
 }
 
 /// How far (px) a press travels before it is a drag and not a click.
@@ -414,6 +634,54 @@ pub fn click(t: &Task) -> Request {
     if w.managed && !w.minimized && t.focused { Request::Minimize(w.id) } else { land_on(w) }
 }
 
+/// A turn of the wheel over a task as `s` has it.
+pub fn turned(t: &Task, s: &Settings, up: bool) -> Option<Request> {
+    match s.on_wheel {
+        OnWheel::Cycle => wheel(t, !up),
+        OnWheel::Volume => t.exe.as_deref().filter(|_| t.running()).map(|e| Request::Louder(intern(e), if up { 1 } else { -1 })),
+        OnWheel::Nothing => None,
+    }
+}
+
+/// A left click as `s` has it; `None`: it opens the task's panel.
+pub fn press(t: &Task, s: &Settings) -> Option<Request> {
+    let front = t.focused && !t.windows.first().is_none_or(|w| w.minimized);
+    match (t.windows.len() > 1, front) {
+        (true, _) if s.on_group == OnGroup::Panel => None,
+        (true, true) if s.on_group == OnGroup::Cycle || s.on_active == OnActive::Cycle => wheel(t, true),
+        (_, true) if s.on_active == OnActive::Nothing => Some(land_on(&t.windows[0])),
+        _ => Some(click(t)),
+    }
+}
+
+/// A middle click as `s` has it.
+pub fn middle(t: &Task, s: &Settings) -> Option<Request> {
+    match (s.on_middle, t.windows.first()) {
+        (OnMiddle::Close, Some(w)) => Some(Request::Close(w.id)),
+        (OnMiddle::Minimize, Some(w)) => Some(Request::Minimize(w.id)),
+        _ => new_instance(t),
+    }
+}
+
+/// A right click as `s` has it; `None`: its menu (`shift`: always).
+pub fn right(t: &Task, s: &Settings, shift: bool) -> Option<Request> {
+    let w = t.windows.first().filter(|_| !shift)?;
+    match s.on_right {
+        OnRight::Menu => None,
+        OnRight::Close => Some(Request::Close(w.id)),
+        OnRight::Minimize => Some(if w.minimized { land_on(w) } else { Request::Minimize(w.id) }),
+        OnRight::Mute => t.exe.as_deref().map(|e| Request::Hushed(intern(e))),
+    }
+}
+
+/// The pins with `exe` standing where `before` does (`None`: last), pinned if it was not.
+pub fn pin_before(pins: &[String], exe: &str, before: Option<&str>) -> Vec<String> {
+    let mut out = with_pin(pins, exe, false);
+    let at = before.and_then(|b| out.iter().position(|p| p.eq_ignore_ascii_case(b))).unwrap_or(out.len());
+    out.insert(at, exe.into());
+    out
+}
+
 /// The wheel over a task: the next (`forward`) or previous window after the last-active one in a stable
 /// order (by id, wrapping), so repeated turns visit every window; nothing for a task of one window.
 pub fn wheel(t: &Task, forward: bool) -> Option<Request> {
@@ -422,4 +690,66 @@ pub fn wheel(t: &Task, forward: bool) -> Option<Request> {
     ring.sort_by_key(|w| w.id.0);
     let at = ring.iter().position(|w| w.id == t.windows[0].id)?;
     (n > 1).then(|| land_on(ring[(at + if forward { 1 } else { n - 1 }) % n]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(n: u64, focused: bool) -> Task {
+        let windows = (1..=n).map(|i| TaskWindow { id: WindowId(i), title: format!("w{i}"), minimized: false, managed: true }).collect();
+        Task { exe: Some("a.exe".into()), windows, focused, current: true, pinned: false }
+    }
+
+    #[test]
+    fn a_click_does_what_the_settings_say() {
+        let s = Settings::default();
+        assert_eq!(press(&task(1, true), &s), Some(Request::Minimize(WindowId(1))));
+        assert_eq!(press(&task(2, true), &s), Some(Request::Minimize(WindowId(1))));
+        let still = Settings { on_active: OnActive::Nothing, ..s.clone() };
+        assert_eq!(press(&task(1, true), &still), Some(Request::Land(WindowId(1))));
+        let round = Settings { on_active: OnActive::Cycle, ..s.clone() };
+        assert_eq!(press(&task(2, true), &round), Some(Request::Land(WindowId(2))));
+        assert_eq!(press(&task(1, true), &round), Some(Request::Minimize(WindowId(1))), "one window has no next one");
+        let panel = Settings { on_group: OnGroup::Panel, ..s.clone() };
+        assert_eq!((press(&task(2, false), &panel), press(&task(1, false), &panel)), (None, Some(Request::Land(WindowId(1)))));
+        // A minimized one in front is brought back whatever a click on the active one does.
+        let mut away = task(1, true);
+        away.windows[0].minimized = true;
+        assert_eq!(press(&away, &still), Some(Request::Restore(WindowId(1))));
+    }
+
+    #[test]
+    fn the_middle_button_and_the_wheel_do_what_the_settings_say() {
+        let s = Settings { on_middle: OnMiddle::Close, on_wheel: OnWheel::Volume, ..Default::default() };
+        assert_eq!(middle(&task(1, false), &s), Some(Request::Close(WindowId(1))));
+        assert_eq!(turned(&task(1, false), &s, false), Some(Request::Louder("a.exe", -1)));
+        let pin = Task { windows: Vec::new(), ..task(1, false) };
+        assert_eq!(middle(&pin, &s), Some(Request::Launch("a.exe")), "a pin that does not run starts");
+        assert_eq!(turned(&pin, &s, true), None);
+    }
+
+    #[test]
+    fn a_right_click_does_what_the_settings_say_and_shift_is_always_the_menu() {
+        let s = Settings { on_right: OnRight::Close, ..Default::default() };
+        assert_eq!((right(&task(1, false), &s, false), right(&task(1, false), &s, true)), (Some(Request::Close(WindowId(1))), None));
+        assert_eq!(right(&task(1, false), &Settings::default(), false), None);
+        assert_eq!(right(&task(1, false), &Settings { on_right: OnRight::Mute, ..s.clone() }, false), Some(Request::Hushed("a.exe")));
+        assert_eq!(right(&Task { windows: Vec::new(), ..task(1, false) }, &s, false), None, "a pin has nothing to close");
+    }
+
+    #[test]
+    fn the_shell_of_windows_is_not_offered_to_be_ended() {
+        let offers = |exe: &str| format!("{:?}", menu(&Task { exe: Some(exe.into()), ..task(1, false) }, &Settings::default(), &Program::default(), &[], None)).contains("End(");
+        assert!(offers("C:\\x\\a.exe"));
+        assert!(!offers("C:\\Windows\\Explorer.EXE") && !offers("C:\\Windows\\System32\\ApplicationFrameHost.exe"));
+    }
+
+    #[test]
+    fn a_task_dropped_on_another_stands_before_it_pinned() {
+        let pins = ["a.exe".to_string(), "b.exe".into(), "c.exe".into()];
+        assert_eq!(pin_before(&pins, "c.exe", Some("A.exe")), ["c.exe", "a.exe", "b.exe"]);
+        assert_eq!(pin_before(&pins, "d.exe", Some("b.exe")), ["a.exe", "d.exe", "b.exe", "c.exe"]);
+        assert_eq!(pin_before(&pins, "a.exe", None), ["b.exe", "c.exe", "a.exe"]);
+    }
 }

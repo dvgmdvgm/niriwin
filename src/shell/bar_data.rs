@@ -63,6 +63,10 @@ pub struct Data {
     /// The active power plan's name, and every plan by name.
     pub plan: Option<(String, Vec<String>)>,
     pub media: Option<Option<Media>>,
+    /// The program that plays, by its path.
+    pub player: Option<String>,
+    /// Windows' media session service is off: players are seen and cannot be worked.
+    pub no_sessions: bool,
     /// The foreground window's keyboard layout as a short code (`EN`), and every installed
     /// layout as `(code, full name)`.
     pub layout: Option<String>,
@@ -71,6 +75,13 @@ pub struct Data {
     pub game_mode: Option<bool>,
     pub dnd: Option<bool>,
     pub night_light: Option<bool>,
+    /// The programs with a sound of their own.
+    pub voices: Vec<crate::shell::mixer::Voice>,
+    /// Where the sound can go; read while quick settings are out.
+    pub outputs: Vec<crate::shell::mixer::Output>,
+    /// The busiest programs, and the loads of the last minutes; read while the system monitor's panel is out.
+    pub procs: Vec<crate::model::procs::Proc>,
+    pub loads: Vec<(f32, f32)>,
 }
 
 /// Which groups of sources something is showing right now - a bit per [`Group`]: the bar's
@@ -81,6 +92,8 @@ static WANTED_PANEL: AtomicU32 = AtomicU32::new(0);
 /// What the Frame shell's bar and open drawers read (ADR 0009).
 static WANTED_FRAME: AtomicU32 = AtomicU32::new(0);
 static WANTED_EDGES: AtomicU32 = AtomicU32::new(0);
+/// What the menu that is up reads.
+static WANTED_MENU: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -91,6 +104,8 @@ pub enum Group {
     Media = 16,
     Keyboard = 32,
     Brightness = 64,
+    Voices = 128,
+    Procs = 256,
 }
 
 static DATA: Mutex<Option<Data>> = Mutex::new(None);
@@ -111,6 +126,15 @@ pub fn want(groups: u32) {
 pub fn want_panel(groups: u32) {
     WANTED_PANEL.store(groups, Ordering::Relaxed);
     wanted_now();
+}
+
+/// What the menu that is up reads, read at once; zero when it goes.
+pub fn want_menu(groups: u32) {
+    WANTED_MENU.store(groups, Ordering::Relaxed);
+    wanted_now();
+    if groups != 0 {
+        want_refresh();
+    }
 }
 
 /// What the Frame shell shows now; zero when it is off. `edges`: the part of it that always stands on the
@@ -165,12 +189,12 @@ pub(crate) fn due(asked: bool, shown: bool, read: &mut Option<Instant>) -> bool 
 
 /// A reading that stands on a band or in an open panel, whatever drawers are in.
 fn standing(g: Group) -> bool {
-    (WANTED_BAR.load(Ordering::Relaxed) | WANTED_PANEL.load(Ordering::Relaxed) | WANTED_EDGES.load(Ordering::Relaxed)) & g as u32 != 0
+    (WANTED_BAR.load(Ordering::Relaxed) | WANTED_PANEL.load(Ordering::Relaxed) | WANTED_EDGES.load(Ordering::Relaxed) | WANTED_MENU.load(Ordering::Relaxed)) & g as u32 != 0
 }
 
 fn wanted_now() {
     let groups =
-        WANTED_BAR.load(Ordering::Relaxed) | WANTED_PANEL.load(Ordering::Relaxed) | WANTED_FRAME.load(Ordering::Relaxed);
+        WANTED_BAR.load(Ordering::Relaxed) | WANTED_PANEL.load(Ordering::Relaxed) | WANTED_FRAME.load(Ordering::Relaxed) | WANTED_MENU.load(Ordering::Relaxed);
     let before = WANTED.swap(groups, Ordering::Relaxed);
     if before != groups && groups != 0 {
         start();
@@ -199,6 +223,15 @@ pub enum Command {
     Next,
     Previous,
     Layout(String),
+    /// A program's own level, and its mute, by its path.
+    VoiceLevel(String, u32),
+    VoiceMute(String, bool),
+    /// The output a program's sound goes to by itself; `None`: where everyone's does.
+    VoiceOutput(String, Option<String>),
+    /// The output, by its id.
+    Output(String),
+    /// The track from this share of its length on.
+    Seek(f32),
 }
 
 /// Asks for a fresh reading of everything shown, now - after a command, so the panel shows
@@ -217,6 +250,9 @@ const NOTHING: u32 = u32::MAX;
 /// The volume and microphone levels asked for last and not yet written, as [`BRIGHTNESS`].
 static VOLUME: AtomicU32 = AtomicU32::new(NOTHING);
 static MIC: AtomicU32 = AtomicU32::new(NOTHING);
+/// The same of a program's level, and of a place in the track (the bits of its share).
+static VOICE: Mutex<Option<(String, u32)>> = Mutex::new(None);
+static SEEK: AtomicU32 = AtomicU32::new(NOTHING);
 
 pub fn command(c: Command) {
     if frozen() {
@@ -243,6 +279,27 @@ pub fn command(c: Command) {
         }
         Command::Mute(m) => update(|d| d.volume = d.volume.map(|(v, _)| (v, m))),
         Command::MicMute(m) => update(|d| d.mic = d.mic.map(|(v, _)| (v, m))),
+        Command::Seek(share) => {
+            SEEK.store(share.to_bits(), Ordering::Release);
+            update(|d| {
+                if let Some(Some(m)) = &mut d.media {
+                    m.position = m.length.map(|l| l * f64::from(share));
+                }
+            });
+        }
+        // With no service the player may not have heard: shown is what it does.
+        Command::PlayPause => update(|d| {
+            if let (Some(Some(m)), false) = (&mut d.media, d.no_sessions) {
+                m.playing = !m.playing;
+            }
+        }),
+        Command::VoiceLevel(ref exe, l) => {
+            *lock(&VOICE) = Some((exe.clone(), l));
+            update(|d| d.voices.iter_mut().filter(|v| v.is(exe)).for_each(|v| v.level = l));
+        }
+        Command::VoiceMute(ref exe, m) => update(|d| d.voices.iter_mut().filter(|v| v.is(exe)).for_each(|v| v.muted = m)),
+        Command::VoiceOutput(ref exe, ref id) => update(|d| d.voices.iter_mut().filter(|v| v.is(exe)).for_each(|v| v.sent = id.clone())),
+        Command::Output(ref id) => update(|d| d.outputs.iter_mut().for_each(|o| o.chosen = o.id == *id)),
         _ => {}
     }
     if let Some(tx) = COLLECTOR.get() {
@@ -263,16 +320,27 @@ pub fn switch(s: Switch) {
     if frozen() {
         return;
     }
+    let d = current();
+    let now = match s {
+        Switch::GameMode => d.game_mode,
+        Switch::Dnd => d.dnd,
+        Switch::NightLight => d.night_light,
+    };
+    switch_to(s, !now.unwrap_or(false));
+}
+
+/// Sets `s`, as [`switch`] flips it.
+pub fn switch_to(s: Switch, on: bool) {
+    if frozen() {
+        return;
+    }
     use crate::shell::sources as src;
-    let mut on = false;
     update(|d| {
-        let slot = match s {
+        *match s {
             Switch::GameMode => &mut d.game_mode,
             Switch::Dnd => &mut d.dnd,
             Switch::NightLight => &mut d.night_light,
-        };
-        on = !slot.unwrap_or(false);
-        *slot = Some(on);
+        } = Some(on);
     });
     let _ = std::thread::Builder::new().name("switch".into()).spawn(move || match s {
         Switch::GameMode => src::set_game_mode(on),
@@ -363,9 +431,12 @@ pub fn drawn(d: &Data, kinds: impl IntoIterator<Item = crate::model::bar_widgets
     let mut out = Data::default();
     for k in kinds {
         match k {
-            W::Media => out.media = d.media.clone(),
+            // A band has no line of the track: where it is now is no new picture.
+            W::Media => out.media = d.media.clone().map(|m| m.map(|m| Media { position: None, ..m })),
             W::Sysmon => (out.cpu, out.ram, out.down) = (d.cpu, d.ram, d.down),
             W::Keyboard => out.layout = d.layout.clone(),
+            // Which are heard, not how loud.
+            W::Tasks => out.voices = d.voices.iter().filter(|v| v.muted || v.sounding).map(|v| crate::shell::mixer::Voice { level: 0, ..v.clone() }).collect(),
             W::QuickSettings | W::Status => {
                 (out.volume, out.battery, out.wifi, out.bluetooth, out.network) = (d.volume, d.battery, d.wifi, d.bluetooth, d.network.clone());
                 // That there is traffic is an icon's word; how much is not.
@@ -405,7 +476,7 @@ pub(crate) fn update(f: impl FnOnce(&mut Data)) {
 fn collect(rx: Receiver<Job>) {
     crate::shell::quiet_thread();
     use crate::shell::sources as s;
-    let mut workers: Vec<Worker> = [Group::System, Group::Audio, Group::Radios, Group::Power, Group::Media, Group::Keyboard, Group::Brightness]
+    let mut workers: Vec<Worker> = [Group::System, Group::Audio, Group::Radios, Group::Power, Group::Media, Group::Keyboard, Group::Brightness, Group::Voices, Group::Procs]
         .into_iter()
         .map(Worker::new)
         .collect();
@@ -423,11 +494,12 @@ fn collect(rx: Receiver<Job>) {
             Err(RecvTimeoutError::Disconnected) => return,
             Ok(Job::Command(c)) => {
                 let group = match &c {
-                    Command::Volume(_) | Command::Mute(_) | Command::Mic(_) | Command::MicMute(_) => Group::Audio,
+                    Command::Volume(_) | Command::Mute(_) | Command::Mic(_) | Command::MicMute(_) | Command::Output(_) => Group::Audio,
+                    Command::VoiceLevel(..) | Command::VoiceMute(..) | Command::VoiceOutput(..) => Group::Voices,
                     Command::Brightness(_) => Group::Brightness,
                     Command::Wifi(_) | Command::Bluetooth(_) => Group::Radios,
                     Command::Plan(_) => Group::Power,
-                    Command::PlayPause | Command::Next | Command::Previous => Group::Media,
+                    Command::PlayPause | Command::Next | Command::Previous | Command::Seek(_) => Group::Media,
                     Command::Layout(_) => Group::Keyboard,
                 };
                 if let Some(w) = workers.iter().find(|w| w.group == group) {
@@ -445,6 +517,16 @@ fn collect(rx: Receiver<Job>) {
                         Command::Mic(_) => match MIC.swap(NOTHING, Ordering::AcqRel) {
                             NOTHING => {}
                             v => s::perform(Command::Mic(v)),
+                        },
+                        Command::VoiceLevel(..) => {
+                            let newest = lock(&VOICE).take();
+                            if let Some((exe, l)) = newest {
+                                s::perform(Command::VoiceLevel(exe, l));
+                            }
+                        }
+                        Command::Seek(_) => match SEEK.swap(NOTHING, Ordering::AcqRel) {
+                            NOTHING => {}
+                            bits => s::perform(Command::Seek(f32::from_bits(bits))),
                         },
                         c => s::perform(c),
                     }));
@@ -468,12 +550,24 @@ fn collect(rx: Receiver<Job>) {
                         d.up = up;
                         d.ram = ram;
                         d.battery = battery;
+                        // A minute or two of them, for the panel's graph; kept only while it is out.
+                        if WANTED_PANEL.load(Ordering::Relaxed) & Group::Procs as u32 == 0 {
+                            d.loads.clear();
+                        } else if let (Some(c), Some(r)) = (c, ram) {
+                            d.loads.push((c, r));
+                            let n = d.loads.len().saturating_sub(120);
+                            d.loads.drain(..n);
+                        }
                     });
                 }
                 Group::Audio => w.run(
                     || {
                         let (v, out, mic) = (s::volume(), s::output_name(), s::mic());
+                        let outputs = (crate::shell::menu::is_open() || crate::shell::frame::widget_kind() == Some(crate::model::drawers::Kind::QuickSettings)).then(crate::shell::mixer::outputs);
                         update(|d| {
+                            if let Some(o) = outputs {
+                                d.outputs = o;
+                            }
                             d.volume = v;
                             d.output = out;
                             d.mic = mic;
@@ -514,8 +608,8 @@ fn collect(rx: Receiver<Job>) {
                 ),
                 Group::Media => w.run(
                     || {
-                        let media = s::media();
-                        update(|d| d.media = media)
+                        let (media, off, player) = (s::media(), s::no_sessions(), s::player(&current().voices));
+                        update(|d| (d.media, d.no_sessions, d.player) = (media, off, player))
                     },
                     |d| d.media = None,
                 ),
@@ -528,6 +622,20 @@ fn collect(rx: Receiver<Job>) {
                         })
                     },
                     |d| d.layout = None,
+                ),
+                Group::Procs => w.run(
+                    || {
+                        let procs = s::busiest(6);
+                        update(|d| d.procs = procs)
+                    },
+                    |d| d.procs.clear(),
+                ),
+                Group::Voices => w.run(
+                    || {
+                        let voices = crate::shell::mixer::voices();
+                        update(|d| d.voices = voices)
+                    },
+                    |d| d.voices.clear(),
                 ),
                 // No read-back while a write waits: it would show a value already superseded.
                 Group::Brightness if BRIGHTNESS.load(Ordering::Acquire) != NOTHING => {}

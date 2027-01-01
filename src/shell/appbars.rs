@@ -24,8 +24,9 @@ use windows::Win32::UI::Shell::{
     ABN_POSCHANGED, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, RegisterWindowMessageW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SW_SHOWNA, WM_APP, WM_DISPLAYCHANGE,
+    SWP_SHOWWINDOW,
+    DefWindowProcW, DestroyWindow, RegisterWindowMessageW, SetLayeredWindowAttributes,
+    LWA_ALPHA, WM_APP, WM_DISPLAYCHANGE,
 };
 
 use crate::model::config::Config;
@@ -33,7 +34,7 @@ use crate::model::ids::MonitorId;
 use crate::model::shell_config::{ShellSettings, Side};
 use crate::model::shell_layout::{appbar_wants, Rc, Want};
 use crate::shell::monitors::MonitorInfo;
-use crate::shell::overlay;
+use crate::shell::{overlay, zorder};
 
 /// The appbar callback message. `WM_APP` is the keyboard thread's doorbell and `WM_APP + 1` is the
 /// tray's, so this one sits next to them.
@@ -351,8 +352,7 @@ impl Port for Win {
                 Side::Right => d.rc.left = d.rc.right - thickness,
             }
             SHAppBarMessage(ABM_SETPOS, &mut d);
-            let _ = SetWindowPos(window, Some(HWND_TOPMOST), d.rc.left, d.rc.top, d.rc.right - d.rc.left, d.rc.bottom - d.rc.top, SWP_NOACTIVATE);
-            let _ = ShowWindow(window, SW_SHOWNA);
+            zorder::put(window, zorder::Tier::Edge, Some((d.rc.left, d.rc.top, d.rc.right - d.rc.left, d.rc.bottom - d.rc.top)), SWP_SHOWWINDOW);
         }
         (d.rc.left, d.rc.top, d.rc.right, d.rc.bottom)
     }

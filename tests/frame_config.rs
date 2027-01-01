@@ -161,6 +161,10 @@ fn moved(id: &str, kind: Kind, now: &Val) -> Value {
         Kind::Switch => Value::Flag(!matches!(now, Val::Flag(true))),
         Kind::Choice(options) => Value::Chosen(options.iter().copied().find(|o| *now != Val::Word(o)).unwrap()),
         Kind::Colour => Value::Text("#0A0B0C".into()),
+        Kind::Line if id.ends_with("-hours") => Value::Text("22:00-07:30".into()),
+        Kind::Line if id == "frame.power-programs" => Value::Text("game.exe=performance".into()),
+        Kind::Line if id == "frame.program-habits" => Value::Text("game.exe=focus+awake".into()),
+        Kind::Line if id == "frame.quick-tiles" => Value::Text("dnd, wifi".into()),
         Kind::Line => Value::Text("Somewhere".into()),
         Kind::Pixels | Kind::Number | Kind::Whole(_) => {
             let (lo, hi) = settings::slider_bounds(id);
@@ -174,7 +178,7 @@ fn moved(id: &str, kind: Kind, now: &Val) -> Value {
 #[test]
 fn each_key_round_trips_through_the_configurator_and_the_file() {
     let keys = settings::frame_keys();
-    assert_eq!(keys.len(), 20, "the twenty [frame] keys");
+    assert_eq!(keys.len(), 27, "the twenty-seven [frame] keys");
     let shipped = Config::default();
     for id in &keys {
         assert!(id.starts_with("frame."), "{id}");

@@ -446,6 +446,7 @@ pub(crate) fn data_groups(widgets: &[Widget]) -> u32 {
             WKind::QuickSettings => G::Audio as u32 | G::Radios as u32 | G::System as u32,
             // Wi-Fi, Bluetooth and the battery.
             WKind::Status => G::Radios as u32 | G::System as u32,
+            WKind::Tasks if w.on_off("sound") || w.option("on-wheel") == "volume" || w.option("on-right") == "mute" => G::Voices as u32,
             _ => 0,
         })
         .fold(0, |a, b| a | b)
@@ -604,7 +605,7 @@ pub fn pump(at_ms: u64) -> Vec<DomainEvent> {
                 _ => None,
             };
             if let Some(b) = b {
-                crate::shell::frame::tray_link::click(key, b, x as f32, y as f32);
+                crate::shell::frame::tray_click(monitor, key, Some(crate::model::shell_config::Side::Top), b);
                 continue;
             }
         }
@@ -629,6 +630,10 @@ pub fn pump(at_ms: u64) -> Vec<DomainEvent> {
         }
         // Unbound, only the left button has a meaning of its own.
         if button != Button::Left {
+            if button == Button::Right {
+                // As on any other edge: its zone's binding, else a menu.
+                crate::shell::frame::edge_input(monitor, x as f32, y as f32, bw::Button::Right);
+            }
             continue;
         }
         // The part under the pointer, else the widget behind it.

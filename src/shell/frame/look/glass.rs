@@ -140,6 +140,7 @@ fn track(p: &mut P, x: Box2) {
     let (l, w) = (x.l + 144.0, x.w() - 164.0);
     p.text(&m.title, b(l, x.t + 18.0, w, 26.0), (F, 16.5, 700), Align::Start, c.ink, 1.0);
     p.text(&m.artist, b(l, x.t + 43.0, w, 22.0), (F, 14.0, 450), Align::Start, c.ink, 0.74);
+    p.wave(l, l + w, x.t + 73.0, 3.0, c.accent, gfx::mix(c.ground, c.ink, 0.35), false);
     let mid = x.b - 37.0;
     for (i, (g, act)) in [("skip_previous", Ctl::Previous), (if m.playing { "pause" } else { "play_arrow" }, Ctl::PlayPause), ("skip_next", Ctl::Next)].into_iter().enumerate() {
         let cx = l + 22.0 + i as f32 * 58.0;

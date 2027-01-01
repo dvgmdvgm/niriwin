@@ -6,10 +6,15 @@ use super::*;
 const F: Face = Face::Segoe;
 
 pub fn paint(p: &mut P) {
+    // The panel's 952 by 470, with the air a form stands in.
+    p.zoom(p.fit(980.0, 498.0).min(1.0), forms);
+}
+
+fn forms(p: &mut P) {
     let main = p.open(Kind::Dashboard);
     let find = p.open(Kind::Launcher);
     let rows = if find { p.rows() } else { Vec::new() };
-    let note = if main { None } else { p.note() };
+    let (notes, levels) = (p.letters(78.0, 0.0, SOFT), p.osd());
     drop(p, Kind::Dashboard, 0, (952.0, 470.0), main, |p, x| {
         month(p, b(x.l, x.t, 620.0, 318.0));
         track(p, b(x.l + 16.0, x.t + 334.0, 604.0, 120.0));
@@ -19,12 +24,8 @@ pub fn paint(p: &mut P) {
     let power = p.open(Kind::Session);
     drop(p, Kind::Session, 2, (392.0, 100.0), power, |p, x| verbs(p, b(x.l + 12.0, x.t + 10.0, 368.0, 80.0)));
     let osd = p.open(Kind::Osd);
-    drop(p, Kind::Osd, 3, (268.0, 46.0), osd, volume);
-    drop(p, Kind::Notifications, 4, (404.0, 78.0), note.is_some(), |p, x| {
-        if let Some(n) = &note {
-            letter(p, n, x);
-        }
-    });
+    drop(p, Kind::Osd, 3, (316.0, levels.deep(40.0) + 6.0), osd, |p, x| volume(p, b(x.l, x.t + 3.0, x.w(), x.h() - 6.0), &levels));
+    drop(p, Kind::Notifications, 4, (404.0, column(&notes, 0.0).max(78.0)), !notes.is_empty(), |p, x| notes.iter().for_each(|n| letter(p, n, n.at(x))));
 }
 
 /// **What is asked for, as a drop**: out of the tab it stands under, or of the edge itself where there is none,
@@ -88,8 +89,12 @@ fn track(p: &mut P, x: Box2) {
     p.cover(b(x.l + 18.0, x.t + 22.0, 76.0, 76.0), 18.0);
     p.text(&m.title, b(x.l + 110.0, x.t + 20.0, 340.0, 25.0), (F, 16.5, 700), Align::Start, c.ink, 1.0);
     p.text(&m.artist, b(x.l + 110.0, x.t + 43.0, 340.0, 21.0), (F, 13.5, 450), Align::Start, c.dim, 1.0);
-    p.wave(x.l + 112.0, x.r - 84.0, x.t + 83.0, 4.5, c.accent, gfx::mix(c.ground, c.ink, 0.26), true);
-    let k = b(x.r - 66.0, x.t + 61.0, 42.0, 42.0);
+    p.wave(x.l + 112.0, x.r - 172.0, x.t + 83.0, 4.5, c.accent, gfx::mix(c.ground, c.ink, 0.26), true);
+    for (dx, g, h) in [(146.0, "skip_previous", Ctl::Previous), (42.0, "skip_next", Ctl::Next)] {
+        p.hit(b(x.r - dx - 18.0, x.t + 64.0, 36.0, 36.0), Hit::Panel(h));
+        p.ico(g, x.r - dx, x.t + 82.0, 21.0, c.ink, true);
+    }
+    let k = b(x.r - 115.0, x.t + 61.0, 42.0, 42.0);
     p.rr(k, 21.0, c.accent, 1.0);
     p.ico(if m.playing { "pause" } else { "play_arrow" }, k.l + 21.0, k.t + 21.0, 22.0, c.on, true);
     p.hit(k, Hit::Panel(Ctl::PlayPause));
@@ -104,19 +109,7 @@ fn month(p: &mut P, x: Box2) {
     let head = format!("{}  ·  {}", p.clock(), p.date());
     p.text(&head, b(x.l, x.t + 12.0, x.w(), 28.0), (F, 15.0, 650), Align::Center, c.ink, 1.0);
     let g = b(x.l + 18.0, x.t + 48.0, 338.0, 254.0);
-    let (days, today) = p.month();
-    let gw = g.w() / 7.0;
-    let gh = (g.h() - 26.0) / (days.len() / 7) as f32;
-    for (i, d) in WEEK.iter().enumerate() {
-        p.text(d, b(g.l + i as f32 * gw, g.t, gw, 24.0), (F, 12.5, 500), Align::Center, c.dim, 1.0);
-    }
-    for (i, d) in days.iter().enumerate().filter(|v| *v.1 > 0) {
-        let q = b(g.l + (i % 7) as f32 * gw, g.t + 26.0 + (i / 7) as f32 * gh, gw, gh);
-        if *d == today {
-            p.rr(b(q.l + 3.0, q.t + gh / 2.0 - 16.0, gw - 6.0, 32.0), 11.0, c.accent, 1.0);
-        }
-        p.text(&d.to_string(), q, (F, 14.0, if *d == today { 750 } else { 480 }), Align::Center, if *d == today { c.on } else { c.ink }, 1.0);
-    }
+    p.calendar(g, (F, 14.0), (c.ink, c.dim, c.on), |p, x, y| p.rr(b(x - 21.0, y - 15.0, 42.0, 30.0), 11.0, c.accent, 1.0));
     let w = Box2::new(g.r + 14.0, x.t + 48.0, x.r - 16.0, x.t + 302.0);
     p.rr(w, 22.0, c.ink, 0.07);
     match p.weather() {
@@ -233,30 +226,39 @@ fn verbs(p: &mut P, x: Box2) {
     }
 }
 
-fn volume(p: &mut P, x: Box2) {
+fn volume(p: &mut P, x: Box2, o: &Osd) {
     let c = p.c;
-    let (g, v, line, l) = p.osd();
-    p.ico(g, x.l + 26.0, x.t + 23.0, 20.0, c.accent, false);
-    if let Some(t) = line {
-        p.text(&t, b(x.l + 46.0, x.t, x.w() - 60.0, 46.0), (F, 14.5, 600), Align::Start, c.ink, 1.0);
+    if let Some((g, line)) = &o.notice {
+        p.ico(g, x.l + 26.0, x.t + 20.0, 20.0, c.accent, false);
+        p.text(line, b(x.l + 46.0, x.t, x.w() - 60.0, 40.0), (F, 14.5, 600), Align::Start, c.ink, 1.0);
         return;
     }
-    let r = b(x.l + 46.0, x.t + 19.0, x.w() - 108.0, 8.0);
-    p.rr(r, 4.0, c.ink, 0.16);
-    let k = p.frac("vol", 0, v, BOUNCE).clamp(0.0, 1.0);
-    p.rr(b(r.l, r.t, (r.w() * k).max(8.0), 8.0), 4.0, c.accent, 1.0);
-    p.hit(r.grow(10.0), Hit::Level(l, p.px(&r)));
-    p.text(&format!("{:.0}", v * 100.0), b(x.r - 58.0, x.t, 40.0, 46.0), (F, 16.0, 700), Align::End, c.ink, 1.0);
+    for (i, (s, l, g, v)) in o.levels.iter().enumerate() {
+        let y = x.t + i as f32 * 40.0;
+        p.ico(g, x.l + 26.0, y + 20.0, 20.0, c.accent, false);
+        let r = b(x.l + 46.0, y + 16.0, x.w() - 142.0, 8.0);
+        p.rr(r, 4.0, c.ink, 0.16);
+        let k = p.frac("vol", *s as usize, *v, BOUNCE).clamp(0.0, 1.0);
+        p.rr(b(r.l, r.t, (r.w() * k).max(8.0), 8.0), 4.0, c.accent, 1.0);
+        p.hit(r.grow(10.0), Hit::Level(*l, p.px(&r)));
+        p.text(&format!("{:.0}", v * 100.0), b(r.r + 4.0, y, 36.0, 40.0), (F, 16.0, 700), Align::End, c.ink, 1.0);
+        if *s == Slider::Brightness {
+            p.timer(x.r - 29.0, y + 20.0, if o.schedule { (c.accent, 1.0) } else { (c.ink, 0.12) }, if o.schedule { c.on } else { c.ink });
+        }
+    }
+    if o.schedule {
+        p.schedule(b(x.l + 10.0, x.t + o.levels.len() as f32 * 40.0, x.w() - 14.0, SCHEDULE.1));
+    }
 }
 
-fn letter(p: &mut P, n: &crate::shell::frame::notifs::Notif, x: Box2) {
-    let c = p.c;
+fn letter(p: &mut P, l: &Letter, x: Box2) {
+    let (c, n) = (p.c, &l.n);
     p.hit(x, Hit::Notif(n.id));
     let a = b(x.l + 16.0, x.t + 16.0, 46.0, 46.0);
     p.rr(a, 15.0, c.second, 1.0);
     p.text(&n.app.chars().next().unwrap_or('•').to_uppercase().to_string(), a, (F, 21.0, 700), Align::Center, c.on, 1.0);
     p.text(&n.summary, b(a.r + 14.0, x.t + 15.0, x.w() - 130.0, 24.0), (F, 15.0, 700), Align::Start, c.ink, 1.0);
-    p.text(&n.body, b(a.r + 14.0, x.t + 38.0, x.w() - 130.0, 22.0), (F, 13.5, 450), Align::Start, c.dim, 1.0);
+    p.says(l, b(a.r + 14.0, x.t + 38.0, x.w() - 130.0, 22.0), (F, 13.5, 450), c.dim, 1.0);
     let k = b(x.r - 46.0, x.t + 23.0, 32.0, 32.0);
     if p.hit(k, Hit::NotifClose(n.id)) {
         p.rr(k, 16.0, c.ink, 0.12);

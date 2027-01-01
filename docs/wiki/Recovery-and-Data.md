@@ -27,6 +27,7 @@ The file is deleted on a clean exit, and ignored after a reboot. Floating toggle
 | Item | Action |
 |---|---|
 | **Settings** | Open the [settings window](./Settings-Window.md) |
+| **Skin** | Choose how the shell looks; the menu changes with it |
 | **Start with Windows** | Add or remove the Startup-folder shortcut |
 | **Restart with administrator rights** | Restart elevated, after a UAC prompt, keeping the layout |
 | **Open log** | Open `data\niriwin.log` |
@@ -46,6 +47,7 @@ Everything NiriWin keeps is in `data\` beside `niriwin.exe`. Deleting the folder
 | `rules.toml` | Window rules saved by the settings window |
 | `niriwin.log`, `niriwin.log.1` | The log, shared by NiriWin and the watchdog; rolled over at 5 MB when NiriWin starts |
 | `handoff.txt` | The layout, for recovery after a crash |
+| `look.toml` | The skin and the colours worn now, for other programs that want to look the same; written by NiriWin, changes nothing when edited |
 | `icons\` | Cached program icons |
 | `clipboard\` | Copied pictures, when clipboard history is on |
 | `layered.txt`, `seam-cuts.txt` | Windows NiriWin has changed temporarily, so a crash can undo it |

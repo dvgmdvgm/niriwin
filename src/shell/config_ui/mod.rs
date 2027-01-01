@@ -2078,12 +2078,15 @@ fn shell_tab(ui: &ConfigWindow, snap: &Snapshot) {
         .collect();
     sync(ui.get_drawers(), drawers, |m| ui.set_drawers(m));
     ui.set_shell_hover_delay(cfg.shell_settings().hover_delay.to_string().into());
+    ui.set_shell_hover_grace(cfg.shell_settings().hover_grace.to_string().into());
     // The Shell card's tiles are not knobs: its sliders are the shell scale, then the corner rounding and smoothing.
     let mut shell = knobs(settings::SHELL, cfg);
     shell.retain(|k| k.key == "frame.scale");
     shell.extend(knobs(settings::FRAME, cfg));
     sync(ui.get_shell_knobs(), shell, |m| ui.set_shell_knobs(m));
     sync(ui.get_behaviour_knobs(), knobs(settings::BEHAVIOUR, cfg), |m| ui.set_behaviour_knobs(m));
+    // A row keeps its options' model while they are the same words: they are the table's own.
+    sync(ui.get_word_knobs(), words(ui.get_word_knobs(), settings::BY_ITSELF, cfg), |m| ui.set_word_knobs(m));
     ui.set_frame_units(choice_index("frame.units", cfg));
     ui.set_frame_skin(choice_index("frame.skin", cfg));
     sync(ui.get_skins(), skin_tiles(cfg), |m| ui.set_skins(m));
@@ -2204,6 +2207,31 @@ fn knobs(card: &str, cfg: &Config) -> Vec<KnobData> {
                 maximum,
                 decimals: kind.decimals(),
                 unit: kind.unit().into(),
+            })
+        })
+        .collect()
+}
+
+/// The settings of `card` that are a word of several or a typed line, in table order.
+fn words(old: ModelRc<WordData>, card: &str, cfg: &Config) -> Vec<WordData> {
+    settings::entries()
+        .iter()
+        .filter(|e| e.card == card)
+        .filter_map(|e| {
+            let options: &[&str] = match e.row {
+                Row::Key(Kind::Choice(o)) => o,
+                Row::Key(Kind::Line) => &[],
+                _ => return None,
+            };
+            let value = settings::value_of(cfg, e.id).map_or(String::new(), |v| v.shown().to_string());
+            let kept = old.iter().find(|w| w.key == e.id).map(|w| w.options);
+            Some(WordData {
+                key: e.id.into(),
+                label: e.label.into(),
+                note: e.note.into(),
+                current: options.iter().position(|o| *o == value).map_or(-1, |i| i as i32),
+                options: kept.unwrap_or_else(|| ModelRc::new(VecModel::from(options.iter().map(|o| SharedString::from(*o)).collect::<Vec<_>>()))),
+                value: value.into(),
             })
         })
         .collect()

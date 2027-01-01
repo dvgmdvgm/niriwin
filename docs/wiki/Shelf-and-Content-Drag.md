@@ -46,6 +46,8 @@ With `[shelf] clipboard-history = true` the panel gets a **Clipboard** tab listi
 It keeps the last 25 entries (`clipboard-size`, 10 to 100). Entries a program marks as private, such as passwords from a password manager, are skipped.
 Text is kept in memory only. Copied pictures are saved as PNG files in `data\clipboard\` and deleted when NiriWin starts or exits.
 
+While the launcher Rustauncher runs with its own clipboard history on, the tab shows that history instead, its pinned entries first. Removing a card removes the entry in the launcher too. When the launcher closes, what was shown stays and NiriWin goes on collecting by itself.
+
 ## Settings
 
 See `[content-drag]`, `[shelf]` and `[dnd-edge-*]` in [Miscellaneous](./Configuration-Miscellaneous.md).

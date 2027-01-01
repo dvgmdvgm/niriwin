@@ -20,9 +20,9 @@ pub fn dir() -> PathBuf {
     log::data_dir().join("clipboard")
 }
 
-/// A path the history made: the only kind that gets a `CF_DIB` beside its `CF_HDROP`.
+/// A path a history made, this one or the launcher's: the only kind that gets a `CF_DIB` beside its `CF_HDROP`.
 pub fn is_ours(path: &Path) -> bool {
-    path.parent() == Some(dir().as_path()) && path.extension().is_some_and(|e| e == "png")
+    crate::shell::rustauncher::is_picture(path) || path.parent() == Some(dir().as_path()) && path.extension().is_some_and(|e| e == "png")
 }
 
 /// Delete every file in the folder that is not in `keep` (nothing kept empties it).

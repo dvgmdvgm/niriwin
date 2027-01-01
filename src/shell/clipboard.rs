@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 
 use crate::model::events::{DomainEvent, LoadItem};
-use crate::shell::{carry, lifecycle, overlay, picture};
+use crate::shell::{carry, lifecycle, overlay, picture, rustauncher};
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
@@ -34,6 +34,10 @@ static DIRTY: AtomicBool = AtomicBool::new(false);
 /// may not reach the model).
 pub fn updated() {
     DIRTY.store(true, Ordering::Relaxed);
+    // Each copy is an occasion to see whether the launcher is there ([`rustauncher`]).
+    if !rustauncher::lends() {
+        rustauncher::look_again();
+    }
     overlay::wake();
 }
 
@@ -58,7 +62,8 @@ pub fn pump(at_ms: u64) -> Vec<DomainEvent> {
             }
         }
     }
-    if !want || !DIRTY.swap(false, Ordering::Relaxed) {
+    // While the history shown is the launcher's, it hears the copies.
+    if !want || !DIRTY.swap(false, Ordering::Relaxed) || rustauncher::lends() {
         return Vec::new();
     }
     read().map(|load| DomainEvent::ClipboardChanged { load, at_ms }).into_iter().collect()
@@ -79,7 +84,15 @@ pub fn put(loads: &[LoadItem]) -> bool {
             return false;
         }
         let _ = EmptyClipboard();
-        for (cf, bytes) in carry::formats_all(loads) {
+        let mut formats = carry::formats_all(loads);
+        // A picture of the launcher's goes out as its file too, and would come back to it as one; several cards
+        // inserted together would come back as one more entry made of them. This is the launcher's own mark for
+        // what it need not keep again.
+        let picture = matches!(loads, [LoadItem::Files(p, _, _)] if p.len() == 1 && rustauncher::is_picture(&p[0]));
+        if picture || loads.len() > 1 && rustauncher::lends() {
+            formats.push((RegisterClipboardFormatW(w!("Rustauncher")) as u16, vec![1]));
+        }
+        for (cf, bytes) in formats {
             if let Ok(global) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) {
                 let at = GlobalLock(global) as *mut u8;
                 if at.is_null() {

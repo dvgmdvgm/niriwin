@@ -42,6 +42,10 @@ pub fn set_on(on: bool) {
     ON.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub fn taken() -> bool {
+    ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A new notification.
 pub fn push(app: String, summary: String, body: String) {
     if !ON.load(std::sync::atomic::Ordering::Relaxed) {
@@ -94,11 +98,12 @@ pub fn toggle_expand(id: u64) {
     crate::shell::frame::repaint_all();
 }
 
-/// Time passes: hovered cards keep their time, expired ones leave, gone ones are dropped.
+/// Time passes: while one card is under the pointer all keep their time (one that left would move the rest
+/// from under a click), expired ones leave, gone ones are dropped.
 pub fn tick(now: f64, hovered: Option<u64>) {
     let mut l = lock();
     for n in l.iter_mut() {
-        if Some(n.id) == hovered {
+        if hovered.is_some() && !n.leaving {
             n.until = n.until.max(now + 1000.0);
         } else if !n.leaving && now >= n.until {
             n.leaving = true;

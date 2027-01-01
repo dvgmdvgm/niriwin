@@ -440,6 +440,9 @@ pub enum PlacementIntent {
     Paste(Vec<crate::model::events::LoadItem>),
     /// Write this load to the clipboard, in the formats a carry-out offers.
     PutOnClipboard(crate::model::events::LoadItem),
+    /// An entry of the launcher's own history ([`crate::model::lent`], by the id it has there) was thrown away
+    /// (`true`), or used again and goes to its front.
+    Lender { id: u64, forget: bool },
     /// The file paths the clipboard history holds now: the shell deletes any picture file in
     /// its clipboard folder that is not among them.
     ClipboardKept(Vec<std::path::PathBuf>),

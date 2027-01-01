@@ -29,6 +29,7 @@ use crate::model::config::{
 use crate::model::actions::{self, Action};
 use crate::model::events::Chord;
 use crate::model::frame_config as fc;
+use crate::model::automation;
 use crate::model::tray_place;
 use crate::model::input::{self, Bindings, Conflict};
 use crate::model::rule_editor;
@@ -261,6 +262,44 @@ macro_rules! frame_number {
 
 /// One tray list (`[frame]`, `crate::model::tray_place`) as a row of [`KEYS`]: shown as a
 /// comma-joined line, written as an array of names.
+/// A list as its line shows it and as the file spells it.
+fn own_list(list: &[String]) -> Val {
+    Val::Own { shown: list.join(", "), spelled: format!("[{}]", list.iter().map(|n| config::spell_string(n)).collect::<Vec<_>>().join(", ")) }
+}
+
+macro_rules! hours {
+    ($name:literal, $label:literal, $note:literal, $field:ident) => {
+        Key {
+            id: concat!("frame.", $name),
+            card: BY_ITSELF,
+            label: $label,
+            note: $note,
+            kind: Kind::Line,
+            scale: UNSCALED,
+            get: |c| {
+                let s = c.frame.rules.$field.spelled();
+                Val::Own { spelled: config::spell_string(&s), shown: s }
+            },
+            set: |c, v| typed(v).and_then(|t| automation::Hours::parse(&t)).map(|h| c.frame.rules.$field = h).is_some(),
+        }
+    };
+}
+
+macro_rules! power {
+    ($name:literal, $label:literal, $note:literal, $field:ident) => {
+        Key {
+            id: concat!("frame.", $name),
+            card: BY_ITSELF,
+            label: $label,
+            note: $note,
+            kind: Kind::Choice(&automation::MODES),
+            scale: UNSCALED,
+            get: |c| Val::Word(automation::mode_word(c.frame.rules.$field)),
+            set: |c, v| chosen(v).and_then(automation::mode).map(|m| c.frame.rules.$field = m).is_some(),
+        }
+    };
+}
+
 macro_rules! tray_list {
     ($name:literal, $label:literal, $note:literal, $field:ident) => {
         Key {
@@ -970,6 +1009,40 @@ const KEYS: &[Key] = &[
             true
         },
     },
+    hours!("night-light-hours", "Night light by itself", "sunset, hours as 22:00-07:00, or empty: by hand only.", night),
+    hours!("quiet-hours", "Do not disturb by itself", "Hours as 23:00-08:00, sunset, or empty: by hand only.", quiet),
+    power!("power-plugged", "Power mode at the plug", "What the machine is switched to when it is plugged in.", plugged),
+    power!("power-battery", "Power mode on the battery", "What the machine is switched to when it is unplugged.", battery),
+    Key {
+        id: "frame.power-programs",
+        card: BY_ITSELF,
+        label: "Power mode of programs",
+        note: "The mode while a program runs, as game.exe=performance; several apart by commas. A task's own menu sets it too.",
+        kind: Kind::Line,
+        scale: UNSCALED,
+        get: |c| own_list(&automation::spell_programs(&c.frame.rules.programs)),
+        set: |c, v| typed(v).map(|t| c.frame.rules.programs = automation::read_programs(t.split(','))).is_some(),
+    },
+    Key {
+        id: "frame.program-habits",
+        card: BY_ITSELF,
+        label: "How programs are held",
+        note: "As chat.exe=quiet+hush, game.exe=focus: quiet, hush, focus, awake, eco. A task's own menu sets it too.",
+        kind: Kind::Line,
+        scale: UNSCALED,
+        get: |c| own_list(&automation::spell_habits(&c.frame.rules.habits)),
+        set: |c, v| typed(v).map(|t| c.frame.rules.habits = automation::read_habits(t.split(','))).is_some(),
+    },
+    Key {
+        id: "frame.quick-tiles",
+        card: BY_ITSELF,
+        label: "Quick settings tiles",
+        note: "The tiles, in order, apart by commas; the pencil in the panel sets them too.",
+        kind: Kind::Line,
+        scale: UNSCALED,
+        get: |c| own_list(&crate::model::tiles::of(c.frame.tiles.as_deref())),
+        set: |c, v| typed(v).map(|t| c.frame.tiles = Some(crate::model::tiles::known(t.split(',').map(String::from)))).is_some(),
+    },
     Key {
         id: "frame.weather-location",
         card: DASHBOARD,
@@ -1480,10 +1553,12 @@ pub const SHELL: &str = "Shell";
 pub const FRAME: &str = "Frame";
 pub const DRAWERS: &str = "Drawers";
 pub const BEHAVIOUR: &str = "Behaviour";
+/// What the machine is switched to without a hand.
+pub const BY_ITSELF: &str = "By itself";
 pub const DASHBOARD: &str = "Dashboard contents";
 pub const TRAY: &str = "Tray icons";
-/// The Shell section's six cards, after the Top bar section's in [`CARDS`].
-pub const SHELL_CARDS: [&str; 6] = [SHELL, FRAME, DRAWERS, BEHAVIOUR, DASHBOARD, TRAY];
+/// The Shell section's seven cards, after the Top bar section's in [`CARDS`].
+pub const SHELL_CARDS: [&str; 7] = [SHELL, FRAME, DRAWERS, BEHAVIOUR, BY_ITSELF, DASHBOARD, TRAY];
 
 /// **The settings cards, in the order the window shows them** (ADR 0010's section map):
 /// Appearance's five, Layout's four, Workspaces' three, Motion's five, Overview's four, then
@@ -1491,11 +1566,11 @@ pub const SHELL_CARDS: [&str; 6] = [SHELL, FRAME, DRAWERS, BEHAVIOUR, DASHBOARD,
 /// cards follow, then the Shell section's.
 ///
 /// **Each key has one card**; the keys kept their ids, so no config file moved.
-pub const CARDS: [&str; 35] = [
+pub const CARDS: [&str; 36] = [
     PALETTE, COLOURS, FOCUS, OPACITY, CHROME, DENSITY, STRIP, COLUMNS, FLOATING, WORKSPACES, NAMED_WORKSPACES, NAMED_COLUMNS,
     MOTION, MOTION_STRIP, MOTION_WORKSPACES, MOTION_OVERVIEW, MOTION_SYSTEM, OVERVIEW, HOT_CORNERS, CORNER_EFFECTS,
     OVERVIEW_MOUSE, SHELF, MOUSE, KEYBOARD, CONTENT_DRAG, PROGRAM, BAR_PRESET, BAR_STYLE, BAR_WIDGETS, SHELL,
-    FRAME, DRAWERS, BEHAVIOUR, DASHBOARD, TRAY,
+    FRAME, DRAWERS, BEHAVIOUR, BY_ITSELF, DASHBOARD, TRAY,
 ];
 
 /// The widget kind a setting needs placed (ADR 0012): the setting is greyed while no enabled one

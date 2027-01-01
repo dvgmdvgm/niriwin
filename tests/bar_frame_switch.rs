@@ -5,6 +5,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 /// The tests share the frame's one global state; they take turns.
+/// A turn is taken before a test's 20 s start: other modules hold it for long under the full run.
 use crate::PROGRAM as TURN;
 
 /// The Bar layout off and on, and to the Frame and back, applied live, never waits on itself
@@ -13,8 +14,8 @@ use crate::PROGRAM as TURN;
 fn the_bar_layout_switches_off_on_and_to_the_frame_without_hanging() {
     use niriwin::model::config::Config;
     let (tx, rx) = channel();
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     std::thread::spawn(move || {
-        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let bar = Config::parse("[shell]\nkind = \"bar\"\n");
         let off = Config::parse("[bar]\nenabled = false\n");
         let frame = Config::parse("[shell]\nkind = \"frame\"\n");
@@ -34,8 +35,8 @@ fn the_bar_layouts_first_window_pair_opens_without_hanging() {
     use niriwin::shell::monitors::MonitorInfo;
     use windows::Win32::Foundation::RECT;
     let (tx, rx) = channel();
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     std::thread::spawn(move || {
-        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let r = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let info = MonitorInfo { id: MonitorId(1), device: String::new(), bounds: r, work_area: r, dpi: 96, primary: true, key: None, label: None };
         niriwin::shell::frame::set_hosting(true);
@@ -56,8 +57,8 @@ fn the_catcher_answers_keys_and_activation_while_the_state_is_held() {
     use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_MOUSEMOVE};
     let (tx, rx) = channel();
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     std::thread::spawn(move || {
-        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let r = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let info = MonitorInfo { id: MonitorId(2), device: String::new(), bounds: r, work_area: r, dpi: 96, primary: true, key: None, label: None };
         niriwin::shell::frame::set_hosting(true);
@@ -86,8 +87,8 @@ fn a_rescan_without_bars_leaves_an_open_panel_out() {
     use niriwin::shell::monitors::MonitorInfo;
     use windows::Win32::Foundation::RECT;
     let (tx, rx) = channel();
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     std::thread::spawn(move || {
-        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let r = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let info = MonitorInfo { id: MonitorId(3), device: String::new(), bounds: r, work_area: r, dpi: 96, primary: true, key: None, label: None };
         niriwin::shell::bar::configure(&niriwin::model::config::Config::parse("[bar]\nenabled = false\n"));

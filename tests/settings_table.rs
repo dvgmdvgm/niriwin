@@ -45,6 +45,9 @@ fn refused(id: &str, kind: Kind) -> Vec<Value> {
         "shelf.clipboard-size" => out.extend([text("9"), text("101")]),
         // Free text: empty is a value (automatic), so only the wrong type is refused.
         "frame.weather-location" | "frame.avatar" => out = vec![Value::Flag(true), Value::Chosen("metric")],
+        // Empty is a value here too: never by itself, no rule, no tile.
+        "frame.night-light-hours" | "frame.quiet-hours" => out = vec![text("25:00-07:00"), text("dusk"), Value::Flag(true)],
+        "frame.power-programs" | "frame.program-habits" | "frame.quick-tiles" => out = vec![Value::Flag(true)],
         // A list of names: empty is the empty list.
         "frame.tray-pinned" | "frame.tray-hidden" | "frame.tray-order" => out = vec![Value::Flag(true), Value::Chosen("metric")],
         "frame.opacity" => out.extend([text("1.5"), text("-0.1")]),
@@ -88,6 +91,10 @@ fn moved(id: &str, kind: Kind, now: &Val) -> Value {
             Value::Chosen(options.iter().copied().find(|o| *now != Val::Word(o)).unwrap())
         }
         (Kind::Line, _) if id == "bar.widgets" => text("[ { kind = \"clock\", zone = \"left\" } ]"),
+        (Kind::Line, _) if id.ends_with("-hours") => text("22:00-07:30"),
+        (Kind::Line, _) if id == "frame.power-programs" => text("game.exe=performance"),
+        (Kind::Line, _) if id == "frame.program-habits" => text("game.exe=focus+awake"),
+        (Kind::Line, _) if id == "frame.quick-tiles" => text("dnd, wifi"),
         (Kind::Line, _) if id.starts_with("bar.") => text("#0A0B0C"),
         (Kind::Line, _) => text("1/2, full"),
         (_, other) => panic!("{id} holds {other:?}"),

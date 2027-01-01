@@ -111,6 +111,9 @@ fn run(gpu: &Gpu, id: MonitorId, now: &mut f64, ms: f64, mut each: impl FnMut(&[
             let (px, painted) = frame::own_offscreen(&gpu.kit, id, *now).expect("a frame");
             each(&px, &painted);
             both.extend(px);
+        } else if frame::state().settings.skin == Skin::Amber {
+            let (w, h) = { let st = frame::state(); (st.mons[0].w as u32, st.mons[0].h as u32) };
+            both.extend(gpu.kit.offscreen(w, h, |kit| frame::paint_offscreen(kit, id, *now)).expect("a frame"));
         } else {
             both.extend(frame::skin_offscreen(gpu, id, *now).expect("a frame"));
         }
@@ -165,6 +168,185 @@ fn every_act_is_in_reach_in_every_shell() {
         notifs::clear();
     }
     undress();
+}
+
+/// [`dress`] with animations off: what is asked for is there in the next frame.
+fn dress_still(skin: Skin, id: MonitorId) {
+    dress(skin, id, 0);
+    frame::state().settings.anim_scale = 0.0;
+    frame::state().mons[0].drawers.set_anim_scale(0.0);
+}
+
+/// Whether `hits` have a slider of each of these.
+fn slides(hits: &[Hit], volume: bool, brightness: bool) -> bool {
+    let has = |s: Slider, l: panels::Level| hits.iter().any(|h| matches!(h, Hit::Slider(x, _) if *x == s) || matches!(h, Hit::Level(x, _) if *x == l));
+    has(Slider::Volume, panels::Level::Volume) == volume && has(Slider::Brightness, panels::Level::Brightness) == brightness
+}
+
+/// **A skin is how a drawer looks, never what is in it** (ADR 0024): the display of the volume had no brightness
+/// in the five shells with a form of their own, and no way to its schedule.
+#[test]
+fn the_volume_display_has_both_sliders_and_the_schedule_in_every_skin() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    for (n, skin) in SKINS.into_iter().enumerate() {
+        let id = MonitorId(79_300 + n as u64);
+        dress_still(skin, id);
+        let mut now = 1000.0;
+        ask(Kind::Osd, true, now);
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        assert!(slides(&hits(), true, true), "{skin:?}: {:?}", hits());
+        assert!(hits().contains(&Hit::BrightnessSchedule), "{skin:?}: no way to the schedule");
+        assert!(!hits().contains(&Hit::BrightnessAuto), "{skin:?}: the schedule is out unasked");
+        frame::state().mons[0].schedule_open = true;
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        assert!(slides(&hits(), true, true) && hits().contains(&Hit::BrightnessAuto), "{skin:?}: the schedule stands beside the sliders");
+        for i in 0..6 {
+            assert!(hits().iter().any(|h| matches!(h, Hit::Level(panels::Level::Period(k), _) if *k == i)), "{skin:?}: period {i} of the day");
+        }
+        // A notice that comes by itself takes their place.
+        ask(Kind::Osd, false, now);
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        *frame::NOTICE.lock().unwrap() = Some(("bedtime", "Night light on".into()));
+        frame::state().mons[0].drawers.event_osd(now);
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        assert!(slides(&hits(), false, false), "{skin:?}: a notice says one thing");
+        // Asked for after it, the sliders are there again, and the schedule is not.
+        ask(Kind::Osd, false, now);
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        ask(Kind::Osd, true, now);
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        *frame::NOTICE.lock().unwrap() = None;
+        assert!(slides(&hits(), true, true), "{skin:?}: an old notice stands where the sliders were asked for");
+        assert!(!hits().contains(&Hit::BrightnessAuto), "{skin:?}: the schedule came back by itself");
+    }
+    undress();
+}
+
+/// The shells of their own showed one message, the oldest; the rest went unseen.
+#[test]
+fn every_message_is_shown_the_newest_first_and_opens_to_its_whole_text_in_every_skin() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    for (n, skin) in SKINS.into_iter().enumerate() {
+        let id = MonitorId(79_320 + n as u64);
+        dress_still(skin, id);
+        let mut now = frame::now_ms();
+        for who in ["One", "Two", "Three"] {
+            notifs::push_always("Mail".into(), who.into(), "A long letter. ".repeat(12));
+        }
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        let at = |id: u64| frame::state().mons[0].hits.iter().find(|h| h.1 == Hit::Notif(id)).map(|h| h.0);
+        let list = notifs::list();
+        assert_eq!(list.len(), 3, "{skin:?}");
+        let boxes: Vec<Box2> = list.iter().map(|n| at(n.id).unwrap_or_else(|| panic!("{skin:?} does not show {}", n.summary))).collect();
+        assert!(boxes.windows(2).all(|w| w[0].b <= w[1].t + 1.0), "{skin:?}: the newest on top, none over another: {boxes:?}");
+        notifs::toggle_expand(list[1].id);
+        run(&gpu, id, &mut now, 40.0, |_, _| ());
+        let open = at(list[1].id).expect("still there");
+        assert!(open.h() > boxes[1].h() + 30.0, "{skin:?}: a press opens it to its whole text");
+        assert!(at(list[2].id).expect("still there").t >= open.b - 1.0, "{skin:?}: and the next makes room");
+        notifs::clear();
+    }
+    undress();
+}
+
+/// What the settings say of the dashboard - weather, calendar, media and performance - holds under every skin:
+/// a reading that changes changes its picture, on one page of it or another.
+#[test]
+fn the_dashboard_has_the_weather_the_calendar_the_song_and_the_loads_in_every_skin() {
+    use niriwin::shell::sysinfo;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    frame::fix_time(Some(frame::LocalTime { year: 2026, month: 12, day: 25, weekday: 5, hour: 16, minute: 24 }));
+    let sky = |t: f32| sysinfo::FrameData { weather: Some(niriwin::model::weather::Weather { temp_c: t, feels_c: t, condition: "Clear".into(), code: 113, icon: "sunny", humidity: 40, wind_kmh: 5.0, wind_dir: "SW".into(), high_c: t, low_c: t, area: String::new(), sun: None }), ..Default::default() };
+    let mut lacks = Vec::new();
+    for (n, skin) in SKINS.into_iter().enumerate() {
+        let id = MonitorId(79_340 + n as u64);
+        dress_still(skin, id);
+        sysinfo::freeze(sky(3.0));
+        let song = |title: &str| bar_data::Data { media: Some(Some(bar_data::Media { title: title.into(), artist: "Her".into(), position: Some(30.0), length: Some(200.0), ..Default::default() })), ..bar_data::current() };
+        bar_data::freeze(song("One"));
+        let mut now = 1000.0;
+        ask(Kind::Dashboard, true, now);
+        let mut seen = [false; 3];
+        let (mut days, mut plays, mut seeks) = (false, false, false);
+        for tab in 0..4 {
+            {
+                let mut st = frame::state();
+                st.mons[0].tab = tab;
+                st.mons[0].tab_anim.snap(tab as f64);
+            }
+            // The dashboard alone: the bands have a weather and a song of their own.
+            let mut look = || {
+                let px = run(&gpu, id, &mut now, 40.0, |_, _| ());
+                let b = frame::state().mons[0].zones.dashboard;
+                let px = &px[px.len() - (W * H * 4) as usize..];
+                (b.t as i32..b.b as i32).flat_map(|y| px[((y * W + b.l as i32) * 4) as usize..((y * W + b.r as i32) * 4) as usize].to_vec()).collect::<Vec<u8>>()
+            };
+            let first = look();
+            sysinfo::freeze(sky(27.0));
+            let warm = look();
+            seen[0] |= warm != first;
+            bar_data::freeze(song("Another"));
+            let other = look();
+            seen[1] |= other != warm;
+            bar_data::freeze(bar_data::Data { cpu: Some(95.0), ..bar_data::current() });
+            seen[2] |= look() != other;
+            bar_data::freeze(bar_data::Data { cpu: Some(10.0), ..song("One") });
+            sysinfo::freeze(sky(3.0));
+            days |= hits().contains(&Hit::Calendar);
+            seeks |= hits().iter().any(|h| matches!(h, Hit::Level(panels::Level::Track, _)));
+            plays |= hits().iter().any(|h| matches!(h, Hit::MediaPlayPause | Hit::Panel(panels::Ctl::PlayPause)));
+        }
+        for (what, there) in [("the weather", seen[0]), ("the song", seen[1]), ("the loads", seen[2]), ("the calendar", days), ("the song's play button", plays), ("another place in the song", seeks)] {
+            if !there {
+                lacks.push(format!("{skin:?}: {what}"));
+            }
+        }
+    }
+    frame::fix_time(None);
+    sysinfo::freeze(Default::default());
+    undress();
+    assert!(lacks.is_empty(), "the dashboard lacks\n{}", lacks.join("\n"));
+}
+
+/// A form is made for a large screen; on a small or a narrow one it is drawn smaller, not past the sides.
+#[test]
+fn every_form_stands_whole_on_a_small_and_on_a_narrow_screen() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = gpu();
+    let mut off = Vec::new();
+    for (n, skin) in own().enumerate() {
+        for (k, (w, h)) in [(960, 540), (1080, 1920)].into_iter().enumerate() {
+            let id = MonitorId(79_360 + 2 * n as u64 + k as u64);
+            dress_still(skin, id);
+            niriwin::shell::skin::fix_screen(Some(std::sync::Arc::new([0x40, 0x50, 0x60, 0xFF].repeat((w * h) as usize))));
+            {
+                let mut st = frame::state();
+                let mut m = Mon::offscreen(id, w, h, 1.0);
+                m.drawers.apply_shell(&st.settings.shell);
+                m.drawers.set_anim_scale(0.0);
+                st.mons[0] = m;
+            }
+            show(id, 0);
+            let mut now = 1000.0;
+            for kind in [Kind::Dashboard, Kind::Launcher, Kind::Session, Kind::Osd] {
+                ask(kind, true, now);
+                run(&gpu, id, &mut now, 20.0, |_, _| ());
+                frame::state().mons[0].schedule_open = true;
+                run(&gpu, id, &mut now, 40.0, |_, _| ());
+                let st = frame::state();
+                let out = |b: &Box2| b.l < -1.0 || b.t < -1.0 || b.r > w as f32 + 1.0 || b.b > h as f32 + 1.0;
+                off.extend(st.mons[0].hits.iter().filter(|x| out(&x.0)).map(|x| format!("{skin:?} {w}x{h} {kind:?}: {:?} at {:?}", x.1, x.0)));
+                drop(st);
+                ask(kind, false, now);
+                run(&gpu, id, &mut now, 20.0, |_, _| ());
+            }
+        }
+    }
+    undress();
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }
 
 /// Only what a frame says it painted is cleared and presented: a pixel outside would stay on the screen.

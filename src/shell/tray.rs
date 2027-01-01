@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -60,14 +60,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GetCursorPos, GetSystemMetrics,
-    LoadIconW, LoadImageW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, HICON,
-    IDI_APPLICATION, IMAGE_ICON, LR_SHARED, SM_CXSMICON, SM_CYSMICON, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    FindWindowW, GetSystemMetrics, LoadIconW, LoadImageW, RegisterWindowMessageW, HICON,
+    IDI_APPLICATION, IMAGE_ICON, LR_SHARED, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
     WM_APP, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 use crate::model::intents::Diagnostic;
+use crate::model::menu::{Face, Menu};
 use crate::shell::{bar, config_ui, lifecycle, log, pump, single_instance};
 
 /// The icon's callback message. `WM_APP` itself is the keyboard thread's doorbell
@@ -75,14 +74,6 @@ use crate::shell::{bar, config_ui, lifecycle, log, pump, single_instance};
 const WM_TRAY: u32 = WM_APP + 1;
 
 const ICON_ID: u32 = 1;
-
-const ID_AUTOSTART: usize = 1;
-const ID_RESTART: usize = 2;
-const ID_EXIT: usize = 3;
-const ID_OPEN_LOG: usize = 4;
-const ID_DUMP_REFUSALS: usize = 5;
-const ID_SETTINGS: usize = 6;
-const ID_SUPPORT: usize = 7;
 
 /// Where the tray's "Support NiriWin" item sends people.
 pub const SUPPORT_URL: &str = "https://paypal.me/codedagoth";
@@ -218,66 +209,54 @@ pub fn on_message(hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> Option<LRESULT
         return Some(LRESULT(0));
     }
     if event == WM_RBUTTONUP || event == WM_LBUTTONUP {
-        menu(hwnd);
+        show_menu();
     }
     Some(LRESULT(0))
 }
 
-fn menu(hwnd: HWND) {
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return;
-    };
-    let check = if autostart_enabled() {
-        MF_CHECKED
-    } else {
-        MF_UNCHECKED
-    };
-    unsafe {
-        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING | check, ID_AUTOSTART, w!("Start with Windows"));
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_RESTART,
-            w!("Restart with administrator rights"),
-        );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_LOG, w!("Open log"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_DUMP_REFUSALS, w!("Dump refusals"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, ID_SUPPORT, w!("Support NiriWin ♥"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
-    }
+/// What the icon's menu asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Settings,
+    Autostart,
+    Restart,
+    Wear(crate::model::skin::Skin),
+    OpenLog,
+    DumpRefusals,
+    Support,
+    Exit,
+}
 
-    let mut p = POINT::default();
-    let chosen = unsafe {
-        let _ = GetCursorPos(&mut p);
-        // The documented dance: without the foreground first, the menu never receives
-        // its dismissal and hangs around after the user clicks elsewhere.
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            p.x,
-            p.y,
-            None,
-            hwnd,
-            None,
-        );
-        let _ = DestroyMenu(menu);
-        cmd.0 as usize
-    };
+/// The icon's menu, as it is now.
+pub fn menu(autostart: bool) -> Menu<Item> {
+    Menu::new(Face::Icon("grid_view"), "NiriWin", concat!("Version ", env!("CARGO_PKG_VERSION")))
+        .act("settings", "Settings", Item::Settings)
+        .more("palette", "Skin", crate::shell::bar_panel::skin().title(), crate::shell::task_menu::skins(Item::Wear))
+        .rule()
+        .switch("rocket_launch", "Start with Windows", autostart, Item::Autostart)
+        .act("shield", "Restart with administrator rights", Item::Restart)
+        .rule()
+        .act("description", "Open log", Item::OpenLog)
+        .act("download", "Dump refusals", Item::DumpRefusals)
+        .rule()
+        .act("favorite", "Support NiriWin", Item::Support)
+        .alarm("power_settings_new", "Exit", Item::Exit)
+}
 
+fn show_menu() {
+    crate::shell::menu::open(crate::shell::menu::Ask::here(0), || Some(menu(autostart_enabled())), |i, _| choose(i));
+}
+
+fn choose(chosen: Item) {
     let mut log = log::Log::open(&log::data_dir(), "manager");
     match chosen {
         // The one item that opens a window of ours. The window lives on its own UI thread
         // (`configurator-port/03`); the first click starts it, every later one brings the
         // same window forward.
-        ID_SETTINGS => {
+        Item::Settings => {
             log.line(&format!("tray: settings ok={}", config_ui::open()));
         }
-        ID_AUTOSTART => {
+        Item::Autostart => {
             let want = !autostart_enabled();
             let ok = set_autostart(want);
             log.line(&format!(
@@ -288,22 +267,23 @@ fn menu(hwnd: HWND) {
         }
         // The window procedure cannot reach the model; the pump picks this up on its
         // next tick, at most 400 ms away.
-        ID_RESTART => {
+        Item::Restart => {
             log.line("tray: restart with administrator rights requested");
             RESTART.store(true, Ordering::SeqCst);
         }
-        ID_OPEN_LOG => {
+        Item::Wear(k) => crate::shell::frame::choose_skin(k),
+        Item::OpenLog => {
             let path = log::data_dir().join(log::FILE);
             log.line(&format!("tray: open log ok={}", open_with_shell(&path)));
         }
         // The seam is not touched: the tray still cannot reach the model, it only drops
         // the sentinel on the floor. The pump dumps within a second and opens the result.
-        ID_DUMP_REFUSALS => {
+        Item::DumpRefusals => {
             let ok = std::fs::write(log::data_dir().join(pump::DUMP_SENTINEL), "").is_ok();
             log.line(&format!("tray: refusal dump requested ok={ok}"));
         }
         // Not `open_with_shell`: its Notepad fallback makes no sense for a URL.
-        ID_SUPPORT => {
+        Item::Support => {
             let url = wide(OsStr::new(SUPPORT_URL));
             let r = unsafe {
                 ShellExecuteW(
@@ -317,7 +297,7 @@ fn menu(hwnd: HWND) {
             };
             log.line(&format!("tray: support link ok={}", r.0 as usize > 32));
         }
-        ID_EXIT => {
+        Item::Exit => {
             remove_icon();
             lifecycle::clean_exit("tray");
             // Never `PostQuitMessage`: `WM_QUIT` is the lowest-priority message there
@@ -325,7 +305,6 @@ fn menu(hwnd: HWND) {
             // everything the cascade just brought back (ticket 26).
             std::process::exit(0);
         }
-        _ => {}
     }
 }
 
@@ -584,6 +563,7 @@ pub fn service(log: &mut log::Log) {
     // to come off here too, or the successor docks a second bar over the first one's
     // reservation and the work area shrinks twice (ticket 28).
     bar::deregister();
+    crate::shell::automation::release();
     // **No cascade.** The windows stay parked exactly as they are and become the
     // successor's business; unparking them here would scatter the strip we just
     // handed over (issue 11 §6). The watchdog will find the successor's mutex and

@@ -403,16 +403,19 @@ pub enum Kind {
     Overview,
     /// The Frame shell's picture (ADR 0009).
     Frame,
+    /// The one menu window (ADR 0026).
+    Menu,
 }
 
 impl Kind {
-    const ALL: [Kind; 6] = [
+    const ALL: [Kind; 7] = [
         Kind::Curtain,
         Kind::Ring,
         Kind::Bar,
         Kind::TabStrip,
         Kind::Overview,
         Kind::Frame,
+        Kind::Menu,
     ];
 
     const fn name(self) -> &'static str {
@@ -423,13 +426,15 @@ impl Kind {
             Kind::TabStrip => "tab-strip",
             Kind::Overview => "overview",
             Kind::Frame => "frame",
+            Kind::Menu => "menu",
         }
     }
 }
 
 /// Presents, and presents that happened more than a second after the last event, one
 /// pair per [`Kind`] in `Kind::ALL` order.
-static PRESENTS: [AtomicU64; 6] = [
+static PRESENTS: [AtomicU64; 7] = [
+    AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
@@ -437,7 +442,8 @@ static PRESENTS: [AtomicU64; 6] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
 ];
-static LATE: [AtomicU64; 6] = [
+static LATE: [AtomicU64; 7] = [
+    AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),

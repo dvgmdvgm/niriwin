@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "niriwin"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "i-slint-backend-testing",
  "i-slint-core",
@@ -2636,6 +2636,7 @@ dependencies = [
  "slint-build",
  "toml_edit",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-numerics",
 ]

@@ -37,7 +37,7 @@ pub struct Gpu {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WifiNetwork {
     pub ssid: String,
-    /// Signal quality, 0-100.
+    /// Signal quality, 0-100; 0 where Windows does not say.
     pub signal: u8,
     pub secured: bool,
     pub connected: bool,
@@ -49,6 +49,7 @@ pub struct WifiNetwork {
 pub struct BtDevice {
     pub name: String,
     pub connected: bool,
+    pub address: u64,
 }
 
 /// The account picture, decoded to premultiplied BGRA.
@@ -90,8 +91,17 @@ pub struct FrameData {
     pub wifi: Option<Option<bool>>,
     pub ssid: Option<Option<String>>,
     pub networks: Option<Vec<WifiNetwork>>,
+    /// Location is off, and Windows tells no program what is in range: `networks` are the saved ones.
+    pub wifi_hidden: bool,
+    /// The network being joined.
+    pub wifi_busy: Option<String>,
     pub bluetooth: Option<Option<bool>>,
     pub bt_devices: Option<Vec<BtDevice>>,
+    /// In range and not paired; read while the Bluetooth page is open ([`crate::shell::bluetooth`]).
+    pub bt_found: Vec<crate::shell::bluetooth::Found>,
+    /// The device being paired or connected, and the number it wants seen.
+    pub bt_busy: Option<String>,
+    pub bt_asks: Option<crate::shell::bluetooth::Ask>,
     /// When keep awake was switched on; `None` while it is off.
     pub keep_awake: Option<Instant>,
 }
@@ -152,7 +162,7 @@ fn wanted(g: Group) -> bool {
 }
 
 /// Writes into the readings and wakes the drawers when a value changed.
-fn update(f: impl FnOnce(&mut FrameData)) {
+pub(crate) fn update(f: impl FnOnce(&mut FrameData)) {
     let changed = {
         let mut d = lock(&DATA);
         let before = d.clone().unwrap_or_default();
@@ -187,20 +197,100 @@ pub fn set_power_mode(m: PowerMode) {
     });
 }
 
-/// Joins a visible network that has a saved profile; does nothing for one without.
+/// Joins a network that has a saved profile, and says so if it does not let us in.
 pub fn wifi_connect(ssid: &str) {
     let ssid = ssid.to_string();
-    command(Group::Wifi, move || {
+    update(|d| d.wifi_busy = Some(ssid.clone()));
+    let _ = std::thread::Builder::new().name("wifi-connect".into()).spawn(move || {
+        if !joins(&ssid) {
+            crate::shell::frame::tell("wifi", &format!("Could not join {ssid}"), "It may be out of range.");
+        }
+        joined(&ssid);
+    });
+}
+
+/// Windows is told to join by the profile of `ssid`. Whether we are on it in fifteen seconds.
+fn joins(ssid: &str) -> bool {
+    use windows::Win32::NetworkManagement::WiFi::{dot11_BSS_type_infrastructure, wlan_connection_mode_profile, WlanConnect, WLAN_CONNECTION_PARAMETERS};
+    let asked = s::wlan(|h, iface| unsafe {
+        let seen = available(h, iface).unwrap_or_default().into_iter().find(|n| ssid_of(n) == ssid && n.dwFlags & 2 != 0);
+        let (name, kind) = match &seen {
+            Some(n) => (wide(&n.strProfileName), n.dot11BssType),
+            // Not in sight, or nothing is: the profile of that name.
+            None => (saved(h, iface).into_iter().find(|n| n == ssid)?, dot11_BSS_type_infrastructure),
+        };
+        let name = windows::core::HSTRING::from(name);
+        let p = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: kind, ..Default::default() };
+        (WlanConnect(h, iface, &p, None) == 0).then_some(())
+    });
+    asked.is_some()
+        && (0..15).any(|_| {
+            std::thread::sleep(Duration::from_secs(1));
+            s::network_name().flatten().as_deref() == Some(ssid)
+        })
+}
+
+/// A try to join `ssid` is over: this thread's session is closed, and everything is read anew.
+fn joined(ssid: &str) {
+    update(|d| {
+        d.wifi_busy.take_if(|b| b == ssid);
+    });
+    s::wlan_done();
+    poke();
+    crate::shell::bar_data::want_refresh();
+}
+
+/// Leaves the network we are on.
+pub fn wifi_leave() {
+    command(Group::Wifi, || {
         let _ = s::wlan(|h, iface| unsafe {
-            use windows::Win32::NetworkManagement::WiFi::{wlan_connection_mode_profile, WlanConnect, WLAN_CONNECTION_PARAMETERS};
-            let Some(n) = available(h, iface).into_iter().flatten().find(|n| ssid_of(n) == ssid && n.dwFlags & 2 != 0) else { return Some(()) };
-            let p = WLAN_CONNECTION_PARAMETERS {
-                wlanConnectionMode: wlan_connection_mode_profile,
-                strProfile: PCWSTR(n.strProfileName.as_ptr()),
-                dot11BssType: n.dot11BssType,
-                ..Default::default()
-            };
-            (WlanConnect(h, iface, &p, None) == 0).then_some(())
+            windows::Win32::NetworkManagement::WiFi::WlanDisconnect(h, iface, None);
+            None::<()>
+        });
+    });
+}
+
+/// **Joins a network for the first time**: Windows is given its profile with `key` (empty: an open one), and
+/// keeps it if the network lets us in. One that does not is forgotten again, so the password can be asked for
+/// anew.
+pub fn wifi_join(ssid: &str, key: &str) {
+    use crate::model::wifi::{profile, Security};
+    let (ssid, key) = (ssid.to_string(), key.to_string());
+    update(|d| d.wifi_busy = Some(ssid.clone()));
+    let _ = std::thread::Builder::new().name("wifi-join".into()).spawn(move || {
+        use windows::Win32::NetworkManagement::WiFi::{WlanDeleteProfile, WlanSetProfile};
+        let name = windows::core::HSTRING::from(ssid.as_str());
+        let kept = s::wlan(|h, iface| unsafe {
+            let n = available(h, iface).ok()?.into_iter().find(|n| ssid_of(n) == ssid)?;
+            let xml = windows::core::HSTRING::from(profile(&ssid, &key, Security { auth: n.dot11DefaultAuthAlgorithm.0, cipher: n.dot11DefaultCipherAlgorithm.0 }));
+            let mut reason = 0u32;
+            (WlanSetProfile(h, iface, 0, PCWSTR(xml.as_ptr()), None, true, None, &mut reason) == 0).then_some(())
+        });
+        drop(key);
+        if kept.is_none() || !joins(&ssid) {
+            if kept.is_some() {
+                let _ = s::wlan(|h, iface| unsafe {
+                    WlanDeleteProfile(h, iface, PCWSTR(name.as_ptr()), None);
+                    None::<()>
+                });
+            }
+            crate::shell::frame::tell("wifi", &format!("Could not join {ssid}"), "Check the password.");
+        }
+        joined(&ssid);
+    });
+}
+
+/// **Connects a paired device, or lets it go**: a headset or a speaker by its own driver, as Windows' sound
+/// panel does. What makes no sound connects itself when it is used: Windows' settings say more.
+pub fn bt_connect(d: &BtDevice, on: bool) {
+    let d = d.clone();
+    update(|f| f.bt_busy = Some(d.name.clone()));
+    command(Group::Bluetooth, move || {
+        if !crate::shell::mixer::bluetooth_audio(d.address, on) {
+            crate::shell::sources::open("ms-settings:bluetooth");
+        }
+        update(|f| {
+            f.bt_busy.take_if(|b| *b == d.name);
         });
     });
 }
@@ -278,7 +368,10 @@ fn send(job: Job) {
     let _ = lock(tx).send(job);
 }
 
-fn command(g: Group, f: impl FnOnce() + Send + 'static) {
+pub(crate) fn command(g: Group, f: impl FnOnce() + Send + 'static) {
+    if bar_data::frozen() {
+        return;
+    }
     send(Job::Command(g, Box::new(f)));
 }
 
@@ -405,15 +498,15 @@ fn collect(rx: Receiver<Job>) {
                 }
                 Group::Wifi => w.run(
                     || {
-                        let r = (s::radio(true), s::network_name(), networks());
-                        update(|d| (d.wifi, d.ssid, d.networks) = r);
+                        let (wifi, ssid, (nets, hidden)) = (s::radio(true), s::network_name(), networks());
+                        update(|d| (d.wifi, d.ssid, d.networks, d.wifi_hidden) = (wifi, ssid, nets, hidden));
                     },
                     |d| (d.wifi, d.ssid, d.networks) = (None, None, None),
                 ),
                 Group::Bluetooth => w.run(
                     || {
-                        let r = (s::radio(false), bt_devices());
-                        update(|d| (d.bluetooth, d.bt_devices) = r);
+                        let (on, devices, seen) = (s::radio(false), bt_devices(), crate::shell::bluetooth::seen());
+                        update(|d| (d.bluetooth, d.bt_devices) = (on, devices.map(|v| crate::shell::bluetooth::with_low_energy(v, &seen))));
                     },
                     |d| (d.bluetooth, d.bt_devices) = (None, None),
                 ),
@@ -429,6 +522,7 @@ pub fn read_all_now() -> FrameData {
     let _ = (cpu(), sensors());
     std::thread::sleep(Duration::from_secs(1));
     let (gpu, cpu_temp) = sensors();
+    let (networks, wifi_hidden) = networks();
     FrameData {
         gpu,
         cpu: cpu(),
@@ -444,10 +538,12 @@ pub fn read_all_now() -> FrameData {
         battery: s::battery(),
         wifi: s::radio(true),
         ssid: s::network_name(),
-        networks: networks(),
+        networks,
+        wifi_hidden,
         bluetooth: s::radio(false),
         bt_devices: bt_devices(),
         keep_awake: current().keep_awake,
+        ..Default::default()
     }
 }
 
@@ -550,6 +646,11 @@ fn storage() -> Option<(f32, f32)> {
 
 fn uptime() -> Option<String> {
     Some(weather::uptime(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000))
+}
+
+/// The power mode as it is this moment, 0 saver to 2 performance.
+pub fn power_mode_now() -> Option<u8> {
+    power_mode().map(|m| m as u8)
 }
 
 fn power_mode() -> Option<PowerMode> {
@@ -875,19 +976,47 @@ fn https_get(host: &str, path: &str) -> Option<Vec<u8>> {
 
 // --------------------------------------------------------------------------- Wi-Fi, BT
 
-/// `None` when WLAN refuses (on Windows 11 24H2 and later, when location access is off for
-/// desktop apps).
-unsafe fn available(h: HANDLE, iface: &GUID) -> Option<Vec<windows::Win32::NetworkManagement::WiFi::WLAN_AVAILABLE_NETWORK>> {
+/// The networks in range, or why WLAN does not say ([`DENIED`]: location is off, on Windows 11 24H2 and later).
+unsafe fn available(h: HANDLE, iface: &GUID) -> Result<Vec<windows::Win32::NetworkManagement::WiFi::WLAN_AVAILABLE_NETWORK>, u32> {
     use windows::Win32::NetworkManagement::WiFi::*;
     unsafe {
         let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
-        if WlanGetAvailableNetworkList(h, iface, 0, None, &mut list) != 0 || list.is_null() {
-            return None;
+        let why = WlanGetAvailableNetworkList(h, iface, 0, None, &mut list);
+        if why != 0 || list.is_null() {
+            return Err(why);
         }
         let out = std::slice::from_raw_parts((*list).Network.as_ptr(), (*list).dwNumberOfItems as usize).to_vec();
         WlanFreeMemory(list as *const _);
-        Some(out)
+        Ok(out)
     }
+}
+
+/// `ERROR_ACCESS_DENIED`.
+const DENIED: u32 = 5;
+
+fn wide(s: &[u16]) -> String {
+    String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
+}
+
+/// The names of the saved profiles, which Windows tells whatever location is set to.
+unsafe fn saved(h: HANDLE, iface: &GUID) -> Vec<String> {
+    use windows::Win32::NetworkManagement::WiFi::*;
+    unsafe {
+        let mut list: *mut WLAN_PROFILE_INFO_LIST = std::ptr::null_mut();
+        if WlanGetProfileList(h, iface, None, &mut list) != 0 || list.is_null() {
+            return Vec::new();
+        }
+        let out = std::slice::from_raw_parts((*list).ProfileInfo.as_ptr(), (*list).dwNumberOfItems as usize).iter().map(|p| wide(&p.strProfileName)).collect();
+        WlanFreeMemory(list as *const _);
+        out
+    }
+}
+
+/// The saved networks as rows, the one we are on first and there even without a profile.
+pub fn saved_rows(saved: Vec<String>, on: Option<(String, u8)>) -> Vec<WifiNetwork> {
+    let row = |ssid: String, signal, connected| WifiNetwork { ssid, signal, secured: false, connected, has_profile: true };
+    let rest: Vec<_> = saved.into_iter().filter(|s| on.as_ref().is_none_or(|o| o.0 != *s)).map(|s| row(s, 0, false)).collect();
+    on.into_iter().map(|(s, signal)| row(s, signal, true)).chain(rest).collect()
 }
 
 fn ssid_of(n: &windows::Win32::NetworkManagement::WiFi::WLAN_AVAILABLE_NETWORK) -> String {
@@ -896,14 +1025,22 @@ fn ssid_of(n: &windows::Win32::NetworkManagement::WiFi::WLAN_AVAILABLE_NETWORK) 
 }
 
 /// The networks in range, one row per name (a saved profile and the open network of the
-/// same name merge), the connected one first, then by signal. Empty with no Wi-Fi.
-fn networks() -> Option<Vec<WifiNetwork>> {
+/// same name merge), the connected one first, then by signal. Empty with no Wi-Fi. Where Windows keeps
+/// them to itself: the saved ones, and `true`.
+fn networks() -> (Option<Vec<WifiNetwork>>, bool) {
     let mut out: Vec<WifiNetwork> = Vec::new();
-    let mut refused = false;
+    let (mut refused, mut hidden, mut known) = (false, false, Vec::new());
     s::wlan(|h, iface| {
-        let Some(list) = (unsafe { available(h, iface) }) else {
-            refused = true;
-            return None::<()>;
+        let list = match unsafe { available(h, iface) } {
+            Ok(l) => l,
+            Err(why) => {
+                refused = true;
+                if why == DENIED {
+                    hidden = true;
+                    known.extend(unsafe { saved(h, iface) });
+                }
+                return None::<()>;
+            }
         };
         for n in list {
             let ssid = ssid_of(&n);
@@ -929,11 +1066,14 @@ fn networks() -> Option<Vec<WifiNetwork>> {
         }
         None::<()>
     });
+    if hidden {
+        return (Some(saved_rows(known, s::connected_wifi())), true);
+    }
     if refused && out.is_empty() {
-        return None;
+        return (None, false);
     }
     out.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.signal.cmp(&a.signal)));
-    Some(out)
+    (Some(out), false)
 }
 
 /// Paired (remembered) and connected devices, by name. Empty with no Bluetooth.
@@ -952,7 +1092,7 @@ fn bt_devices() -> Option<Vec<BtDevice>> {
         let Ok(find) = BluetoothFindFirstDevice(&params, &mut info) else { return Some(out) };
         loop {
             let n = info.szName.iter().position(|c| *c == 0).unwrap_or(info.szName.len());
-            out.push(BtDevice { name: String::from_utf16_lossy(&info.szName[..n]), connected: info.fConnected.as_bool() });
+            out.push(BtDevice { name: String::from_utf16_lossy(&info.szName[..n]), connected: info.fConnected.as_bool(), address: info.Address.Anonymous.ullLong });
             info = BLUETOOTH_DEVICE_INFO { dwSize: info.dwSize, ..Default::default() };
             if BluetoothFindNextDevice(find, &mut info).is_err() {
                 break;

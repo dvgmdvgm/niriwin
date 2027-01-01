@@ -45,6 +45,10 @@ impl Ctx<'_> {
     pub fn hovered(&self, h: &Hit) -> bool {
         self.hover.as_ref() == Some(h)
     }
+    /// The accent where it is written with: on a ground as pale as itself it is taken toward the ink.
+    pub fn accent_ink(&self) -> u32 {
+        crate::model::skin::readable(self.c.primary, self.c.surface, self.c.on_surface, 3.0)
+    }
     /// caelestia's hover state layer: onSurface at 8 %.
     pub fn state_layer(&self, b: Box2, radius: f32, h: &Hit) {
         if self.hovered(h) {
@@ -207,6 +211,9 @@ pub fn hosted_drawer(kit: &Kit, st: &mut State, idx: usize, band: f32, now: f64)
     placed.extend(notif_placed(m, &sizes, &hole));
     placed.retain(|p| p.shown > 0.001 && !skin.forms(p.kind));
     placed.iter_mut().for_each(stand);
+    if let Some(p) = m.widget.as_ref().and_then(|w| placed.iter().find(|p| p.kind == w.kind)) {
+        m.zones.widget = p.rest;
+    }
     // The preset's drawer: an 8 px fillet and corner, as the canvas draws it; the shell's corners
     // where two edges meet are `[shell] rounding`.
     let r = 8.0 * s;
@@ -362,7 +369,7 @@ fn fused_corners(kit: &Kit, hole: &Box2, screen: &Box2, radii: &[f32; 4], c: &cr
 }
 
 /// The roles the drawers' painters read, set to the preset's colours (Amber).
-fn amber_scheme(base: Scheme, c: &crate::model::bar_style::Colours) -> Scheme {
+pub fn amber_scheme(base: Scheme, c: &crate::model::bar_style::Colours) -> Scheme {
     // The roles Amber leaves to the base table are the skin's own on a skin.
     let glass = crate::shell::skin::drawing().is_some_and(|(k, _)| k == crate::model::skin::Skin::Glass);
     let base = match crate::shell::skin::drawing() {

@@ -14,7 +14,7 @@ use niriwin::model::intents::Motion;
 use niriwin::model::shell_config::Side;
 use niriwin::shell::bar_data::{self, Battery, Data, Media};
 use niriwin::shell::frame::{self, panels, Hit, Mon};
-use niriwin::shell::{bar, gpu::Gpu};
+use niriwin::shell::{bar, bar_panel, gpu::Gpu};
 
 use crate::PROGRAM as ONE;
 
@@ -66,6 +66,58 @@ fn each_panel_has_the_controls_of_the_accepted_canvas() {
             assert!(have.iter().any(|h| h == c), "{kind:?}: no control named {c:?} in {have:?}");
         }
     }
+}
+
+/// What a media panel works: every place the track has a line is one to press, the player's own volume beside
+/// everyone's; and with Windows' media service off it says so and offers the way out.
+#[test]
+fn the_media_panel_seeks_sets_the_volume_and_says_why_it_cannot() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let voice = |exe: &str| niriwin::shell::mixer::Voice { exe: exe.into(), level: 40, muted: false, sounding: true, sent: None };
+    let playing = Data { player: Some("C:\\b\\zen.exe".into()), voices: vec![voice("C:\\a\\game.exe"), voice("C:\\b\\zen.exe")], ..data() };
+    bar_data::freeze(playing.clone());
+    let media = names(Kind::Media);
+    for c in ["Position", "Volume", "Mute", "Program volume"] {
+        assert_eq!(media.iter().filter(|n| *n == c).count(), 1, "{c}: {media:?}");
+    }
+    assert!(names(Kind::QuickSettings).contains(&"Position".to_string()), "the card in quick settings too");
+    let off = "Turn it on (Windows asks first)".to_string();
+    assert!(!media.contains(&off));
+    bar_data::freeze(Data { no_sessions: true, ..playing });
+    assert!(names(Kind::Media).contains(&off) && names(Kind::QuickSettings).contains(&off));
+    bar_data::freeze(data());
+}
+
+/// The owner's machine, 2027-01-01: location off by policy, no device paired. The page said "No networks in
+/// range" with Wi-Fi on, and there was nothing to press for a device.
+#[test]
+fn the_wifi_and_bluetooth_pages_have_something_to_do_with_location_off_and_nothing_paired() {
+    use niriwin::shell::bluetooth::{Ask, Found};
+    use niriwin::shell::frame::panels::Page;
+    use niriwin::shell::sysinfo::{self, saved_rows, FrameData};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    bar_data::freeze(Data { bluetooth: Some(Some(true)), ..data() });
+    let quick = || panels::plan(Kind::QuickSettings, "").texts();
+    let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
+    bar_panel::turn_to(Page::Wifi);
+    sysinfo::freeze(FrameData { wifi_hidden: true, networks: Some(saved_rows(vec!["Office".into(), "Home".into()], Some(("Home".into(), 80)))), ..Default::default() });
+    let t = quick();
+    assert!(!has(&t, "No networks in range"), "{t:?}");
+    for s in ["Home", "Connected", "Office", "Saved", "All networks", "Turn on location"] {
+        assert!(has(&t, s), "{s}: {t:?}");
+    }
+    assert_eq!(t.iter().filter(|x| *x == "Home").count(), 1, "the one we are on is listed once");
+    bar_panel::turn_to(Page::Bluetooth);
+    let found = vec![Found { id: "a".into(), name: "Headset".into() }];
+    sysinfo::freeze(FrameData { bt_found: found.clone(), ..Default::default() });
+    let t = quick();
+    assert!(has(&t, "Headset") && has(&t, "Pair"), "{t:?}");
+    sysinfo::freeze(FrameData { bt_found: found, bt_busy: Some("Headset".into()), bt_asks: Some(Ask { name: "Headset".into(), pin: "123456".into(), confirm: true }), ..Default::default() });
+    let t = quick();
+    assert!(has(&t, "Does Headset show 123456?") && has(&t, "It does") && !has(&t, "Pair"), "{t:?}");
+    bar_panel::turn_to(Page::None);
+    sysinfo::freeze(Default::default());
+    bar_data::freeze(data());
 }
 
 #[test]

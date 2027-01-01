@@ -385,6 +385,9 @@ const fn opt(kind: Kind, key: &'static str, label: &'static str, note: &'static 
     Opt { kind, key, label, note, ask, default }
 }
 
+/// Where a tool of a task stands.
+const TOOL: &[&str] = crate::model::tasks::Where::WORDS;
+
 pub const OPTIONS: &[Opt] = &[
     opt(Kind::Workspaces, "names", "Names", "On which workspaces the name stands beside the number.", Ask::Choice(&WHERE), "all"),
     opt(Kind::Workspaces, "icons", "Program icons", "On which workspaces the icons of their programs stand.", Ask::Choice(&WHERE), "all"),
@@ -399,12 +402,34 @@ pub const OPTIONS: &[Opt] = &[
     opt(Kind::Logo, "text", "Name", "The word Programs beside the icon.", Ask::Switch, "false"),
     opt(Kind::Dashboard, "text", "Name", "The word Dashboard beside the icon.", Ask::Switch, "false"),
     opt(Kind::Tray, "tray-mode", "Tray icons", "Which icons this tray shows.", Ask::Choice(&crate::model::tray_place::MODES), "all"),
-    opt(Kind::Tasks, "label", "Label", "The program's icon alone, or the window's title with it.", Ask::Choice(&crate::model::tasks::Label::WORDS), "icon"),
-    opt(Kind::Tasks, "group", "One task per", "The windows of a program together, or each by itself.", Ask::Choice(&crate::model::tasks::Group::WORDS), "program"),
-    opt(Kind::Tasks, "scope", "Windows of", "This workspace, this monitor, or all of them.", Ask::Choice(&crate::model::tasks::Scope::WORDS), "monitor"),
+    opt(Kind::Tasks, "label", "Label", "The program's icon alone, or the window's title with it.", Ask::Choice(crate::model::tasks::Label::WORDS), "icon"),
+    opt(Kind::Tasks, "group", "One task per", "The windows of a program together, or each by itself.", Ask::Choice(crate::model::tasks::Group::WORDS), "program"),
+    opt(Kind::Tasks, "scope", "Windows of", "This workspace, this monitor, or all of them.", Ask::Choice(crate::model::tasks::Scope::WORDS), "monitor"),
     opt(Kind::Tasks, "count", "Count", "How many windows a task holds.", Ask::Switch, "true"),
-    opt(Kind::Tasks, "progress", "Progress", "A bar at the foot or a ring round the icon.", Ask::Choice(&crate::model::tasks::ProgressStyle::WORDS), "bar"),
+    opt(Kind::Tasks, "progress", "Progress", "A bar at the foot or a ring round the icon.", Ask::Choice(crate::model::tasks::ProgressStyle::WORDS), "bar"),
     opt(Kind::Tasks, "item-width", "Task width", "How wide a task with a title is.", Ask::Number(60, 400, "px"), "160"),
+    opt(Kind::Tasks, "style", "Style", "Tiles, Windows' pill under the icon, a dock's icons over dots, or a line along the foot.", Ask::Choice(crate::model::tasks::Style::WORDS), "tile"),
+    opt(Kind::Tasks, "icon-size", "Icon size", "The side of an icon; no larger than the band holds.", Ask::Number(12, 48, "px"), "17"),
+    opt(Kind::Tasks, "spacing", "Spacing", "What is added between two tasks.", Ask::Number(0, 24, "px"), "0"),
+    opt(Kind::Tasks, "zoom", "Grow under the pointer", "How large the icon under the pointer grows, its neighbours a little.", Ask::Number(100, 200, "%"), "100"),
+    opt(Kind::Tasks, "lively", "Motion", "Tasks come, go and light up in motion.", Ask::Switch, "true"),
+    opt(Kind::Tasks, "attention", "Asks for you", "How a program that wants you says so.", Ask::Choice(crate::model::tasks::Attention::WORDS), "glow"),
+    opt(Kind::Tasks, "minimized", "Minimized", "A minimized window's task: dimmed, small, or not there.", Ask::Choice(crate::model::tasks::Minimized::WORDS), "veil"),
+    opt(Kind::Tasks, "sound", "Sound mark", "A mark on a program that is making a sound.", Ask::Switch, "true"),
+    opt(Kind::Tasks, "preview", "Window previews", "What a resting pointer shows: the windows of every task live, of programs with several, nothing, or the program's tools alone.", Ask::Choice(crate::model::tasks::Preview::WORDS), "all"),
+    opt(Kind::Tasks, "on-right", "Right click", "Its menu, or at once: close it, minimize it, mute the program. With Shift it is always the menu.", Ask::Choice(crate::model::tasks::OnRight::WORDS), "menu"),
+    opt(Kind::Tasks, "on-active", "Click on the active one", "Minimize it, go to its next window, or leave it.", Ask::Choice(crate::model::tasks::OnActive::WORDS), "minimize"),
+    opt(Kind::Tasks, "on-group", "Click on several windows", "The last one used, each in turn, or their previews to choose from.", Ask::Choice(crate::model::tasks::OnGroup::WORDS), "last"),
+    opt(Kind::Tasks, "on-middle", "Middle click", "A new window, close it, or minimize it.", Ask::Choice(crate::model::tasks::OnMiddle::WORDS), "new"),
+    opt(Kind::Tasks, "on-wheel", "Wheel", "Its windows in turn, how loud the program is, or nothing.", Ask::Choice(crate::model::tasks::OnWheel::WORDS), "cycle"),
+    opt(Kind::Tasks, "tool-volume", "Volume", "The program's own slider: under a resting pointer, in the menu, in both.", Ask::Choice(TOOL), "both"),
+    opt(Kind::Tasks, "tool-quiet", "Do not disturb", "No flashing on its task and no messages from its tray icon.", Ask::Choice(TOOL), "both"),
+    opt(Kind::Tasks, "tool-hush", "Mute in the background", "The program is heard only while it is in front.", Ask::Choice(TOOL), "both"),
+    opt(Kind::Tasks, "tool-focus", "Quiet the rest", "Windows' Do not disturb is on while the program is in front.", Ask::Choice(TOOL), "menu"),
+    opt(Kind::Tasks, "tool-awake", "Keep the screen on", "The screen does not go dark while the program runs.", Ask::Choice(TOOL), "menu"),
+    opt(Kind::Tasks, "tool-eco", "Save power", "The program keeps off the fast cores while it is not in front.", Ask::Choice(TOOL), "menu"),
+    opt(Kind::Tasks, "tool-output", "Sound goes to", "An output of the program's own.", Ask::Choice(&["menu", "none"]), "menu"),
+    opt(Kind::Tasks, "tool-power", "Power mode", "The mode the machine is in while the program runs.", Ask::Choice(&["menu", "none"]), "menu"),
 ];
 
 /// The options `kind` has, in the inspector's order.
@@ -595,7 +620,25 @@ impl Widget {
     }
     /// A Tasks widget's settings; its `label` is `icon` (empty) or `icon-title`.
     pub fn task_settings(&self) -> crate::model::tasks::Settings {
-        crate::model::tasks::Settings {
+        use crate::model::tasks as t;
+        let word = |k: &str| self.set.get(k).map_or("", String::as_str);
+        let number = |k: &str, unset: u32| word(k).parse().unwrap_or(unset);
+        t::Settings {
+            style: t::Style::parse(word("style")).unwrap_or_default(),
+            icon: number("icon-size", t::ICON),
+            spacing: number("spacing", 0),
+            zoom: number("zoom", 100),
+            lively: word("lively") != "false",
+            attention: t::Attention::parse(word("attention")).unwrap_or_default(),
+            minimized: t::Minimized::parse(word("minimized")).unwrap_or_default(),
+            preview: t::Preview::parse(word("preview")).unwrap_or_default(),
+            on_active: t::OnActive::parse(word("on-active")).unwrap_or_default(),
+            on_group: t::OnGroup::parse(word("on-group")).unwrap_or_default(),
+            on_middle: t::OnMiddle::parse(word("on-middle")).unwrap_or_default(),
+            on_wheel: t::OnWheel::parse(word("on-wheel")).unwrap_or_default(),
+            on_right: t::OnRight::parse(word("on-right")).unwrap_or_default(),
+            sound: word("sound") != "false",
+            tools: t::Tool::KEYS.map(|(k, unset)| t::Where::parse(word(k)).unwrap_or(unset)),
             group: self.group.unwrap_or_default(),
             scope: self.scope.unwrap_or_default(),
             label: crate::model::tasks::Label::parse(&self.label).unwrap_or_default(),
